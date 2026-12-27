@@ -154,6 +154,8 @@ def exit_fullscreen(win, mark_suppressed=True):
             pth_fs.write_state(cur)
     if use_splash and _signal_android_splash("fs_exit"):
         return 0
+    if not is_android and not os.environ.get("PTH_TEST") and pth_toplevels.ask_ui("unfull"):
+        return 0            # a felület kicsinyíti vissza, mozgással
     ok = pth_toplevels.set_window_fullscreen(target, on=False)
     if ok and is_android and pth_android is not None and not os.environ.get("PTH_TEST"):
         pth_toplevels.activate_window(target)

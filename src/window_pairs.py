@@ -189,6 +189,11 @@ def find_pair_for_window(pairs, win):
     return None, None
 
 
+def is_member(identifier, path=None):
+    """Igaz, ha ez az ablak egy pár tagja."""
+    return any((p.get(s) or {}).get("identifier") == identifier for p in load_pairs(path) for s in ("left", "right"))
+
+
 def find_pair_by_id(pairs, pair_id):
     pid = str(pair_id or "").strip()
     if not pid:
@@ -491,10 +496,11 @@ def reconcile_with_windows(windows, path=None, now=None, ignore_maximized=False)
                 continue
             elif prev_fs in ("left", "right"):
                 p["fullscreen_side"] = None
-                p["minimized"] = False
+                p["minimized"] = bool(lw.get("minimized") and rw.get("minimized"))      # a Kezdőlap a lerakás után lép ki belőle
                 p["updated_at"] = t
                 changed = True
-                restore_from_fs.append(dict(p))
+                if not p["minimized"]:
+                    restore_from_fs.append(dict(p))
                 kept.append(p)
                 continue
 

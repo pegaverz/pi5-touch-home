@@ -27,6 +27,9 @@
 - **Működik a kisebb ablak gombja:** a fejléc harmadik gombja a képernyő kétharmadára teszi az ablakot, középre, újabb koppintásra vissza teljes méretre. Ha elhúzod vagy átméretezed, legközelebb azt a méretet és helyet kapod vissza. A fejléc közepét lehúzva ugyanígy kisebb lesz.
 - **A kis ablak megtartja a méretét** lerakás, billentyűzet és osztott nézet után is, és lerakáskor azonnal eltűnik.
 - **Folyamatos méretváltás:** a kisebb ablak és a teljes méret között az ablak négy oldala egyszerre, simán mozog, a fejléce közben nem nyúlik. Ha mozgás közben újra megnyomod a gombot, onnan fordul vissza, ahol tart.
+- **Folyamatos osztott nézet:** az ablak összehúzódik a saját felére, a párja a mostani helyéről átmegy a másikra, vagy ha takarva volt, halványból előjön. Ugyanígy mozog a két ablak cseréje, a 30, 50 és 70 százalékos arány, és az is, amikor az egyik ablak bezárul vagy lekerül, és a másik teljes méretre nő. Az újranyitott pár a helyén, halványból jön elő.
+- **Folyamatos teljes képernyő:** a linuxos ablak a helyéről nő a teljes képernyőre, a fejléce és az alsó sáv közben kiúszik; visszafelé ugyanígy.
+- **A teljes képernyőről a Kezdőlapra lépve** az osztott pár lerakva marad, nem jön vissza magától.
 - **A kis ablak is a csempéjébe repül:** lerakáskor a saját helyéről és méretéből indul, felhúzáskor követi az ujjad, újranyitáskor pedig a csempéből a saját helyére nő ki. Bezáráskor helyben tűnik el.
 - **Nincs színes csík az Android-appok fejlécén**, és kilépéskor a fejléc egy képpontot sem ugrik.
 

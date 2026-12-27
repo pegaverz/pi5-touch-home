@@ -70,9 +70,10 @@ class Stage:
             text = f.read()
         for name in ("labwc/rc.xml", "labwc/themerc-override", "labwc/autostart", "labwc/menu.xml", "waybar/config.jsonc"):
             head = next(ln for ln in text.splitlines() if f'"$APP/{name}' in ln and "<<" in ln)
-            # a méretgomb szkriptje a próbált forrásból fusson, ne a telepítettből
+            # a fejléc gombjai a próbált forrásból fussanak, ne a telepítettből
             body = text.split(head + "\n", 1)[1].split("\nEOF\n", 1)[0] + "\n"
-            body = body.replace("/opt/pi5-touch-home/window-size.sh", os.path.join(self.src, "window-size.sh"))
+            for prog in ("window-size.sh", "nav.py"):
+                body = body.replace("/opt/pi5-touch-home/" + prog, os.path.join(self.src, prog))
             path = os.path.join(self.env["PTH_TPL"], name)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w", encoding="utf-8") as f:

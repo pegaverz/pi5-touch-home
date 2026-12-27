@@ -438,12 +438,15 @@ class Board(Gtk.Widget):
                 return True
         layer = getattr(self.app, "live_home", None)
         if "layer" not in self._rehearsed and layer is not None:
-            self._rehearsed.add("layer")
-            layer.rehearse(self)
+            if self._layer_steps is None:
+                self._layer_steps = layer.rehearse(self)
+            if next(self._layer_steps, None) is None:
+                self._rehearsed.add("layer")
             return True
         return False
 
     _rehearsing = ()
+    _layer_steps = None     # a réteg próbakockái, hívásonként egy
 
     def _slide(self, near):
         """A Kezdőlap félig ellapozva. A rajzolónak más árnyaló kell egy egész kártyához, mint amikor az újrarajzolt rész

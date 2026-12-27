@@ -18,6 +18,7 @@ előjön az ablak, és ha kint van, a kép áttűnik rá.
 
 A kis ablak a saját helyéről indul és oda tér vissza (`_card`), nem nagyítódik fel. A kisebb és a teljes méret közti
 váltás (`toggle`) és a kis ablak bezárása (`vanish`) is ezen a rétegen megy; a geometriája a `window_motion.py`-ban van.
+Az osztott nézet és a teljes képernyő mozgásait (`scenes`) is az adja, itt csak a réteg és a képek vannak hozzá.
 
 Ahol nincs élő kép (kikapcsolt animáció, fekete vagy késő kép, nyitott Appváltó…), ott minden a régi:
 a húzást a lisgd viszi a Kezdőlapra."""
@@ -466,6 +467,7 @@ class LiveHome:
         self.app = launcher
         # idle | armed (kép készül) | drag | fly (a Kezdőlapra) | back (mégse) | open (újranyitás) | hand (átadás)
         # hold (vár a mögötte lévő ablakokra) | move (méretváltás) | wait (záruló ablak) | gone (bezárult)
+        # scene (több ablak vagy teljes képernyő: `window_motion.Scenes`)
         self.state = "idle"
         self.pics = Pictures()
         self.win = self.canvas = self._gesture = None
@@ -482,6 +484,8 @@ class LiveHome:
         self._keys = pth_motion.Keys()
         self._button = None
         self._places = {}       # azonosító -> a kis ablak legutóbbi mért helye
+        self.scenes = pth_motion.Scenes(self)
+        self._scene = None
         self._reset()
         self._build()
 
@@ -503,6 +507,8 @@ class LiveHome:
         self._shot = None       # az egész képernyőkép: a többi látszó ablaké, vagy a mozgás állóképe
         self._others, self._moving, self._more, self._still = 0, None, 0, None
         self._to, self._aim, self._ssd, self._settled = None, None, True, False
+        self._scene = None
+        self.scenes.reset()
         self._seen = {}         # képkocka sorszáma -> megjelenésének ideje
         self._first_n = None
 
@@ -529,7 +535,7 @@ class LiveHome:
     # ---- feliratkozás
     def start(self):
         if self.win is not None:
-            self._button = pth_motion.Button(self.toggle)
+            self._button = pth_motion.Button(self.scenes.command)
             self._connect()
 
     def _connect(self):
@@ -629,7 +635,7 @@ class LiveHome:
 
     def _down(self, x, y, _at):
         self._tap = (x, y)
-        if self.state in ("fly", "back", "hold", "move", "wait", "gone"):
+        if self.state in ("fly", "back", "hold", "move", "scene", "wait", "gone") or self.scenes.busy():
             return
         if self.opening():      # a gazda mást kér: a mozgás megáll, a gomb teszi a dolgát
             self.stop_opening()
@@ -669,6 +675,8 @@ class LiveHome:
     def press(self, fallback):
         """A felhúzás mozgása ujj nélkül. Hamis: a hívó lépjen ki a mostani módon; igaz: átvette, és ha mégsem
         készül el időben a kép, a `fallback` fut le."""
+        if self.scenes.busy():
+            return self.scenes.home(lambda: self.app.nav.go_home(reason="home_btn")) or self._fly_from_move()
         if self.moving():               # méretváltás közben: onnan repül a csempéjébe, ahol épp tart
             return self._fly_from_move()
         kept, self._kept = self._kept, None
@@ -707,10 +715,12 @@ class LiveHome:
 
     def _give_up(self, why):
         pth_event_log.log_event("ui", "live_skip", "live_home", why=why)
-        fallback = self._fallback
+        fallback, scene = self._fallback, self.scenes.placer is not None
         self.abort()
         if fallback is not None:
             fallback()
+        if scene:
+            self.scenes.ended()         # ami a képre várva jött
 
     def _rest(self):
         """Az app nyugalmi képe: teljes méretben, vagy a kis ablak a helyén."""
@@ -866,22 +876,40 @@ class LiveHome:
 
     # ---- méretváltás
     def moving(self):
-        return self.state in ("hold", "move")
+        return self.state in ("hold", "move") or self.scenes.busy()
 
-    def toggle(self):
-        """A fejléc méretgombja vagy duplakoppintása: teljes méret és kis ablak között. Mozgás közben visszafordul."""
+    @staticmethod
+    def scale():
+        return pth_ds.current_ui_scale()
+
+    @staticmethod
+    def now():
+        return pth_bar_touch.boot_now()
+
+    def toggle(self, grow=False):
+        """A fejléc méretgombja vagy duplakoppintása: teljes méret és kis ablak között. Mozgás közben visszafordul. Osztott
+        nézetben a fél ablak nő teljes méretre. `grow`: csak nagyítani szabad (ablakmenü)."""
+        if self.scenes.again("size"):
+            return
         if self.state == "move":
             self._reverse()
             return
         if self.state == "armed" and self._then is not None or self.state == "hold":
             self._more += 1
             return
+        front, pair = self.scenes.member()
+        if pair is not None:
+            self.scenes.unsplit(front, pair)
+            return
         self.abort()
         why = self._refusal()
+        if grow and why is None and not self._small:
+            self._keys.put(pth_motion.KEY_MAX)
+            return
         if why is None and (self._full or self.app.nav._is_osk_visible()):
             why = "osk"
         if why is not None:
-            self._keys.put(pth_motion.KEY_TOGGLE)
+            self._keys.put(pth_motion.KEY_MAX if grow else pth_motion.KEY_TOGGLE)
             return
         self._gen += 1
         self.state, self._first = "armed", pth_bar_touch.boot_now()
@@ -956,7 +984,7 @@ class LiveHome:
 
     def window_settled(self, ident, full):
         """Az ablak a réteg alatt felvette az új méretét (`small_window.py`)."""
-        if not self.moving() or ident != self._ident or full != (self._to[1] == 0.0):
+        if self.state not in ("hold", "move") or ident != self._ident or full != (self._to[1] == 0.0):
             return
         if full:
             self._settled = True
@@ -978,21 +1006,42 @@ class LiveHome:
             self._take_input(False)
             self._animate("hand")
 
+    def _scene_frame(self):
+        """Változik, amíg a jelenet mozog: ebből látszik, hogy újra kell rajzolni."""
+        return (self._scene.t if self._scene.t < pth_motion.MOVE_S + 0.02 else -1.0, *(s.p for s in self._scene.shows.values()))
+
+    def _step_scene(self, t):
+        scene = self._scene
+        if scene.held:                  # áll, amíg az ablak bezárul
+            self._t0 = None
+            return
+        done = scene.step(t, time.monotonic())
+        self._frame = self._scene_frame()
+        if done:
+            self._report(self.scenes.kind + ("_late" if scene.late else ""))
+            self._take_input(False)
+            self._animate("hand")
+
     def _drop_home(self):
         if self._home is not None:
             self._home.close()
             self._home = None
 
     def _fly_from_move(self):
+        w, h = self._size
         if self._home is None:
-            self._home = self._home_texture(*self._size)
+            self._home = self._home_texture(w, h - self._dock_px if self._full else h)
             if self._home is None:
                 self.abort()
                 return False
         self._still, self._others, self._alone, self._press = None, 0, False, True
         self._small = False             # a kép félúton készült: újranyitáskor nem használható
         self._take_input(False)
-        self._moving.base = self._frame.card
+        if self._scene is not None:     # a két ablak együtt, a háttér nélkül
+            self._scene.dock = None
+            self._tex, self._frame = self._scene, Frame((0.0, 0.0, float(w), float(h)), 0.0, 1.0, 0.0, 1.0)
+        else:
+            self._moving.base = self._frame.card
         self._target = self._tile_rect()
         self._animate("fly")
         self._t0 = None
@@ -1039,6 +1088,8 @@ class LiveHome:
                 self._animate("gone")
                 self._t0 = None
             return False
+        if self.scenes.busy():
+            return self.scenes.later(lambda: self.vanish(hide, on_done, on_stay, plain) or plain())
         if self.moving():
             if self._home is None:
                 self._home = self._home_texture(*self._size)
@@ -1087,15 +1138,16 @@ class LiveHome:
             self._tap_at = at
             if self.state == "armed" and self._tex is not None:
                 self._keep()
-            app_front = self.state in ("armed", "hold", "move") and not self._full
-            if self.state not in ("hold", "move", "wait", "gone"):
+            scene = self.scenes.busy()
+            app_front = scene or self.state in ("armed", "hold", "move") and not self._full
+            if not scene and self.state not in ("hold", "move", "wait", "gone"):
                 self.abort(keep=self._kept is not None)
             self.app.on_bar_tap(*tap, app_front)
             if self._kept is not None:          # nem a Kezdőlap gomb volt: a Kezdőlap újra megáll
                 self._kept[3].close()
             return
         if self.state != "drag":
-            if self.state not in ("hold", "move", "wait", "gone"):
+            if self.state not in ("hold", "move", "scene", "wait", "gone") and not self.scenes.busy():
                 self.abort()
             return
         self._x, self._y = x, y
@@ -1115,7 +1167,7 @@ class LiveHome:
         self._tap = None
         if self.state == "drag":
             self._go_back()
-        elif self.state == "armed":
+        elif self.state == "armed" and not self.scenes.busy():
             self.abort()
 
     # ---- újranyitás
@@ -1162,7 +1214,7 @@ class LiveHome:
         return True
 
     def opening(self):
-        return self.state in ("open", "hand")
+        return self.state == "open" or self.state == "hand" and self._scene is None
 
     def stop_opening(self):
         """A mozgás megáll, de az app nyitása megy tovább (az előhozása még az első képkockára várhat)."""
@@ -1198,7 +1250,7 @@ class LiveHome:
             self._home.touch(self.app.timer_card.widget)
 
     def rehearse(self, board):
-        """A réteg mozgásának árnyalói előre lefordulnak: pár képkocka egy sosem látszó képre."""
+        """A réteg mozgásának árnyalói előre lefordulnak: pár képkocka egy sosem látszó képre, lépésenként egy."""
         w, h = board.space()
         shot = board.render(lambda snap: snap.append_color(_color(1.0), Graphene.Rect().init(0, 0, 64, 64)), 64, 64)
 
@@ -1208,12 +1260,18 @@ class LiveHome:
                 snap.append_scaled_texture(shot, Gsk.ScalingFilter.LINEAR, Graphene.Rect().init(x, y, w * zoom, h * zoom))
         for frame in (drag_frame(640.0, 700.0, 640.0, 500.0, w, h), fly_frame(full_frame(w, h), 0.8, w, h)):
             board.render(lambda snap, f=frame: self._paint(snap, w, h, f, Still, shot, None, 1.0), w, h)
-        moving = pth_motion.Moving((GLib.Bytes.new(bytes(w * h * 4)), w, h, w * 4, "B8G8R8X8"), (0, 0, w, h), True, False,
-                                   "light", pth_ds.current_ui_scale())
+            yield True
+        picture, scale = (GLib.Bytes.new(bytes(w * h * 4)), w, h, w * 4, "B8G8R8X8"), pth_ds.current_ui_scale()
+        moving = pth_motion.Moving(picture, (0, 0, w, h), True, False, "light", scale)
         moving.small = 0.5
         for alpha in (1.0, 0.5):
             f = Frame((w * 0.1, h * 0.1, w * 0.8, h * 0.8), moving.radii(), 1.0, 0.0, 1.0)
             board.render(lambda snap, f=f, a=alpha: self._paint(snap, w, h, f, Still, moving, None, a), w, h)
+            yield True
+        for scene, still, alpha in pth_motion.rehearsal(lambda rect, edge, bare: pth_motion.Moving(
+                picture, rect, True, False, "light", scale, edge=edge, bare=bare), picture, w, h):
+            board.render(lambda snap, s=scene, p=still, a=alpha: s.paint(snap, w, h, None if p else Still, p, a), w, h)
+            yield True
 
     def _dock_strip(self):
         """Teljes képernyőn az alsó sáv nem látszik: a legutóbbi képe, annak híján a színe."""
@@ -1300,6 +1358,9 @@ class LiveHome:
             if any(self._moving.button_at(r, x, y) for r in (self._frame.card, self._from.card)):
                 self.toggle()
             return
+        if self.state == "scene":
+            self.scenes.pressed(x, y)
+            return
         if self.state != "open" or self._t0 is None or time.monotonic() - self._t0 >= OPEN_S:
             return
         btn = self._home_button(x, y)
@@ -1344,7 +1405,12 @@ class LiveHome:
                 self._animate("hand")
         elif self.state == "hand":
             self._alpha = max(0.0, 1.0 - t / HAND_S)
-            if t >= HAND_S:
+            if self._scene is not None:
+                done = self._scene.fade(t, HAND_S)
+                self._frame = self._scene.filled
+            else:
+                done = t >= HAND_S
+            if done:
                 GLib.idle_add(self._end, self._gen)
         elif self.state == "back":
             self._frame = back_frame(self._from, t / BACK_S, w, h, self._rest())
@@ -1352,6 +1418,8 @@ class LiveHome:
                 GLib.idle_add(self._end, self._gen)
         elif self.state == "move":
             self._step_move(t)
+        elif self.state == "scene":
+            self._step_scene(t)
         elif self.state == "gone":
             self._frame = gone_frame(self._from, t / pth_motion.GONE_S, h / 664.0)
             if t >= pth_motion.GONE_S + 0.02:
@@ -1365,7 +1433,9 @@ class LiveHome:
                 GLib.idle_add(self._end, self._gen)
 
     def _draw(self, snap, w, h):
-        if self._frame is not None and (self._tex is not None or self._moving is not None):
+        if self._scene is not None and self.state in ("scene", "hand"):
+            self._scene.paint(snap, w, h, self._home, self._still, self._alpha)
+        elif self._frame is not None and (self._tex is not None or self._moving is not None):
             self._paint(snap, w, h, self._frame, self._home, self._moving or self._tex, self._dock if self._full else None, self._alpha)
         elif self.state == "armed":     # látható tartalom nélkül a réteg nem kap mutatót
             snap.append_color(_color(0.002), Graphene.Rect().init(0, 0, w, h))
@@ -1416,7 +1486,7 @@ class LiveHome:
             x, y, cw, ch = f.card
             if f.alpha < 1.0:
                 snap.push_opacity(f.alpha)
-            if isinstance(tex, pth_motion.Moving):
+            if isinstance(tex, (pth_motion.Moving, pth_motion.Scene)):
                 tex.draw(snap, f.card, f.radius)
             else:
                 snap.push_rounded_clip(pth_motion.rounded(Graphene.Rect().init(x, y, cw, ch), f.radius))
@@ -1495,7 +1565,10 @@ class LiveHome:
                 self._report("press")
             if self.state == "fly" and self.app.home_board is not None:
                 self.app.home_board.sight.soon(time.monotonic())        # a Kezdőlap már elöl van: ne álljon meg
+            scene = self._scene is not None and self.state == "hand"
             self.abort()
+            if scene:
+                self.scenes.ended()
         return False
 
     def busy(self):

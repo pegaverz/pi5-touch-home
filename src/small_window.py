@@ -16,6 +16,7 @@ import time
 import event_log as pth_event_log
 import splitter as pth_splitter
 import toplevels as pth_toplevels
+import window_pairs as pth_pairs
 
 # A pth-small régió (config.sh, rc.xml): a munkaterület ekkora része, középen
 EDGE, SHARE = 0.17, 0.66
@@ -88,7 +89,7 @@ class SmallWindows:
             self._full[ident] = size
         self.on_settled(ident, True)
 
-    def _own_header(self, ident):
+    def own_header(self, ident):
         """A saját fejlécű app teljes méretben a labwc fejlécének helyét is kitölti."""
         _w, work_h, bar_h = self.geometry()
         return ident in self._full and self._full[ident][1] > work_h - bar_h / 2
@@ -104,15 +105,15 @@ class SmallWindows:
         first, old = ident not in self._seen, self._full.get(ident)
         for turn in range(2):       # a visszaállított kis méretnél is lehet nagyobb az app legkisebb mérete
             size = settled_size(ident, old)
-            if self.busy() or pth_splitter.is_running() or pth_splitter.is_half(ident):
+            if self.busy() or pth_splitter.is_running() or pth_splitter.is_half(ident) or pth_pairs.is_member(ident):
                 return None         # nem a gazda váltott kisebbre
-            if turn == 0 and self._own_header(ident) and self._press(ident, KEY_FREE):
+            if turn == 0 and self.own_header(ident) and self._press(ident, KEY_FREE):
                 size = settled_size(ident)
             work_w, work_h, bar_h = self.geometry()
             if not size or self._max.get(ident, True):
                 return None
             self._seen.add(ident)
-            key = fix_for(outer_size(size, bar_h, self._own_header(ident)), (work_w, work_h), first)
+            key = fix_for(outer_size(size, bar_h, self.own_header(ident)), (work_w, work_h), first)
             if key is None or not self._press(ident, key) or key == KEY_CENTER:
                 return size
             pth_event_log.log_event("win", "small", "small_window", w=size[0], h=size[1])

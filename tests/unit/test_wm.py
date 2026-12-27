@@ -138,11 +138,14 @@ class TestWmTemplates(unittest.TestCase):
     def test_button_bindings(self):
         def acts(c):
             return [a.get("name") for a in c.iter("action")]
-        self.assertIn("ToggleFullscreen", acts(self._ctx("Shade")))
+        cmds = lambda c: [a.get("command") for a in c.iter("action")]  # noqa: E731
+        self.assertIn("/opt/pi5-touch-home/window-size.sh full", cmds(self._ctx("Shade")))
+        self.assertIn("ToggleFullscreen", acts(self._key("W-C-A-f")), "ha a felület nem fut")
+        self.assertIn("Maximize", acts(self._key("W-C-A-m")))
         half = self._ctx("AllDesktops")
         self.assertEqual(acts(half), ["If", "None", "Execute"])
         exec_act = next(a for a in half.iter("action") if a.get("name") == "Execute")
-        self.assertIn("splitter.py split", exec_act.get("command"))
+        self.assertIn("window-size.sh split", exec_act.get("command"))
         self.assertEqual(set(acts(self._ctx("WindowMenu"))), {"None"})
         self.assertIn("ShowMenu", acts(self._ctx("Icon")))
         # a meglévő működés marad: címsor húzás + duplakopp, Android ▢ = álló / fekvő

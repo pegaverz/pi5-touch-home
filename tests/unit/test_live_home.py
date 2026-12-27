@@ -261,13 +261,15 @@ class NavigationTest(unittest.TestCase):
     def test_leaves_under_the_live_picture(self):
         ctl = navigation.NavigationController.__new__(navigation.NavigationController)
         calls, done = [], threading.Event()
+        ctl.app = mock.Mock()
+        ctl.app.live_home.scenes.wait_placed = lambda: calls.append("helyén")
         ctl._capture_fg_thumb = lambda **kw: calls.append(("kép", kw["allow_screen"]))
         ctl._focus_launcher_window = lambda: calls.append("fókusz")
         with mock.patch.object(navigation.GLib, "idle_add", side_effect=lambda fn: (fn(), done.set())):
             ctl._leave_under_live([], None, lambda: calls.append("takar"), lambda: calls.append("lerak"),
                                   lambda: calls.append("kész"))
             self.assertTrue(done.wait(3.0))
-        self.assertEqual(calls, ["takar", ("kép", False), "lerak", "fókusz", "kész"])
+        self.assertEqual(calls, ["takar", ("kép", False), "helyén", "lerak", "fókusz", "kész"])
 
     def _minimizer(self, **live):
         ctl = navigation.NavigationController.__new__(navigation.NavigationController)

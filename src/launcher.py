@@ -1895,7 +1895,8 @@ class Launcher(Gtk.Application):
         self.small_windows = None
         if pth_small_window is not None:
             self.small_windows = pth_small_window.SmallWindows(
-                self._work_area, lambda: self._osk_visible,
+                self._work_area,
+                lambda: self._osk_visible or self.live_home is not None and self.live_home.scenes.scene is not None,
                 lambda ident, full: GLib.idle_add(self._window_settled, ident, full, priority=GLib.PRIORITY_HIGH))
         self.android_header = None
         if pth_android_header is not None:
@@ -3702,6 +3703,8 @@ class Launcher(Gtk.Application):
         self._wl_mon_prev = cur
         if self.small_windows is not None:
             self.small_windows.on_windows(wins)
+        if self.live_home is not None:
+            self.live_home.scenes.forget(wins)
         self._labwc_reload_check()
         if self.home_board is not None:
             self.home_board.check()
@@ -3711,7 +3714,10 @@ class Launcher(Gtk.Application):
         if not initial and not os.environ.get("PTH_TEST"):
             try:
                 rec = pth_window_pairs.reconcile_with_windows(wins)
-                if rec["dissolved"] or rec["survivors"]:
+                live = self.live_home
+                if live is not None and len(rec["survivors"]) == 1 and not rec["dissolved"][0].get("minimized"):
+                    live.scenes.alone(rec["survivors"][0], rec["dissolved"][0])
+                elif rec["dissolved"] or rec["survivors"]:
                     dissolved_ids = tuple(str(p.get("id") or "") for p in rec["dissolved"] if p.get("id"))
                     dissolved_fg = any(not p.get("minimized") for p in rec["dissolved"])
                     def _handle_survivors(survs=tuple(rec["survivors"]), d_ids=dissolved_ids, focus_surv=dissolved_fg):

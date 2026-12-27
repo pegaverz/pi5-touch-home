@@ -979,6 +979,10 @@ class NavigationController:
             self.commit_home_underneath(reason=f"pair_restore:{source}")
             return True
 
+        live = getattr(self.app, "live_home", None)
+        if live is not None and live.scenes.reopen(
+                pair, lambda: self.commit_home_underneath(reason=f"pair_restore:{source}")) is True:
+            return True             # a két ablak a helyén, halványból jön elő
         exit_cover = getattr(self.app, "app_exit", None)
         pv_path = pth_thumbs.get_thumb_path(pkey) if pkey else ""
         if exit_cover is None or not getattr(exit_cover, "_layer_mode", False):
@@ -1291,6 +1295,7 @@ class NavigationController:
         """Az app lerakása az élő kép alatt; az Appváltó kártyájának képe az ablakból készül, nem a képernyőről."""
         self._exit_seq = getattr(self, "_exit_seq", 0) + 1
         self._left = left = threading.Event()
+        live = getattr(self.app, "live_home", None)
         covered()
 
         def _gone():
@@ -1310,6 +1315,8 @@ class NavigationController:
             except (OSError, ValueError, RuntimeError) as e:
                 pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="live_thumb", err=str(e))
             try:
+                if live is not None:
+                    live.scenes.wait_placed()
                 hide_fn()
             except Exception as e:
                 pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="live_hide", err=str(e))
@@ -1455,6 +1462,9 @@ class NavigationController:
         if self.is_first_run():
             return
         live = getattr(self.app, "live_home", None)
+        if live is not None and live.scenes.busy() is True:         # a két ablak előbb a helyére ér
+            live.scenes.later(self.open_switcher_over_app)
+            return
         if live is not None and live.opening() is True:
             live.stop_opening()
         self._cancel_live_home()
@@ -1781,12 +1791,18 @@ class NavigationController:
             self._set_question(True)
             self._closing_changed(self._current_windows())
 
-        self._run_with_exit_cover(
-            fg, app_key=fg["app_key"], wins=wins, action_name=reason,
-            capture_before=True, allow_cached=False, need_image=True, snapshot=True,
-            hide_fn=_close, on_done=lambda: self._window_closed(win, fg["app_key"], wins, reason, pair is None),
-            on_stay=_stay,
-        )
+        def _done():
+            self._window_closed(win, fg["app_key"], wins, reason, pair is None)
+
+        def _cover():
+            self._run_with_exit_cover(
+                fg, app_key=fg["app_key"], wins=wins, action_name=reason,
+                capture_before=True, allow_cached=False, need_image=True, snapshot=True,
+                hide_fn=_close, on_done=_done, on_stay=_stay,
+            )
+        live = getattr(self.app, "live_home", None)
+        if pair is None or live is None or live.scenes.outlive(win, survivor_ref, pair, _close, _done, _stay, _cover) is not True:
+            _cover()
 
     def _set_question(self, on):
         """A billentyűzet kapujának: a kérdés gombjára tett koppintás ne hozza fel a billentyűzetet."""

@@ -836,21 +836,21 @@ put_file "$APP/labwc/menu.xml" 644 <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <openbox_menu>
   <menu id="pth-window" label="Ablak">
-    <item label="Osztott nézet (két ablak)"><action name="Execute" command="python3 /opt/pi5-touch-home/splitter.py split" /></item>
-    <item label="Bal oldali félre"><action name="Execute" command="python3 /opt/pi5-touch-home/splitter.py half left" /></item>
-    <item label="Jobb oldali félre"><action name="Execute" command="python3 /opt/pi5-touch-home/splitter.py half right" /></item>
+    <item label="Osztott nézet (két ablak)"><action name="Execute" command="/opt/pi5-touch-home/window-size.sh split" /></item>
+    <item label="Bal oldali félre"><action name="Execute" command="/opt/pi5-touch-home/window-size.sh half left" /></item>
+    <item label="Jobb oldali félre"><action name="Execute" command="/opt/pi5-touch-home/window-size.sh half right" /></item>
     <item label="Teljes méret">
       <action name="If">
         <query identifier="waydroid*" />
         <then><action name="None" /></then>
-        <else><action name="Maximize" /></else>
+        <else><action name="Execute" command="/opt/pi5-touch-home/window-size.sh max" /></else>
       </action>
     </item>
     <item label="Teljes képernyő">
       <action name="If">
         <query identifier="waydroid*" />
         <then><action name="Execute" command="python3 /opt/pi5-touch-home/fullscreen_watch.py toggle" /></then>
-        <else><action name="ToggleFullscreen" /></else>
+        <else><action name="Execute" command="/opt/pi5-touch-home/window-size.sh full" /></else>
       </action>
     </item>
     <separator />
@@ -974,6 +974,20 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
         </else>
       </action>
     </keybind>
+    <keybind key="W-C-A-m" overrideInhibition="yes">
+      <action name="If">
+        <query identifier="io.pi5touchhome.*" />
+        <query identifier="waydroid*" />
+        <else><action name="Maximize" /></else>
+      </action>
+    </keybind>
+    <keybind key="W-C-A-f" overrideInhibition="yes">
+      <action name="If">
+        <query identifier="io.pi5touchhome.*" />
+        <query identifier="waydroid*" />
+        <else><action name="ToggleFullscreen" /></else>
+      </action>
+    </keybind>
     <keybind key="W-C-A-p" overrideInhibition="yes">
       <action name="WarpCursor" to="output" x="0" y="-1" />
       <action name="WarpCursor" to="window" x="0" y="0" />
@@ -1069,7 +1083,7 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
             <action name="If">
               <query identifier="waydroid*" />
               <then><action name="Execute" command="python3 /opt/pi5-touch-home/fullscreen_watch.py toggle" /></then>
-              <else><action name="ToggleFullscreen" /></else>
+              <else><action name="Execute" command="/opt/pi5-touch-home/window-size.sh full" /></else>
             </action>
           </else>
         </action>
@@ -1092,7 +1106,7 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
           <query identifier="lxqt-sudo" />
           <query identifier="ssh-askpass*" />
           <then><action name="None" /></then>
-          <else><action name="Execute" command="python3 /opt/pi5-touch-home/splitter.py split" /></else>
+          <else><action name="Execute" command="/opt/pi5-touch-home/window-size.sh split" /></else>
         </action>
       </mousebind>
     </context>

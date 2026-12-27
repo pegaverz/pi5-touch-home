@@ -6,6 +6,9 @@ jobbra teszi, közéjük pedig egy húzható osztót. Húzás után az osztó 30
 pattan, duplakoppra a két ablak helyet cserél. Ha valamelyik ablak bezárul, kicsinyítik,
 teljes méretre vagy teljes képernyőre vált, az osztó eltűnik.
 
+A mozgást a felület adja (`window_motion.py`): az osztó a csövén szól neki, az a két ablakot is a helyére teszi, és
+`placed` kéréssel jelez vissza, hogy már csak az osztó helye hiányzik. Ha a felület nem fut, minden azonnal vált.
+
 Megvalósítás: a labwc-nek nincs külső ablakmozgató felülete, ezért a display.py által
 generált rejtett billentyűparancsok (`split_keybinds_xml`: MoveTo + ResizeTo a fókuszban
 lévő ablakra) végzik az elhelyezést; az osztó egy fejléc nélküli GTK3 ablak, amit szintén
@@ -15,6 +18,7 @@ a Wayland eseményeket a GLib főhurka figyeli, időzítő nincs.
 Parancsok:
   splitter.py split          osztás az aktív ablakkal (fut már: az aktív pár cseréje / új pár)
   splitter.py set 30|50|70   az osztó helye (tesztekhez és billentyűhöz)
+  splitter.py restore ID [placed]   egy tárolt pár; `placed`: a két ablak már a helyén áll
 """
 import json
 import os
@@ -31,6 +35,7 @@ RATIOS = (0.3, 0.5, 0.7)
 # Rejtett billentyűparancsok: logo + ctrl + alt + szám (bal 1-3, jobb 4-6, osztó 7-9)
 KEY_MODS = ("W-C-A-", ["-M", "logo", "-M", "ctrl", "-M", "alt"], ["-m", "alt", "-m", "ctrl", "-m", "logo"])
 DIV_DP = 24
+UI_WAIT_MS = 400        # ha a felület ennyi idő alatt nem válaszol, az osztó maga vált
 
 
 def _rt_dir():
@@ -52,6 +57,33 @@ def log(msg):
 
 def pid_path():
     return os.path.join(_rt_dir(), "splitter.pid")
+
+
+def placed_path():
+    return os.path.join(_rt_dir(), "splitter.placed")
+
+
+def mark_placed(pair_id):
+    """A felület jelzi az induló osztónak, hogy a pár két ablaka a helyén áll; üres `pair_id`: még nem."""
+    try:
+        with open(placed_path(), "w", encoding="utf-8") as f:
+            f.write(pair_id)
+    except OSError:
+        pass
+
+
+def wait_placed(pair_id, timeout_s=1.0):
+    """Az osztó addig nem nyúl a fókuszhoz, amíg a felület rendezi az ablakokat. Hamis, ha az nem végzett."""
+    end = time.monotonic() + timeout_s
+    while time.monotonic() < end:
+        try:
+            with open(placed_path(), encoding="utf-8") as f:
+                if f.read() == pair_id:
+                    return True
+        except OSError:
+            pass
+        time.sleep(0.01)
+    return False
 
 
 def req_path():
@@ -477,7 +509,7 @@ def place_single_half(side=None):
 
 class Splitter:
     def __init__(self, Gtk, GLib, Gdk, design, theme, initial_pair_refs=None,
-                 initial_focus_ref=None, restore_pair_id=None):
+                 initial_focus_ref=None, restore_pair_id=None, placed=False):
         self.Gtk, self.GLib, self.Gdk = Gtk, GLib, Gdk
         self.cli = pth_toplevels.WaylandToplevelClient()
         self.cli.connect(timeout=2.0)
@@ -487,6 +519,9 @@ class Splitter:
         self._initial_focus_ref = initial_focus_ref
         self._restore_pair_id = str(restore_pair_id or "").strip() or None
         self.pair_id = None
+        self._placed = placed
+        self._div_at = None     # az osztó mostani aránya
+        self._asked = 0
         self._detached = False
         self.ratio = 0.5
         self.busy = True
@@ -599,16 +634,20 @@ class Splitter:
                     self._detached = True
                     self.quit()
                     return False
-            # 3. Egyik ablak bezárult / összeomlott: pár megszűnik, a másik teljes méretű lesz és elöl marad
+            # 3. Egyik ablak bezárult, összeomlott vagy lekerült: a pár megszűnik, a másik teljes méretű lesz és elöl marad
             log("a pár megszűnt: " + repr([ha, hb]))
+            left = [h for h in (ha, hb) if h and not h.get("minimized")]
+            survivor = left[0] if len(left) == 1 and not left[0].get("maximized") else None
+            if survivor and pth_toplevels.ask_ui(f"alone {survivor.get('identifier')}"):
+                self.quit()         # a felület növeli meg, a mostani helyéről
+                return False
             if self.pair_id:
                 pth_pairs.remove_pair(self.pair_id)
                 self.pair_id = None
-            survivor = self.a if (ha and not hb) else (self.b if (hb and not ha) else None)
-            if survivor is not None and survivor in self.cli.handles:
+            if survivor:
                 try:
-                    self.cli.set_maximized(survivor, on=True)
-                    self.cli.activate(survivor)
+                    self.cli.set_maximized(survivor["id"], on=True)
+                    self.cli.activate(survivor["id"])
                 except OSError:
                     pass
             self.quit()
@@ -636,10 +675,12 @@ class Splitter:
             self.cli.activate(hid)
             time.sleep(0.12)
 
-    def apply(self, ratio, fast=False):
+    def apply(self, ratio, fast=False, placed=False):
         """Elhelyezi a bal / jobb ablakot és az osztót; a végén az előtte aktív app marad fókuszban.
         A `mark_splitter_ready` (A3) közvetlenül az utolsó lépés után (40 ms) megtörténik,
-        a `700 ms`-os védelem csak a `self.busy` állapotra vonatkozik."""
+        a `700 ms`-os védelem csak a `self.busy` állapotra vonatkozik. `placed`: a két ablakot a felület már a
+        helyére tette, csak az osztó hiányzik."""
+        self._answered()
         self.busy = True
         self._fast_place = bool(fast)
         self.ratio = ratio
@@ -650,6 +691,9 @@ class Splitter:
         self._steps = placement_steps(self.cli.handles, self.a, self.b, div, ratio, focus_id=focus_id)
         if fast:
             self._steps = [(h, k, 20 if k else 0) for h, k, _p in self._steps]
+        if placed:
+            self._steps = [s for s in self._steps if s[0] == div or s[1] is None] if self._div_at != ratio else []
+        self._div_at = ratio
         self._step()
 
     def _step(self):
@@ -675,6 +719,7 @@ class Splitter:
     def _signal_ready(self):
         if self.pair_id and not self._detached:
             pth_pairs.mark_splitter_ready(self.pair_id)
+            pth_toplevels.ask_ui(f"ready {self.pair_id}")
         return False
 
     def _send(self, key, pause_ms=40):
@@ -690,6 +735,24 @@ class Splitter:
         self.pump()
         return False
 
+    def _ask(self, line, plain):
+        """A mozgást a felület adja; ha nem fut vagy nem felel, `plain` azonnal vált."""
+        self._answered()
+        if not pth_toplevels.ask_ui(line):
+            plain()
+            return
+
+        def _late():
+            self._asked = 0
+            plain()
+            return False
+        self._asked = self.GLib.timeout_add(UI_WAIT_MS, _late)
+
+    def _answered(self):
+        if self._asked:
+            self.GLib.source_remove(self._asked)
+            self._asked = 0
+
     def swap(self):
         self.a, self.b = self.b, self.a
         self._sync_pair_record(ratio=self.ratio, create_if_needed=True)
@@ -701,6 +764,7 @@ class Splitter:
             os.remove(req_path())
         except (OSError, ValueError):
             req = {"cmd": "split"}
+        self._answered()
         self.pump()
         cmd = req.get("cmd")
         if cmd in ("colors", "place"):
@@ -732,7 +796,10 @@ class Splitter:
                     pth_pairs.write_running_pair_id(self.pair_id)
                     self.ratio = pth_pairs.valid_ratio(p.get("ratio", 0.5))
                     self.last_active = rb if p.get("active_side") == "right" else la
-                    self.apply(self.ratio, fast=True)
+                    self.apply(self.ratio, fast=True, placed=bool(req.get("placed")))
+            return True
+        if cmd == "swap":
+            self.swap()
             return True
         if cmd == "set":
             try:
@@ -834,7 +901,8 @@ class Splitter:
             x_div = int(round(self.ratio * self.W)) - self.div_w // 2
             target = nearest_ratio(x_div + ev.x, self.W)
             if target != self.ratio:
-                self.apply(target)
+                self.area.queue_draw()
+                self._ask(f"ratio {target}", lambda: self.apply(target))
                 return True
             self.area.queue_draw()
             self.restore_focus()
@@ -842,7 +910,7 @@ class Splitter:
         now = time.monotonic()
         if now - self.last_tap < 0.45:
             self.last_tap = 0.0
-            self.swap()
+            self._ask("swap", self.swap)
         else:
             self.last_tap = now
             self.restore_focus()
@@ -909,6 +977,8 @@ class Splitter:
         with open(pid_path(), "w", encoding="utf-8") as f:
             f.write(str(os.getpid()))
         self.area = None
+        if self._placed:            # a megjelenő ablakunk elvenné a fókuszt, amire a felület parancsai hatnak
+            self._placed = wait_placed(self._restore_pair_id)
         self.build()
         GLib = self.GLib
         GLib.io_add_watch(self.cli.sock.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, self.pump)
@@ -922,14 +992,22 @@ class Splitter:
                 while self.Gtk.events_pending():
                     self.Gtk.main_iteration_do(False)
                 time.sleep(0.015)
-            self.apply(self.ratio, fast=bool(self._restore_pair_id))
+            if self._restore_pair_id:
+                # Az indulás alatt a párt lerakhatták vagy felbonthatták: akkor nem hozhatja vissza
+                now = pth_pairs.find_pair_by_id(pth_pairs.load_pairs(), self._restore_pair_id)
+                if now is None or now.get("minimized"):
+                    self._detached = True
+                    self.quit()
+                    return False
+                self.ratio = pth_pairs.valid_ratio(now.get("ratio", 0.5))
+            self.apply(self.ratio, fast=bool(self._restore_pair_id), placed=self._placed)
             return False
         GLib.timeout_add(25 if self._restore_pair_id else 80, first)
         self.Gtk.main()
         return 0
 
 
-def _launch_splitter_gtk(initial_pair_refs=None, initial_focus_ref=None, restore_pair_id=None):
+def _launch_splitter_gtk(initial_pair_refs=None, initial_focus_ref=None, restore_pair_id=None, placed=False):
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
@@ -947,6 +1025,7 @@ def _launch_splitter_gtk(initial_pair_refs=None, initial_focus_ref=None, restore
         initial_pair_refs=initial_pair_refs,
         initial_focus_ref=initial_focus_ref,
         restore_pair_id=restore_pair_id,
+        placed=placed,
     ).run()
 
 
@@ -955,9 +1034,10 @@ def main(argv):
         return 0 if _send_request({"cmd": "detach"}) else 0
     if len(argv) >= 3 and argv[1] == "restore":
         pid = str(argv[2]).strip()
-        if _send_request({"cmd": "restore", "pair_id": pid}):
+        placed = "placed" in argv[3:]
+        if _send_request({"cmd": "restore", "pair_id": pid, "placed": placed}):
             return 0
-        return _launch_splitter_gtk(restore_pair_id=pid)
+        return _launch_splitter_gtk(restore_pair_id=pid, placed=placed)
     if len(argv) >= 2 and argv[1] == "half":
         side = argv[2] if len(argv) >= 3 and argv[2] in ("left", "right") else None
         return place_single_half(side=side)

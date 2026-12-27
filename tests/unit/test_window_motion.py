@@ -79,6 +79,7 @@ class ToggleTest(unittest.TestCase):
         live._keys = mock.Mock(put=self.keys.append)
         live.app._current_monitor_size.return_value = (1280, 720)
         live.app.nav._is_osk_visible.return_value = False
+        live.app.nav._current_windows.return_value = []
         live._home_texture = mock.Mock(return_value=mock.Mock())
         live._refusal = lambda: None
         live._ident = "a"
@@ -253,12 +254,15 @@ class ButtonTest(unittest.TestCase):
         import subprocess
         with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": td}):
             presses = []
-            b = wm.Button(lambda: presses.append(1))
-            subprocess.run(["sh", os.path.join(_helpers.SRC, "window-size.sh")], check=True, timeout=5)
+            b = wm.Button(presses.append)
+            for args in ([], ["half", "left"]):
+                subprocess.run(["sh", os.path.join(_helpers.SRC, "window-size.sh"), *args], check=True, timeout=5)
+            self.assertTrue(wm.pth_toplevels.ask_ui("unfull"))
             b._read(b.fd, 0)
-            self.assertEqual(presses, [1])
+            self.assertEqual(presses, ["size", "half left", "unfull"])
             b.close()
             self.assertEqual(os.listdir(os.path.dirname(b.path)), [])
+            self.assertFalse(wm.pth_toplevels.ask_ui("swap"), "nem fut: a hívó maga vált")
 
 
 if __name__ == "__main__":
