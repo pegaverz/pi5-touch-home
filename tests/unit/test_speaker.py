@@ -189,8 +189,10 @@ class TestToken(unittest.TestCase):
             def stop(self):
                 pass
 
-        def fake_run(c, **_kw):
+        def fake_run(c, **kw):
             seen.append(c)
+            # a bemondás nem veheti át a mellette szóló, lehalkított mpv megjegyzett hangerejét
+            self.assertIn("state.restore-props = false", kw["env"]["PIPEWIRE_PROPS"])
             return mock.Mock(returncode=0, stderr="")
 
         with mock.patch.object(speaker, "make_test_wav", return_value="/tmp/t.wav"), \

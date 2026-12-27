@@ -931,6 +931,12 @@ class Player:
                     self._worker = None
 
     @staticmethod
+    def _mpv_env():
+        """A WirePlumber a hangerőt szerep szerint jegyzi meg, és minden mpv szerepe „Music”: enélkül a bemondás a mellette
+        szóló, épp lehalkított mpv hangerejét kapná meg („Szünetel” módban a nullát)."""
+        return {**os.environ, "PIPEWIRE_PROPS": "{ state.restore-props = false }"}
+
+    @staticmethod
     def _mpv_cmd(eff_vol, source, use_ipc=True):
         cmd = ["mpv", "--no-video", "--no-terminal", "--really-quiet",
                "--audio-client-name=pi5-touch-home-speaker",
@@ -1046,7 +1052,7 @@ class Player:
                     return
                 self.proc = subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                     cmd, stdin=(subprocess.DEVNULL if local_file else subprocess.PIPE),
-                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=self._mpv_env())
                 proc = self.proc
             log.info("Bemondás: %s (hangerő %s%%)", _safe_log_url(url), eff_vol)
             errs = []
@@ -1172,7 +1178,7 @@ def play_test_sample(cfg=None):
     ducker.start()
     try:
         cmd = Player._mpv_cmd(vol, wav, use_ipc=False)
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=15, env=Player._mpv_env())  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
         if r.returncode != 0:
             err = (r.stderr or "").strip().splitlines()
             return False, err[-1] if err else f"mpv hiba ({r.returncode})"
