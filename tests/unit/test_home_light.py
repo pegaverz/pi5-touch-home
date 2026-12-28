@@ -134,6 +134,33 @@ class Tones(unittest.TestCase):
             t = home_color.tone(lamp(hs=hs), PAL, 1.0)
             self.assertNotEqual(t.fg, theme.INK_LIGHT, hs)
 
+    def test_red_orange_pink_transition_is_smooth_and_readable(self):
+        # A három rögzített szín maradjon változatlan
+        self.assertEqual(theme.hexa(home_color.tone(lamp(hs=(0, 100)), PAL, 1.0).rgb), "#c9120b")
+        self.assertEqual(theme.hexa(home_color.tone(lamp(hs=(28, 100)), PAL, 1.0).rgb), "#ff7700")
+        self.assertEqual(theme.hexa(home_color.tone(lamp(hs=(325, 75)), PAL, 1.0).rgb), "#f355ac")
+        self.assertEqual(home_color.tone(lamp(hs=(0, 100)), PAL, 1.0).fg, theme.INK_LIGHT)
+        self.assertEqual(home_color.tone(lamp(hs=(28, 100)), PAL, 1.0).fg, "#241302")
+        self.assertEqual(home_color.tone(lamp(hs=(325, 75)), PAL, 1.0).fg, "#250f1b")
+
+        # 0–360° fokonként: minden köztes színen >= 4,5:1 kontraszt, a piros határon nincs ugrás
+        for share in (0.0, 0.5, 1.0):
+            tones = [home_color.tone(lamp(hs=(h, 100)), PAL, share) for h in range(360)]
+            for h, t in enumerate(tones):
+                for c in (t.fg, t.dim):
+                    self.assertGreaterEqual(contrast(c, t.rgb), 4.5, (share, h, theme.hexa(t.rgb), c))
+            for h in range(360):
+                d = home_color.distance(tones[h].rgb, tones[(h + 1) % 360].rgb)
+                if h < 28 or h >= 325:
+                    self.assertLessEqual(d, 8.0, (share, h, theme.hexa(tones[h].rgb), theme.hexa(tones[(h + 1) % 360].rgb), d))
+                else:
+                    self.assertLessEqual(d, 26.0, (share, h, d))
+            if share == 1.0:
+                orange_sw = [h for h in range(28) if (tones[h].fg == theme.INK_LIGHT) != (tones[h + 1].fg == theme.INK_LIGHT)]
+                pink_sw = [h for h in range(325, 360) if (tones[h].fg == theme.INK_LIGHT) != (tones[(h + 1) % 360].fg == theme.INK_LIGHT)]
+                self.assertEqual(len(orange_sw), 1, orange_sw)
+                self.assertEqual(len(pink_sw), 1, pink_sw)
+
     def test_light_from_above_is_the_paler_own_color(self):
         for kw in ({"kelvin": 2700}, {"kelvin": 6500}, {"hs": (240, 100)}):
             t = home_color.tone(lamp(**kw), PAL, 1.0)

@@ -76,7 +76,7 @@
 
 ### Home Assistant
 - **Csoportok és lámpák színválasztója:** csoportnál a színek csak akkor jelennek meg, ha minden ismert végső lámpatag tud színt (átmenetileg elérhetetlen tag nem kapcsolgatja). Ha egy lámpa színt jelent, a részletablakban helyi „Színválasztó” kapcsolóval kikapcsolható (a csoport döntése ezt is figyelembe veszi). A fehér árnyalatok sora a két végén „Meleg” és „Hideg” feliratot kapott.
-- **Valódi piros a lámpáknál:** a lámpának küldött tiszta, telített színek (piros 0°, narancs 28°, zöld 120°, kék 230°, lila 275°, rózsaszín 325°) és a képernyőn látszó visszafogott pöttyök különváltak; a piros pötty, a piros csempe és a csúszka is valódi piros lett, olvasható fehér felirattal. A kiválasztott pötty 0°/360° körül és kissé eltérő visszajelzett értéknél is pontosan egyet jelöl.
+- **Valódi piros a lámpáknál:** a lámpának küldött tiszta, telített színek (piros 0°, narancs 28°, zöld 120°, kék 230°, lila 275°, rózsaszín 325°) és a képernyőn látszó visszafogott pöttyök különváltak; a piros pötty, a piros csempe és a csúszka is valódi piros lett, olvasható fehér felirattal. A kiválasztott pötty 0°/360° körül és kissé eltérő visszajelzett értéknél is pontosan egyet jelöl. A piros–narancs és piros–rózsaszín átmenet ugrásmentes, minden köztes színen legalább 4,5:1 feliratkontraszttal.
 - **A csempe annyira világít, amennyire a lámpa:** a bekapcsolt eszköz csempéje meleg színű. Gyenge lámpánál mélyebb, erősnél világosabb a színe, és húzás közben folyamatosan követi.
 - **A csempék a valódi színüket mutatják:** a bekapcsolt lámpa olyan színű, amilyen fénnyel ég, a meleg narancstól a hideg kékesig, a színes fény pedig a saját színében. Ha a Home Assistant napközben állítja a fényt, a csempe magától, simán követi. A csoport az égő lámpái közös színét kapja.
 - **A klíma és a fűtés az üzemmódja színét kapja:** hűtés kék, fűtés narancs, szárítás türkiz, szellőzés szürke. Automatánál azt mutatja, amit épp csinál; ha csak vár, halványabb, és a felirat végén ott áll, hogy „vár”.
@@ -92,7 +92,7 @@
 - **A `/status` válasz nem árulja el, ki küldte az utolsó bemondást**; a cím csak a *Beállítások › Szolgáltatások › Bemondások* lapon látszik, a fájlját más felhasználó nem olvashatja.
 
 ### Android
-- **Óvatosabb hálózat-helyreállítás:** üres vagy egyszeri sikertelen hálózat-lekérdezésre az Android nem indul újra; csak több egymást követő azonos hiba után, és akkor sem, ha app van elöl vagy médialejátszás folyik (megvárja, míg szabad lesz), munkamenetenként legfeljebb egyszer. Váratlanul bezáródó Android-appnál az ok bekerül az eseménynaplóba.
+- **Óvatosabb hálózat-helyreállítás:** üres vagy egyszeri sikertelen hálózat-lekérdezésre az Android nem indul újra; csak több egymást követő azonos hiba után, és akkor sem, ha app van elöl vagy médialejátszás folyik (vagy a lejátszás állapota bizonytalan), egyetlen közös jelző alapján munkamenetenként legfeljebb egyszer, kézi leállítás–indítás után új eséllyel. Váratlanul bezáródó Android-appnál az ok bekerül az eseménynaplóba.
 
 ## v0.6.3 – tervezett
 

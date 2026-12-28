@@ -126,11 +126,8 @@ def contrast(a, b):
 
 INK, INK_DIM = "#241302", "#4a2b06"      # a szöveg és a halványabb szöveg a meleg fehér csempén
 INK_LIGHT, INK_LIGHT_DIM = "#ffffff", "#ffe2df"  # a szöveg a mély piros csempén
+INK_DEEP_DARK = "#000000"                # a piros-narancs átmenet keskeny sávjában, ahol más szín < 4,5:1
 INK_HUE_STEP, NEUTRAL = 40, 0.035        # a színezet lépése; ekkora króma alatt a szín szürkének számít
-
-
-def _is_deep_red(chroma, hue):
-    return chroma >= 0.14 and 15.0 <= hue <= 38.0
 
 
 def _dark_ink(color):
@@ -149,11 +146,14 @@ def ink(color):
     """(szöveg, halványabb szöveg) egy világító csempére: a színének nagyon sötét változata (mély
     pirosnál fehér). A színezet lépcsős, így folyamatosan változó fénynél is csak néhány tucat
     szín, és ugyanannyi ikonkép készül belőlük."""
-    fg, dim, chroma, hue = _dark_ink(color)
-    if _is_deep_red(chroma, hue) and contrast(fg, color) < READABLE and contrast(INK_LIGHT, color) >= READABLE:
-        dim_l = next((c for c in (INK_LIGHT_DIM, mix(INK_LIGHT_DIM, INK_LIGHT, 0.5))
-                      if contrast(c, color) >= READABLE), INK_LIGHT)
-        return INK_LIGHT, dim_l
+    fg, dim, _chroma, _hue = _dark_ink(color)
+    if contrast(fg, color) < READABLE:
+        if contrast(INK_LIGHT, color) >= 4.5:
+            dim_l = next((c for c in (INK_LIGHT_DIM, mix(INK_LIGHT_DIM, INK_LIGHT, 0.5))
+                          if contrast(c, color) >= 4.5), INK_LIGHT)
+            return INK_LIGHT, dim_l
+        if contrast(fg, color) < 4.5:
+            return INK_DEEP_DARK, INK_DEEP_DARK
     return fg, next((c for c in (dim, mix(dim, fg, 0.5)) if contrast(c, color) >= READABLE), fg)
 
 

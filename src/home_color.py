@@ -15,6 +15,8 @@ MAX_CHROMA = 0.21              # a rikító színes fény ennyire fogható vissz
 WEAK = 0.78                    # a színes fény ereje a leggyengébb fényerőn
 RED_LIGHT = 0.53               # a piros lámpa világossága (valódi piros, fehér szöveggel olvasható)
 RED_TOP = 0.18                 # mély piroson visszafogottabb felső fény, hogy ne rózsaszínesedjen
+RED_HUE_SPAN = 28.0            # ennyi fokon belül megy át a valódi piros simán a narancsba/rózsaszínbe
+RED_SAT_LOW, RED_SAT_HIGH = 35.0, 55.0
 WAITING = 0.82                 # az éppen nem dolgozó klíma ereje
 PASTEL = 25                    # ennél kisebb telítettségű (%) színes fény a hideg fehérbe megy át
 FAR_HUE = 45                   # ennél nagyobb színezet-eltérésnél a csoport nem kever, hanem a legerősebb lámpáját mutatja
@@ -50,6 +52,20 @@ def _white(kelvin):
     return rows[-1][1:]
 
 
+def _smoothstep(edge0, edge1, x):
+    t = max(0.0, min(1.0, (x - edge0) / (edge1 - edge0)))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _top_light(full):
+    light, chroma, hue = theme.to_lch(full)
+    d = min((hue - 29.0) % 360, (29.0 - hue) % 360)
+    if chroma < 0.14 or d >= 30.0:
+        return TOP
+    t = _smoothstep(RED_LIGHT, 0.64, light)
+    return RED_TOP + (TOP - RED_TOP) * t
+
+
 @functools.lru_cache(maxsize=256)
 def _colored(hue, sat):
     """Egy színes fényre állított lámpa színe gyenge és teljes fényerőn."""
@@ -57,12 +73,18 @@ def _colored(hue, sat):
     if sat < PASTEL:
         own = _lerp(theme.rgb(theme.WHITES[-1][2]), own, sat / PASTEL)
     light, chroma, h = theme.to_lch(own)
+    chroma = min(chroma, MAX_CHROMA)
     h_deg = hue % 360
-    if sat >= 55 and (h_deg <= 14 or h_deg >= 346):
-        full = theme.from_lch(min(light, RED_LIGHT), min(chroma, MAX_CHROMA), h)
-        return tuple(v * WEAK for v in full), full
-    full = theme.readable(theme.from_lch(light, min(chroma, MAX_CHROMA), h))
-    return theme.readable(tuple(v * WEAK for v in full)), full
+    d = min(h_deg, 360 - h_deg)
+    w = (1.0 - _smoothstep(0.0, RED_HUE_SPAN, d)) * _smoothstep(RED_SAT_LOW, RED_SAT_HIGH, sat)
+    nat_full = theme.readable(theme.from_lch(light, chroma, h))
+    nat_low = theme.readable(tuple(v * WEAK for v in nat_full))
+    if w <= 0.0:
+        return nat_low, nat_full
+    nat_l = theme.to_lch(nat_full)[0]
+    full = theme.from_lch(nat_l + (min(light, RED_LIGHT) - nat_l) * w, chroma, h)
+    raw_low = tuple(v * WEAK for v in full)
+    return _lerp(theme.readable(raw_low), raw_low, w), full
 
 
 def _lamp(d):
@@ -98,8 +120,7 @@ def climate_mode(d):
 
 def _made(rgb, full):
     fg, dim = theme.ink(theme.hexa(rgb))
-    top = RED_TOP if fg == theme.INK_LIGHT else TOP
-    return Tone(tuple(rgb), _shine(rgb, full, top), fg, dim)
+    return Tone(tuple(rgb), _shine(rgb, full, _top_light(full)), fg, dim)
 
 
 def tone(d, pal, share=None):

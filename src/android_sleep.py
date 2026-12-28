@@ -162,6 +162,7 @@ class AndroidSleepManager:
         active_window_fn=None,
         container_state_fn=None,
         is_playing_fn=None,
+        playback_state_fn=None,
         freeze_fn=None,
         unfreeze_fn=None,
         now_fn=None,
@@ -188,6 +189,9 @@ class AndroidSleepManager:
         self._active_window_fn = active_window_fn or self._default_active_window
         self._container_state_fn = container_state_fn or _default_container_state
         self._is_playing_fn = is_playing_fn or pth_android.is_playing
+        self._playback_state_fn = playback_state_fn or (
+            pth_android.playback_state if is_playing_fn is None else None
+        )
         self._freeze_fn = freeze_fn or pth_android.freeze
         self._unfreeze_fn = unfreeze_fn or pth_android.unfreeze
         self._now = now_fn or time.monotonic
@@ -199,8 +203,16 @@ class AndroidSleepManager:
         self._host_route_fn = host_route_fn or _host_default_route_sig
         self._switcher_open_fn = switcher_open_fn or _default_switcher_open
         self._restart_session_fn = restart_session_fn
-        self._net_restart_attempted_fn = net_restart_attempted_fn
-        self._mark_net_restart_fn = mark_net_restart_fn
+        self._net_restart_attempted_fn = (
+            net_restart_attempted_fn
+            if net_restart_attempted_fn is not None
+            else pth_android.net_restart_attempted
+        )
+        self._mark_net_restart_fn = (
+            mark_net_restart_fn
+            if mark_net_restart_fn is not None
+            else pth_android.mark_net_restart_attempted
+        )
         self._sleep_fn = sleep_fn
         self._netd_confirm_count = max(1, int(netd_confirm_count))
         self._netd_confirm_gap_s = max(0.0, float(netd_confirm_gap_s))
@@ -219,7 +231,6 @@ class AndroidSleepManager:
         self._next_heal_allowed_ts = 0.0
         self._host_offline_logged = False
         self._pending_netd_restart = False
-        self._netd_restarted_local = False
         self._stop_evt = threading.Event()
         self._wake_evt = threading.Event()
         self._thread = None
@@ -242,13 +253,7 @@ class AndroidSleepManager:
             self._stop_evt.wait(seconds)
 
     def _already_restarted_netd(self):
-        if self._netd_restarted_local:
-            return True
-        if self._net_restart_attempted_fn is not None:
-            return bool(self._net_restart_attempted_fn())
-        if self._restart_session_fn is None and self._wake_heal_fn is None:
-            return pth_android.net_restart_attempted()
-        return False
+        return bool(self._net_restart_attempted_fn())
 
     def _confirm_netd_broken(self, check_fn, already_seen=1):
         """Több, egymás utáni azonos netd_broken válasz kell; üres/más válasz megszakítja."""
@@ -266,7 +271,7 @@ class AndroidSleepManager:
         return True
 
     def _can_auto_restart(self):
-        """Csak akkor szabad automatikusan újraindítani az Androidot, ha nincs app elöl és nem szól média."""
+        """Csak akkor szabad automatikusan újraindítani az Androidot, ha nincs app elöl és biztosan nem szól média."""
         if pth_nav.is_android_app_id(self._active_window_fn()):
             return False
         try:
@@ -274,9 +279,15 @@ class AndroidSleepManager:
                 return False
         except Exception:  # noqa: BLE001
             return False
-        if self._is_playing_fn():
-            return False
         if self._container_state_fn() != "RUNNING":
+            return False
+        if self._playback_state_fn is not None:
+            try:
+                if self._playback_state_fn() != "idle":
+                    return False
+            except Exception:  # noqa: BLE001
+                return False
+        elif self._is_playing_fn():
             return False
         return True
 
@@ -297,11 +308,7 @@ class AndroidSleepManager:
                                     reason="busy", source=source)
             return "deferred"
         self._pending_netd_restart = False
-        self._netd_restarted_local = True
-        if self._mark_net_restart_fn is not None:
-            self._mark_net_restart_fn()
-        elif self._restart_session_fn is None and self._wake_heal_fn is None:
-            pth_android.mark_net_restart_attempted()
+        self._mark_net_restart_fn()
         pth_event_log.log_event("android", "session_restart", "android_sleep",
                                 reason="netd_broken", source=source)
         if self._restart_session_fn is not None:
