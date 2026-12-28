@@ -1675,18 +1675,6 @@ def _capture_toplevel_frame(app_id=None, identifier=None, socket_path=None, time
             pass
 
 
-def capture_toplevel_rgba(app_id=None, identifier=None, socket_path=None, timeout=0.25):
-    """Ablak-pillanatkép rögzítése közvetlenül memóriába (PNG/PIL nélkül)."""
-    res = _capture_toplevel_frame(app_id=app_id, identifier=identifier,
-                                  socket_path=socket_path, timeout=timeout)
-    if res is None:
-        return None
-    raw, w, h, stride, fmt, transform = res
-    if transform != 0:
-        return None
-    return {"data": raw, "width": w, "height": h, "stride": stride, "format": fmt}
-
-
 def capture_toplevel_png(out_path, app_id=None, identifier=None, scale=0.40,
                          socket_path=None, timeout=1.5):
     """Ablak-pillanatkép rögzítése PNG-be ext-image-copy-capture + wl_shm segítségével.

@@ -502,11 +502,6 @@ def record_mru(key, ts=None):
         _mru[k] = time.monotonic() if ts is None else float(ts)
 
 
-def get_mru_ts(key):
-    with _lock:
-        return float(_mru.get(str(key or "").strip(), 0.0))
-
-
 def entry_thumb_key(entry):
     if not entry:
         return ""

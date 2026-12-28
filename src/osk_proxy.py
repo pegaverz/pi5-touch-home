@@ -2196,12 +2196,6 @@ def _query_abs_info(fd, axis_codes):
     return None
 
 
-def _query_abs_range(fd, axis_codes):
-    """Lekéri az első elérhető `(min, max)` EV_ABS tartományt a kernel `EVIOCGABS` ioctl-lel."""
-    info = _query_abs_info(fd, axis_codes)
-    return (info[0], info[1]) if info is not None else None
-
-
 def _query_abs_value(fd, code):
     """Lekéri egy EV_ABS tengely aktuális értékét a kerneltől (csak memóriában, nem naplózva)."""
     if code is None or fcntl is None:

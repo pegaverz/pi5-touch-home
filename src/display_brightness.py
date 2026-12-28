@@ -131,13 +131,6 @@ def brightness_factors(brightness_pct, method):
     return {"gamma": gamma, "hw_pct": ui_to_hw_pct(pct)}
 
 
-_GAMMA_STATE = {"supported": None}
-
-
-def gamma_supported_cache():
-    return bool(_GAMMA_STATE["supported"])
-
-
 def find_backlight_dir(sys_root="/sys/class/backlight"):
     """Visszaadja az első használható `/sys/class/backlight/*` útvonalat vagy None-t."""
     if not os.path.isdir(sys_root):
@@ -250,7 +243,6 @@ class WlrGammaClient:
 
     def probe_and_bind(self):
         if os.environ.get("PTH_TEST") or not self.sock_path or not os.path.exists(self.sock_path):
-            _GAMMA_STATE["supported"] = False
             return False
         self.close()
         try:
@@ -270,7 +262,6 @@ class WlrGammaClient:
             gams = [g for g in globals_ if g[1] == "zwlr_gamma_control_manager_v1"]
             if not outs or not gams:
                 self.close()
-                _GAMMA_STATE["supported"] = False
                 return False
             mgr_id, out_id, ctl_id, sync2 = 4, 5, 6, 7
             self.next_id = 8
@@ -288,16 +279,13 @@ class WlrGammaClient:
             size, failed = self._parse_gamma_events(buf2, ctl_id)
             if failed or size <= 0:
                 self.close()
-                _GAMMA_STATE["supported"] = False
                 return False
             self.gamma_ctl_id = ctl_id
             self.gamma_size = size
             self.supported = True
-            _GAMMA_STATE["supported"] = True
             return True
         except OSError:
             self.close()
-            _GAMMA_STATE["supported"] = False
             return False
 
     def _read_until_sync(self, sync_id):

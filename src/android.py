@@ -502,10 +502,6 @@ def status():
     return "running" if st == "frozen" else st
 
 
-def is_frozen():
-    return detailed_status() == "frozen"
-
-
 def is_running():
     return status() == "running"
 
@@ -1063,33 +1059,6 @@ def _stop_splitter():
         pth_event_log.log_event("android", "stop_splitter_err", "android", ok=False, err=str(e))
 
 
-def _wait_waydroid_size(want_w, want_h, timeout_s=0.9, tol=4, app_id=None):
-    """Megvárja, amíg a kompozitor szerinti cél Waydroid toplevel eléri a kért méretet."""
-    if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
-        return True
-    try:
-        import toplevels as pth_toplevels
-    except Exception:
-        return True
-    aid = str(app_id or "").strip() or None
-    deadline = time.monotonic() + max(0.0, float(timeout_s))
-    saw_none = 0
-    while True:
-        if aid:
-            sz = pth_toplevels.query_toplevel_size(app_id=aid, timeout=0.4)
-        else:
-            sz = pth_toplevels.query_toplevel_size(app_id_prefix="waydroid", timeout=0.4)
-        if sz is None:
-            saw_none += 1
-            if saw_none >= 3:
-                return True  # pl. protokoll hiányában ne blokkoljon feleslegesen
-        elif abs(sz[0] - int(want_w)) <= tol and abs(sz[1] - int(want_h)) <= tol:
-            return True
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(0.03)
-
-
 def get_live_top_package(timeout=1.5):
     """Lekérdezi a valódi Android-oldali legfelső (fókuszált) csomagnevet, nem cache-ből."""
     if os.environ.get("PTH_TEST"):
@@ -1149,23 +1118,6 @@ def resolve_front_android_window(wins=None, prefer_app_id=None, query_top=True):
         "package": pkg,
         "fullscreen": bool(chosen.get("fullscreen")),
     }
-
-
-def _wait_waydroid_mapped(timeout_s=1.2):
-    """Megvárja, amíg az új/váltott Waydroid ablak első tényleges puffere elkészül."""
-    if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
-        return True
-    try:
-        import toplevels as pth_toplevels
-    except Exception:
-        return True
-    deadline = time.monotonic() + max(0.0, float(timeout_s))
-    while True:
-        if pth_toplevels.query_toplevel_size(app_id_prefix="waydroid", timeout=0.35) is not None:
-            return True
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(0.03)
 
 
 def is_app_drawn(pkg, timeout=2.0):
@@ -1412,33 +1364,6 @@ def wait_app_visual_ready(
                 pass
 
 
-def _send_labwc_key(key):
-    rc, _, _ = _run(["wtype", "-M", "logo", "-M", "alt", "-k", key, "-m", "alt", "-m", "logo"], 3)
-    return rc == 0
-
-
-def _ensure_android_focused(app_id, wait_s=0.35):
-    """Gondoskodik róla, hogy a megadott `app_id`-jű Waydroid ablak legyen aktív/fókuszált."""
-    aid = str(app_id or "").strip()
-    if not aid or os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
-        return True
-    try:
-        import toplevels as pth_toplevels
-    except Exception:
-        return True
-    w = pth_toplevels.active_window(pth_toplevels.list_windows())
-    if w and str(w.get("app_id") or "").strip() == aid:
-        return True
-    pth_toplevels.activate_window({"app_id": aid})
-    deadline = time.monotonic() + max(0.05, float(wait_s))
-    while time.monotonic() < deadline:
-        w = pth_toplevels.active_window(pth_toplevels.list_windows())
-        if w and str(w.get("app_id") or "").strip() == aid:
-            return True
-        time.sleep(0.03)
-    return False
-
-
 def prepare_fullscreen_geometry(wait_s=0.4, app_id=None):
     """Fix kijelzőméretű Android mellett nincs átméretezés – csak osztó-leállítás és állapotjelzés."""
     del wait_s, app_id
@@ -1477,15 +1402,6 @@ def waydroid_window_ids():
         return []
     ids = [ln.split(":", 1)[0].strip() for ln in out.splitlines() if ln.strip()]
     return [aid for aid in ids if aid.lower() == "waydroid" or aid.lower().startswith("waydroid.")]
-
-
-def waydroid_window_id():
-    """Ha nyitva van Waydroid ablak (minimalizálva vagy aktívan), visszaadja az app_id-jét."""
-    wids = waydroid_window_ids()
-    if not wids:
-        return None
-    target = next((aid for aid in wids if aid.lower().startswith("waydroid.")), None)
-    return target if target is not None else wids[0]
 
 
 def active_android_package(home_dir=None):

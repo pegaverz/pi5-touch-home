@@ -75,19 +75,6 @@ def resolve_header_window(fixed_enabled, windows, last_top_key=None,
     return top, new_key
 
 
-def should_show_header(fixed_enabled, windows, last_top_key=None,
-                       switcher_open=False, qs_open=False):
-    """Bool segéd: látszódjon-e az Android-fejléc az aktuális ablakállapotban."""
-    win, _ = resolve_header_window(
-        fixed_enabled,
-        windows,
-        last_top_key=last_top_key,
-        switcher_open=switcher_open,
-        qs_open=qs_open,
-    )
-    return win is not None
-
-
 def live_front_package(cfg=None, since_ts=0.0, now=None):
     """Az Androidban ténylegesen elöl lévő app csomagja a teljes képernyő figyelőjétől, vagy "".
 

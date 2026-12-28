@@ -6,6 +6,11 @@
 - **Új ötsoros magyar kiosztás:** a számok, a magyar ékezetes betűk, a `@ / !`, a `Tab`, a kurzornyilak (`◀ ▶`), egyetlen `#+=` oldal (`Esc`, jelek) és a háromoldalas, saját kinézetű emodzsi-nézet közvetlenül elérhető; a földgömb gomb és a menüje megszűnt, az elrejtő gomb a sávéval azonos ikont kap. A `Ctrl` kimaradt, mert a `squeekboard 1.43.1` nem kapcsolja ki magától a következő gomb után.
 - **Nagyobb, arányos magasság:** Normál méretnél a képernyő 37%-a (Extra nagynál legfeljebb 42%), a Széles és a Középső változat is megmaradt.
 
+### Hibajavítások és takarékosság
+- **Sáv, gyorspanel és Android megbízhatósága:** javult az állapotikonok és üres appsor frissítése, a kapcsolók és hangkimenetek hibakezelése, az Android háttérzene védelme, a félbehagyott appindítás és bezárás kezelése, valamint az Appváltó és az Összes app lista pontossága.
+- **Kézi ventilátor és ablakkezelés:** a ventilátor-parancsok sorrendje biztosított, az automatikus visszaállás minden helyzetben érvényesül, az ablakparancsok nem tévesztenek célt, a szélső csíkok és a belső kapcsolatok hibából is helyreállnak, a billentyűzet zárása pedig nem akadhat be.
+- **Kevesebb felesleges munka:** csukott gyorspanel mellett nem töltődik borítókép, a percenkénti átszínezés csak valódi téma-, szín- vagy méretváltáskor fut, a megszakított Appváltó-mozgás azonnal elengedi a képét, és kikerült a használaton kívüli kód.
+
 ---
 
 ## v0.7.0 – 2026-12-28

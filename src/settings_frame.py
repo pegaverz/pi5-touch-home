@@ -95,10 +95,6 @@ def wp_card_dp(factor):
     return min(156, int((1280 / pth_settings.snap_size(factor) - 458) / 4 - 15))
 
 
-def _pct(v):
-    return f"{int(v)}%"
-
-
 def _note_clean_lock(frame):
     """A takarítási zár elindult vagy véget ért: a bemondás felirata közben nem érinthető."""
     card = getattr(getattr(frame, "app", None), "announce", None)

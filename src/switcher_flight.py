@@ -291,6 +291,7 @@ class Flight:
         for w in (self.sw.behind, self.sw.front):
             w.queue_draw()
         if self.t >= 1.0:
+            self._tick = 0
             self.land()
             return False
         return True
@@ -342,6 +343,9 @@ class Flight:
         if self.state == "over":
             return
         moved, self.state = self.state == "fly", "over"
+        tick, self._tick = self._tick, 0
+        if tick:
+            self.sw.front.remove_tick_callback(tick)
         for slot in self.slots:
             slot.set_opacity(1.0)
         for w in (self.sw.behind, self.sw.front):
@@ -350,7 +354,8 @@ class Flight:
         self.live.abort()
         if moved:
             self._report()
-        self.back = None
+        self.back = self.tex = None
+        self.slots, self.parts = [], []
         self.sw.flight_over(OSK_AFTER_S if self.osk_h else FRESH_AFTER_S)
 
     def _report(self):

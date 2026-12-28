@@ -308,7 +308,7 @@ import gi  # noqa: E402
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("PangoCairo", "1.0")
-from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 _PERF_T_GI_MS = (time.perf_counter() - _PERF_T_GI0) * 1000.0
 
 # ------------------------------------------------------------------
@@ -1324,21 +1324,6 @@ def label(text="", css=(), xalign=0.0, **kw):
     return Gtk.Label(label=text, css_classes=list(css), xalign=xalign, **kw)
 
 
-def btn_label(btn, text=None, xalign=0.5):
-    """Gomb belső címkéje: sosem feszíti szét az oszlopot."""
-    ch = btn.get_child()
-    if not isinstance(ch, Gtk.Label):
-        ch = Gtk.Label(xalign=xalign)
-        btn.set_child(ch)
-    if text is not None:
-        ch.set_label(text)
-    ch.set_xalign(xalign)
-    ch.set_ellipsize(Pango.EllipsizeMode.END)
-    ch.set_width_chars(1)
-    ch.set_max_width_chars(1)
-    return ch
-
-
 def set_osk_visible(visible, panel=False):
     """`panel`: a gyorspanel mezője kéri, ezért a billentyűzet a panel fölötti rétegbe kerül."""
     pth_event_log.log_event("osk", "request", "launcher", visible=bool(visible))
@@ -1545,6 +1530,8 @@ class Launcher(Gtk.Application):
         self._toplevel_monitor_wins = None
         self._labwc_stale = False         # a labwc témája változott, de még nem töltötte be
         self._labwc_reload_src = 0
+        self._recolor_src = 0
+        self._recolor_key = None
         self._polls = None                # a futó lekérdezések időzítői (_pace); None: még nem indultak
         self._tick_src = 0
         self._wl_mon_cli = None
@@ -2044,7 +2031,6 @@ class Launcher(Gtk.Application):
         self._init_weather()
         self._recolor()
         self._pace(start=True)
-        GLib.timeout_add_seconds(60, self._recolor)
         GLib.timeout_add_seconds(pth_weather.CACHE_TTL, self._maybe_refresh_weather)
         # Az első képkocka után fussanak a kezdeti alrendszer-lekérdezések (ne akadjon a rajzolás)
         GLib.timeout_add(450, lambda: (self._poll_status(force=True), False)[1])
@@ -2524,16 +2510,43 @@ class Launcher(Gtk.Application):
         )[-1])
         self._schedule_layout_check("home_resize", 320)
 
+    def _sync_recolor_timer(self):
+        want = self.theme_mode() == "auto"
+        src = getattr(self, "_recolor_src", 0)
+        if want and not src:
+            self._recolor_src = GLib.timeout_add_seconds(60, self._recolor_tick)
+        elif not want and src:
+            GLib.source_remove(src)
+            self._recolor_src = 0
+
+    def _recolor_tick(self):
+        if self.theme_mode() != "auto":
+            self._recolor_src = 0
+            return False
+        self._recolor()
+        return True
+
     def _recolor(self):
+        self._sync_recolor_timer()
         n = now()
         ds_theme = pth_design.resolve_current_theme(
             SETTINGS, now=n, demo=os.environ.get("PTH_DEMO_THEME")
         )
+        accent_changed = pth_design.use_accent(SETTINGS)
+        accent = pth_design.accent()
+        key = (ds_theme, accent, UI_SCALE)
+        prev = getattr(self, "_recolor_key", None)
+        if key == prev and not accent_changed:
+            return True
+        self._recolor_key = key
         self.ds_theme = ds_theme
-        if pth_design.use_accent(SETTINGS):
+        accent_new = accent_changed or (prev is not None and prev[1] != accent)
+        scale_new = prev is not None and prev[2] != UI_SCALE
+        if accent_new or scale_new:
             self._css_load(self.ds_css, pth_design.build_css(UI_SCALE))
+        if accent_new:
             for win in Gtk.Window.list_toplevels():
-                pth_ds.set_accent_class(win, pth_design.accent())
+                pth_ds.set_accent_class(win, accent)
         if getattr(self, "settings_frame", None) is not None:
             self.settings_frame.set_theme(ds_theme)
             if getattr(self, "first_run", None) is not None:

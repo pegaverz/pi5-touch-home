@@ -724,7 +724,8 @@ class QuickSettingsPanel:
 
     def set_media(self, media_dict):
         self.media = dict(media_dict) if media_dict else None
-        self._sync_ui(update_sliders=False)
+        if self.visible:
+            self._sync_ui(update_sliders=False)
 
     def on_volume(self):
         """Külső hangerő-frissítés (húzás közben és röviddel utána védi a csúszkát)."""

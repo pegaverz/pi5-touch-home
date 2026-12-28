@@ -215,12 +215,6 @@ def _commit_tree_sha(data):
     return sha if _HEX_RE.fullmatch(sha) else None
 
 
-def _tag_commit(api, rep, tag, timeout=10, etags=None):
-    """A kiadási címke commitja (rövid sha), vagy None, ha nem kérdezhető le."""
-    sha, _tree = _commit_info(api, rep, tag, timeout=timeout, etags=etags)
-    return sha
-
-
 def _commit_info(api, rep, ref, timeout=10, etags=None):
     """(rövid commit sha, teljes tree sha) az adott ref-re, vagy (None, None)."""
     if not ref:

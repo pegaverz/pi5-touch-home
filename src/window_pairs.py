@@ -116,17 +116,6 @@ def other_side(side):
     return "right" if side == "left" else "left"
 
 
-def ref_key(ref):
-    if not isinstance(ref, dict):
-        return ""
-    ident = str(ref.get("identifier") or "").strip()
-    if ident:
-        return f"ext:{ident}"
-    aid = str(ref.get("app_id") or "").strip().lower()
-    ttl = str(ref.get("title") or "").strip()
-    return f"win:{aid}:{ttl}" if aid else ""
-
-
 def clean_ref(win_or_ref):
     return pth_toplevels.stable_ref(win_or_ref)
 
