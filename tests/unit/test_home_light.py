@@ -121,6 +121,19 @@ class Tones(unittest.TestCase):
             self.assertLess(abs((got - want + 180) % 360 - 180), 4, hue)
             self.assertLessEqual(theme.luminance(theme.hexa(weak)), theme.luminance(theme.hexa(full)) + 0.01)
 
+    def test_red_tile_is_true_red_with_readable_light_text(self):
+        for share in (0.0, 0.5, 1.0):
+            t = home_color.tone(lamp(hs=(0, 100)), PAL, share)
+            r, g, b = t.rgb
+            self.assertTrue(r > 140 and g < 35 and b < 35, (share, t.rgb))
+            self.assertEqual(t.fg, theme.INK_LIGHT)
+            self.assertGreaterEqual(contrast(t.fg, t.rgb), 4.6)
+            self.assertGreaterEqual(contrast(t.dim, t.rgb), 4.6)
+        # A többi szín változatlanul sötét szöveget kap
+        for hs in ((28, 100), (120, 100), (230, 100), (275, 95), (325, 75)):
+            t = home_color.tone(lamp(hs=hs), PAL, 1.0)
+            self.assertNotEqual(t.fg, theme.INK_LIGHT, hs)
+
     def test_light_from_above_is_the_paler_own_color(self):
         for kw in ({"kelvin": 2700}, {"kelvin": 6500}, {"hs": (240, 100)}):
             t = home_color.tone(lamp(**kw), PAL, 1.0)

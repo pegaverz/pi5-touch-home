@@ -782,6 +782,7 @@ window.ds-hp-win.ds.ds-dark { background: transparent; background-image: none; b
 .ds .ds-hp-det-big.is-text { font-size: 38px; letter-spacing: -0.03em; margin-top: 18px; margin-bottom: 8px; }
 .ds .ds-hp-det-pm { margin-top: 10px; }
 .ds .ds-hp-det-dots { margin-top: 12px; }
+.ds .ds-hp-dot-end { font-size: 13px; font-weight: 500; }
 .ds .ds-hp-dot { min-width: 48px; min-height: 48px; padding: 0; border-radius: 24px; }
 .ds .ds-hp-det-btns { margin-top: 12px; }
 .ds .ds-hp-btn { min-height: 56px; padding: 0 8px; border-radius: 22px; }
@@ -1098,7 +1099,7 @@ COLORS = """
 {T} .ds-hp-more, {T} .ds-hp-dot, {T} .ds-hp-row {{ background: transparent; color: {fg}; }}
 {T} .ds-hp-more:active, {T} .ds-hp-row:active {{ background: alpha(currentColor, 0.10); }}
 {T} .ds-hp-det {{ background: transparent; color: {fg}; }}
-{T} .ds-hp-det-dim {{ color: {dim}; }}
+{T} .ds-hp-det-dim, {T} .ds-hp-dot-end {{ color: {dim}; }}
 {T} .ds-hp-seg {{ background: {plate}; }}
 {T} .ds-hp-segb {{ background: transparent; color: {fg}; }}
 {T} .ds-hp-segb:active {{ background: {plate_press}; }}

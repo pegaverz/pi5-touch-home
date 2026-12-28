@@ -24,6 +24,8 @@ FROZEN_POLL_S = 20.0
 PLAYING_GRACE_S = 30.0
 NET_CHECK_INTERVAL_S = 300.0
 CRASH_CHECK_INTERVAL_S = 300.0
+NETD_CONFIRM_COUNT = 3
+NETD_CONFIRM_GAP_S = 3.0
 HEAL_BACKOFF_S = (300.0, 900.0, 1800.0)  # sikertelen javítás után: 5, 15, 30 perc
 # A root segéd ébresztési jelzője: appindítás / ablakmód / ébresztés frissíti (más
 # folyamatból is, pl. gyorsbillentyűs „android.py launch”). Friss jelző = Android aktivitás.
@@ -170,6 +172,12 @@ class AndroidSleepManager:
         crash_check_interval_s=CRASH_CHECK_INTERVAL_S,
         host_route_fn=None,
         switcher_open_fn=None,
+        restart_session_fn=None,
+        net_restart_attempted_fn=None,
+        mark_net_restart_fn=None,
+        sleep_fn=None,
+        netd_confirm_count=NETD_CONFIRM_COUNT,
+        netd_confirm_gap_s=NETD_CONFIRM_GAP_S,
     ):
         self._get_sleep_minutes = get_sleep_minutes
         self._on_state_change = on_state_change
@@ -190,6 +198,12 @@ class AndroidSleepManager:
         self._crash_check_interval_s = max(5.0, float(crash_check_interval_s))
         self._host_route_fn = host_route_fn or _host_default_route_sig
         self._switcher_open_fn = switcher_open_fn or _default_switcher_open
+        self._restart_session_fn = restart_session_fn
+        self._net_restart_attempted_fn = net_restart_attempted_fn
+        self._mark_net_restart_fn = mark_net_restart_fn
+        self._sleep_fn = sleep_fn
+        self._netd_confirm_count = max(1, int(netd_confirm_count))
+        self._netd_confirm_gap_s = max(0.0, float(netd_confirm_gap_s))
 
         self._lock = threading.Lock()
         self._heal_lock = threading.Lock()
@@ -204,6 +218,8 @@ class AndroidSleepManager:
         self._heal_fail_count = 0
         self._next_heal_allowed_ts = 0.0
         self._host_offline_logged = False
+        self._pending_netd_restart = False
+        self._netd_restarted_local = False
         self._stop_evt = threading.Event()
         self._wake_evt = threading.Event()
         self._thread = None
@@ -216,6 +232,106 @@ class AndroidSleepManager:
             if self._wl_active_ready:
                 return self._wl_active_aid
         return pth_nav.active_toplevel()[0]
+
+    def _sleep_cancelable(self, seconds):
+        if seconds <= 0:
+            return
+        if self._sleep_fn is not None:
+            self._sleep_fn(seconds)
+        else:
+            self._stop_evt.wait(seconds)
+
+    def _already_restarted_netd(self):
+        if self._netd_restarted_local:
+            return True
+        if self._net_restart_attempted_fn is not None:
+            return bool(self._net_restart_attempted_fn())
+        if self._restart_session_fn is None and self._wake_heal_fn is None:
+            return pth_android.net_restart_attempted()
+        return False
+
+    def _confirm_netd_broken(self, check_fn, already_seen=1):
+        """Több, egymás utáni azonos netd_broken válasz kell; üres/más válasz megszakítja."""
+        rem = max(0, self._netd_confirm_count - int(already_seen))
+        for i in range(rem):
+            if self._stop_evt.is_set():
+                return False
+            if already_seen > 0 or i > 0:
+                self._sleep_cancelable(self._netd_confirm_gap_s)
+            if self._stop_evt.is_set():
+                return False
+            st = check_fn()
+            if st != "netd_broken":
+                return False
+        return True
+
+    def _can_auto_restart(self):
+        """Csak akkor szabad automatikusan újraindítani az Androidot, ha nincs app elöl és nem szól média."""
+        if pth_nav.is_android_app_id(self._active_window_fn()):
+            return False
+        try:
+            if self._switcher_open_fn():
+                return False
+        except Exception:  # noqa: BLE001
+            return False
+        if self._is_playing_fn():
+            return False
+        if self._container_state_fn() != "RUNNING":
+            return False
+        return True
+
+    def _handle_netd_broken(self, source, check_fn, already_seen=1):
+        if self._already_restarted_netd():
+            self._pending_netd_restart = False
+            pth_event_log.log_event("android", "session_restart_skip", "android_sleep",
+                                    reason="already_attempted", source=source)
+            return "skipped"
+        if not self._confirm_netd_broken(check_fn, already_seen=already_seen):
+            if already_seen == 0:
+                self._pending_netd_restart = False
+            pth_event_log.log_event("net", "android_netd_unconfirmed", "android_sleep", source=source)
+            return "unconfirmed"
+        if not self._can_auto_restart():
+            self._pending_netd_restart = True
+            pth_event_log.log_event("android", "session_restart_deferred", "android_sleep",
+                                    reason="busy", source=source)
+            return "deferred"
+        self._pending_netd_restart = False
+        self._netd_restarted_local = True
+        if self._mark_net_restart_fn is not None:
+            self._mark_net_restart_fn()
+        elif self._restart_session_fn is None and self._wake_heal_fn is None:
+            pth_android.mark_net_restart_attempted()
+        pth_event_log.log_event("android", "session_restart", "android_sleep",
+                                reason="netd_broken", source=source)
+        if self._restart_session_fn is not None:
+            self._restart_session_fn()
+        elif self._wake_heal_fn is None:
+            pth_android.stop_session(clear_net_flag=False)
+            pth_android.start_session_and_wait()
+        return "restarted"
+
+    def _maybe_run_deferred_netd_restart(self):
+        if not self._pending_netd_restart:
+            return
+        if self._already_restarted_netd():
+            self._pending_netd_restart = False
+            return
+        if not self._can_auto_restart():
+            return
+        if not self._heal_lock.acquire(blocking=False):
+            return
+        check_fn = self._net_check_fn or pth_android.check_network
+
+        def work():
+            try:
+                self._handle_netd_broken("deferred", check_fn, already_seen=0)
+            except Exception as e:  # noqa: BLE001
+                pth_event_log.log_event("net", "net_check_err", "android_sleep", ok=False, err=str(e))
+            finally:
+                self._heal_lock.release()
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _maybe_check_network(self, now):
         """Menet közbeni Android internet-figyelés (csak RUNNING konténernél, soha nem ébreszt)."""
@@ -267,6 +383,17 @@ class AndroidSleepManager:
                     if st == "ok":
                         self._heal_fail_count = 0
                         self._next_heal_allowed_ts = 0.0
+                        self._pending_netd_restart = False
+                    return
+                if not st or st == "query_failed":
+                    self._heal_fail_count += 1
+                    wait_s = HEAL_BACKOFF_S[min(self._heal_fail_count - 1, len(HEAL_BACKOFF_S) - 1)]
+                    self._next_heal_allowed_ts = self._now() + wait_s
+                    return
+                if st == "netd_broken":
+                    self._heal_fail_count = 0
+                    self._next_heal_allowed_ts = 0.0
+                    self._handle_netd_broken("net_check", check_fn, already_seen=1)
                     return
                 pth_android._log_net_heal(f"menet közbeni figyelő: Android hálózat hibás ({st}), javítás indítása")
                 pth_event_log.log_event("net", "android_net_heal", "android_sleep", reason=st)
@@ -278,13 +405,11 @@ class AndroidSleepManager:
                 if res in ("ok", "healed", "healed_host", "healed_dns"):
                     self._heal_fail_count = 0
                     self._next_heal_allowed_ts = 0.0
+                    self._pending_netd_restart = False
                 elif res == "netd_broken":
                     self._heal_fail_count = 0
                     self._next_heal_allowed_ts = 0.0
-                    if self._wake_heal_fn is None:
-                        pth_event_log.log_event("android", "session_restart", "android_sleep", reason="netd_broken")
-                        pth_android.stop_session()
-                        pth_android.start_session_and_wait()
+                    self._handle_netd_broken("net_heal", check_fn, already_seen=1)
                 else:
                     self._heal_fail_count += 1
                     wait_s = HEAL_BACKOFF_S[min(self._heal_fail_count - 1, len(HEAL_BACKOFF_S) - 1)]
@@ -300,15 +425,15 @@ class AndroidSleepManager:
         if os.environ.get("PTH_TEST") and self._wake_heal_fn is None:
             return
         fn = self._wake_heal_fn or pth_android.heal_network
+        check_fn = self._net_check_fn or pth_android.check_network
         if not self._heal_lock.acquire(blocking=False):
             return
 
         def work():
             try:
                 res = fn()
-                if res == "netd_broken" and self._wake_heal_fn is None:
-                    pth_android.stop_session()
-                    pth_android.start_session_and_wait()
+                if res == "netd_broken":
+                    self._handle_netd_broken("wake_heal", check_fn, already_seen=1)
                 if self._wake_heal_fn is None:
                     pth_android.sync_night_mode()
                     pth_android.sync_media_volume()
@@ -399,6 +524,7 @@ class AndroidSleepManager:
                 pth_event_log.log_event("android", "state", "android_sleep", state=st, prev=prev)
             if st == "STOPPED":
                 self._assumed_frozen = False
+                self._pending_netd_restart = False
                 self.last_fg_ts = now
                 return "stopped"
             if st == "FROZEN":
@@ -414,6 +540,7 @@ class AndroidSleepManager:
                 self._playing_grace_until = 0.0
             self._assumed_frozen = False
             self._note_external_activity(now)
+            self._maybe_run_deferred_netd_restart()
             self._maybe_check_network(now)
             self._maybe_check_crashes(now)
             if mins <= 0:

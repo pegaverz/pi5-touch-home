@@ -2053,6 +2053,13 @@ class NavigationController:
                 live_app_keys=live_keys,
                 reason="win_vanished",
             )
+            if prev_key.startswith("android:"):
+                _pkg = prev_key.split(":", 1)[1]
+                threading.Thread(
+                    target=pth_android.log_vanished_diagnostics,
+                    args=(_pkg,),
+                    daemon=True,
+                ).start()
             if getattr(self.app, "android_header", None) is not None:
                 self.app.android_header.hide_immediate()
             self._apply_launcher_dest(res["dest"])

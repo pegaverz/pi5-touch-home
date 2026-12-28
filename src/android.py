@@ -515,9 +515,17 @@ def is_boot_completed():
     return rc == 0 and out.strip() == "1"
 
 
+def _is_real_netd_broken(rc, tok):
+    """Csak valódi, nem üres, nem 'unknown' netd_broken válasz számít hibának."""
+    if rc != 2 or not tok.startswith("netd_broken:"):
+        return False
+    state = tok.split(":", 1)[1].strip().lower()
+    return bool(state) and state not in ("running", "unknown")
+
+
 def check_network(timeout=12):
     """Csak olvasó, valódi IP + DNS ellenőrzés a futó Android konténerben (nem ébreszt).
-    Visszaad: 'ok' | 'frozen' | 'stopped' | 'booting' | 'netd_broken' | 'no_ip' | 'no_ping' | 'no_dns' | 'timeout' | 'error'."""
+    Visszaad: 'ok' | 'frozen' | 'stopped' | 'booting' | 'netd_broken' | 'no_ip' | 'no_ping' | 'no_dns' | 'query_failed' | 'timeout' | 'error'."""
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return "ok"
     rc, out, err = _run(["sudo", "-n", ROOT_HELPER, "waydroid-net-check"], timeout=timeout)
@@ -525,9 +533,9 @@ def check_network(timeout=12):
     tok = val[-1].strip() if val else ""
     if rc == 0 and tok in ("ok", "frozen", "stopped"):
         return tok
-    if rc == 2 or tok.startswith("netd_broken"):
+    if _is_real_netd_broken(rc, tok):
         return "netd_broken"
-    if tok in ("no_ip", "no_ping", "no_dns", "booting"):
+    if tok in ("no_ip", "no_ping", "no_dns", "booting", "query_failed"):
         return tok
     if rc == 124 or "timed out" in (err or "").lower():
         return "timeout"
@@ -536,7 +544,7 @@ def check_network(timeout=12):
 
 def heal_network(timeout=45):
     """Ellenőrzi a futó Android valódi hálózatát (netd + IP + DNS + host NAT/UFW), és szükség esetén
-    javítja. Visszaad: 'ok' | 'frozen' | 'stopped' | 'booting' | 'netd_broken' | 'no_ip' | 'no_ping' | 'no_dns' | 'timeout' | 'error'."""
+    javítja. Visszaad: 'ok' | 'frozen' | 'stopped' | 'booting' | 'netd_broken' | 'no_ip' | 'no_ping' | 'no_dns' | 'query_failed' | 'timeout' | 'error'."""
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return "ok"
     rc, out, err = _run(["sudo", "-n", ROOT_HELPER, "waydroid-net-heal"], timeout=timeout)
@@ -548,14 +556,63 @@ def heal_network(timeout=45):
             _log_net_heal(f"waydroid-net-heal: {tok}")
             pth_event_log.log_event("net", "android_net_heal", "android", result=tok)
         return "ok"
-    if rc == 2 or "netd_broken" in out:
-        _log_net_heal(f"waydroid-net-heal: {tok or 'netd_broken'}")
+    if _is_real_netd_broken(rc, tok):
+        _log_net_heal(f"waydroid-net-heal: {tok}")
         pth_event_log.log_event("net", "android_net_heal", "android", result="netd_broken")
         return "netd_broken"
     reason = tok or ("timeout" if (rc == 124 or "timed out" in (err or "").lower()) else "error")
     _log_net_heal(f"waydroid-net-heal hiba (rc={rc}): {reason}")
     pth_event_log.log_event("net", "android_net_heal", "android", result=reason, rc=rc)
     return reason
+
+
+def parse_exit_info(raw):
+    """Kivonja a legfrissebb kilépési okot és az utolsó am/frissítési sorokat a waydroid-exit-info kimenetből."""
+    info = {}
+    section = ""
+    am_lines = []
+    for ln in (raw or "").splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        if s.startswith("=== ") and s.endswith(" ==="):
+            section = s[4:-4].strip()
+            continue
+        if section == "exit-info":
+            for key in ("reason", "subreason", "status", "description", "timestamp"):
+                tok = f"{key}="
+                if tok in s and key not in info:
+                    val = s.split(tok, 1)[1].strip()
+                    if key in ("reason", "subreason", "status"):
+                        val = val.split()[0].rstrip(",")
+                    info[key] = val[:120]
+        elif section == "am events":
+            am_lines.append(s[:160])
+        elif section == "package":
+            for key in ("versionName", "lastUpdateTime"):
+                tok = f"{key}="
+                if tok in s and key not in info:
+                    info[key] = s.split(tok, 1)[1].strip()[:60]
+    if am_lines:
+        info["am_last"] = am_lines[-1]
+    return info
+
+
+def log_vanished_diagnostics(pkg, timeout=6):
+    """Háttérszálon naplózza az Android app váratlan eltűnésének okát (exit-info + am events)."""
+    if not valid_package(pkg) or os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return {}
+    rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-exit-info", pkg], timeout=timeout)
+    if rc != 0 or not (out or "").strip():
+        return {}
+    first = out.strip().splitlines()[0].strip()
+    if first.startswith("container=") or first == "busy":
+        pth_event_log.log_event("android", "app_vanished_diag", "android", pkg=pkg, state=first)
+        return {"state": first}
+    info = parse_exit_info(out)
+    safe = {k: pth_event_log.sanitize_log_text(str(v)) for k, v in info.items()}
+    pth_event_log.log_event("android", "app_vanished_diag", "android", pkg=pkg, **safe)
+    return info
 
 
 def sync_tune(user=None, timeout=TUNE_TIMEOUT):
@@ -1950,6 +2007,21 @@ def _net_restart_flag_path(home_dir=None):
     return os.path.join(home, ".cache/pi5-touch-home/android-net-restart-attempted")
 
 
+def net_restart_attempted(home_dir=None):
+    """Igaz, ha ebben a munkamenetben már lefutott egy netd_broken miatti újraindítás."""
+    return os.path.exists(_net_restart_flag_path(home_dir))
+
+
+def mark_net_restart_attempted(home_dir=None):
+    flag_p = _net_restart_flag_path(home_dir)
+    try:
+        os.makedirs(os.path.dirname(flag_p), exist_ok=True)
+        with open(flag_p, "w", encoding="utf-8") as f:
+            f.write(str(int(time.time())) + "\n")
+    except OSError:
+        pass
+
+
 NET_LOG_MAX_BYTES = 1024 * 1024
 
 
@@ -1992,22 +2064,16 @@ def _start_session_locked(timeout, on_progress):
                 return True, "Android kész"
             net_st = heal_network()
             if net_st == "netd_broken":
-                flag_p = _net_restart_flag_path()
-                if os.path.exists(flag_p):
+                if net_restart_attempted():
                     _log_net_heal("netd_broken: a helyreállító újraindítás már lefutott egyszer ebben a munkamenetben, újabb újraindítás kihagyva")
                     sync_tune()
                     _mark_session_tuned()
                     return True, "Android kész"
-                try:
-                    os.makedirs(os.path.dirname(flag_p), exist_ok=True)
-                    with open(flag_p, "w", encoding="utf-8") as f:
-                        f.write(str(int(time.time())) + "\n")
-                except OSError:
-                    pass
+                mark_net_restart_attempted()
                 _log_net_heal("netd_broken: egyszeri helyreállító újraindítás indítása")
                 if on_progress:
                     on_progress("Android hálózat újraindítása…")
-                _stop_session_locked()
+                _stop_session_locked(clear_net_flag=False)
                 st = "stopped"
             else:
                 if not _is_session_tuned():
@@ -2316,17 +2382,17 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None, s
     return False, f"Nem sikerült elindítani ({pkg}): {last_err[:80]}"
 
 
-def stop_session():
+def stop_session(clear_net_flag=True):
     with SessionLock(wait_s=30) as lk:
         if not lk.ok:
             return False, "Az Android épp indul – próbáld újra később"
-        return _stop_session_locked()
+        return _stop_session_locked(clear_net_flag=clear_net_flag)
 
 
 _LAST_SESSION_STOP_TS = 0.0
 
 
-def _stop_session_locked():
+def _stop_session_locked(clear_net_flag=True):
     global _LAST_SESSION_STOP_TS
     # Fagyasztott (vagy épp nem válaszoló) konténernél előbb ébresztés, különben a stop beragad
     if detailed_status() in ("frozen", "unknown"):
@@ -2336,10 +2402,11 @@ def _stop_session_locked():
     if rc == 0:
         _LAST_SESSION_STOP_TS = time.monotonic()
         _clear_session_tuned()
-        try:
-            os.remove(_net_restart_flag_path())
-        except OSError:
-            pass
+        if clear_net_flag:
+            try:
+                os.remove(_net_restart_flag_path())
+            except OSError:
+                pass
         if not os.environ.get("PTH_TEST") and os.path.isfile(ROOT_HELPER):
             _run(["sudo", "-n", ROOT_HELPER, "android-umount"], 5)
         return True, "Android leállítva"

@@ -527,6 +527,61 @@ def whites(a):
     return sorted({int(lo), int(hi), *(int(max(lo, min(hi, k))) for k in mid)})
 
 
+COLOR_MODES = frozenset({"hs", "rgb", "xy", "rgbw", "rgbww"})
+
+
+def reported_colors(st):
+    """A HA állapota alapján jelent-e színt a lámpa: True / False, vagy None, ha nem ismert."""
+    if not isinstance(st, dict):
+        return None
+    modes = attrs_of(st).get("supported_color_modes")
+    if isinstance(modes, (list, tuple)) and modes:
+        return bool(set(modes) & COLOR_MODES)
+    if st.get("state") in ("unavailable", None):
+        return None
+    return False
+
+
+def group_colors(t, get, color_off=(), known_colors=None):
+    """(jelent-e színt, látszódjon-e a színválasztó) egy lámpához vagy lámpacsoporthoz.
+
+    Csoportnál csak akkor igaz, ha minden ismert végső lámpatag tud színt (a gazda helyi
+    színválasztó-döntését is figyelembe véve). Ha egyetlen lámpatag adata sem ismert, a
+    csoport saját adata számít. Átmenetileg elérhetetlen tag a `known_colors` alapján őrzi
+    a képességét, így nem kapcsolgatja a választót.
+    """
+    if t.main.domain != "light":
+        return False, False
+    known = known_colors or {}
+    if t.members:
+        vals = []
+        for e, own, _n in t.members:
+            if e.domain != "light":
+                continue
+            mkey = own.key if own is not None else e.key
+            if mkey in color_off:
+                vals.append(False)
+                continue
+            rep = reported_colors(get(e.id))
+            if rep is None:
+                rep = known.get(e.id)
+            if rep is not None:
+                vals.append(bool(rep))
+        if vals:
+            raw = all(vals)
+        else:
+            rep = reported_colors(get(t.main.id))
+            if rep is None:
+                rep = known.get(t.main.id)
+            raw = bool(rep)
+        return raw, (raw and t.key not in color_off)
+    rep = reported_colors(get(t.main.id))
+    if rep is None:
+        rep = known.get(t.main.id)
+    raw = bool(rep)
+    return raw, (raw and t.key not in color_off)
+
+
 def abilities(domain, st):
     """Amit az eszköz a kapcsoláson és a csúszkán túl tud (a részletablakhoz)."""
     a = attrs_of(st)
@@ -534,7 +589,7 @@ def abilities(domain, st):
         return {}
     if domain == "light":
         modes, out = set(a.get("supported_color_modes") or []), {"whites": whites(a)}
-        out["colors"] = bool(modes & {"hs", "rgb", "xy", "rgbw", "rgbww"})
+        out["colors"] = bool(modes & COLOR_MODES)
         hs = a.get("hs_color")
         if a.get("color_mode") == "color_temp":
             out["kelvin"] = number(a.get("color_temp_kelvin"))
@@ -568,7 +623,7 @@ def _live_members(t, get, asks):
     return out
 
 
-def live(t, get, confirm=False, asks=()):
+def live(t, get, confirm=False, asks=(), color_off=(), known_colors=None):
     """Egy látható csempe pillanatnyi értékei. `get(entity_id)` az állapotot adja (a még meg
     nem erősített helyi kapcsolást is beleértve); `confirm`: a gazda megerősítést kért hozzá;
     `asks`: minden ilyen csempe kulcsa. Egy csoport akkor van bekapcsolva, ha bármelyik tagja."""
@@ -588,6 +643,12 @@ def live(t, get, confirm=False, asks=()):
         "members": _live_members(t, get, asks),
         **abilities(t.main.domain, st),
     }
+    if t.main.domain == "light":
+        raw_colors, colors = group_colors(t, get, color_off=color_off, known_colors=known_colors)
+        out["colors"] = colors
+        out["color_picker"] = colors if raw_colors else None
+        if not colors:
+            out.pop("hs", None)
     if any(m["on"] is not None for m in out["members"]):
         out["on"] = any(m["on"] for m in out["members"])
     for role, eid in t.readings.items():

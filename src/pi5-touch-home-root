@@ -1293,10 +1293,11 @@ android_net_check_inner() {
     # Csak olvasó, valódi IP + DNS ellenőrzés az Android konténeren belül (~25-40 ms ha rendben)
     # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
     android_attach_sh '
-NETD="$(getprop init.svc.netd 2>/dev/null | tr -d "\r\n")"
+NETD="$(getprop init.svc.netd 2>/dev/null | tr -d "\r\n")" || { echo "query_failed"; exit 1; }
 case "$NETD" in
     running) ;;
-    *) echo "netd_broken:${NETD:-unknown}"; exit 2 ;;
+    "") echo "query_failed"; exit 1 ;;
+    *) echo "netd_broken:${NETD}"; exit 2 ;;
 esac
 if ! ip -4 addr show eth0 2>/dev/null | grep -q "inet "; then
     echo "no_ip"
@@ -4101,11 +4102,37 @@ echo "=== logcat errors ==="
 logcat -d -b main -v time -t 250 "*:E" 2>/dev/null | tail -n 250
 echo "=== window displays ==="
 dumpsys window displays 2>/dev/null | grep -E "cur=|mTopIsFullscreen=|mCurrentFocus=" | head -n 20
+echo "=== exit-info ==="
+dumpsys activity exit-info 2>/dev/null | grep -E "Package |timestamp=|reason=|subreason=|status=|description=" | head -n 60
+echo "=== am events ==="
+logcat -d -b events -v time -t 120 2>/dev/null | grep -E "am_proc_died|am_kill|am_crash|am_anr|am_finish_activity|wm_task_removed" | tail -n 60
 ' 2>/dev/null || true
     exit 0
     ;;
+waydroid-exit-info)
+    [ "$#" -eq 2 ] || exit 64
+    valid_pkg "$2" || { echo "érvénytelen csomagnév: $2" >&2; exit 64; }
+    ST_EI="$(android_lxc_state)"
+    if [ "$ST_EI" != "RUNNING" ]; then
+        printf 'container=%s\n' "$ST_EI"
+        exit 0
+    fi
+    wd_lock 5 || { echo "busy"; exit 0; }
+    [ "$(android_lxc_state)" = "RUNNING" ] || { printf 'container=%s\n' "$(android_lxc_state)"; exit 0; }
+    EI_PKG="$2"
+    android_attach_sh "
+PKG='$EI_PKG'
+echo '=== exit-info ==='
+dumpsys activity exit-info \"\$PKG\" 2>/dev/null | head -n 30
+echo '=== am events ==='
+logcat -d -b events -v time -t 120 2>/dev/null | grep -E 'am_proc_died|am_kill|am_crash|am_anr|am_finish_activity|wm_task_removed' | grep -F \"\$PKG\" | tail -n 10
+echo '=== package ==='
+dumpsys package \"\$PKG\" 2>/dev/null | grep -E 'versionName=|lastUpdateTime=' | head -n 4
+" 2>/dev/null || true
+    exit 0
+    ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | display-dim | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-display-prep W H | android-display W H DPI | android-bars status|apply|cutout|mainkeys|clear|clear-props | android-window launch|apply PKG landscape|portrait W H [USER] | android-window intent PKG [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-library-probe [USER] | android-init-start [USER] | android-init-cancel | android-delete-estimate [USER] | android-delete [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing [diag] | waydroid-media-state [diag] | waydroid-media-restart | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | display-dim | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-display-prep W H | android-display W H DPI | android-bars status|apply|cutout|mainkeys|clear|clear-props | android-window launch|apply PKG landscape|portrait W H [USER] | android-window intent PKG [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-library-probe [USER] | android-init-start [USER] | android-init-cancel | android-delete-estimate [USER] | android-delete [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing [diag] | waydroid-media-state [diag] | waydroid-media-restart | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | waydroid-exit-info PKG | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac

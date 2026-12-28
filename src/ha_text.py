@@ -322,7 +322,11 @@ def confirm_text(d):
 # ------------------------------------------------------------------ a részletablak
 MODES = {"off": "Ki", "heat": "Fűtés", "cool": "Hűtés", "heat_cool": "Fűtés-hűtés", "auto": "Automata",
          "dry": "Szárítás", "fan_only": "Szellőzés"}
-COLORS = ((8, 85), (32, 90), (110, 70), (212, 80), (272, 65), (325, 60))       # színezet, telítettség
+# A lámpának küldött tiszta (színezet, telítettség) értékek:
+COLORS = ((0, 100), (28, 100), (120, 100), (230, 100), (275, 95), (325, 75))
+# A képernyőn látszó visszafogott pöttyök (a piros valódi piros, a többi változatlan):
+COLOR_LOOK = ((226, 44, 44), (255, 148, 26), (106, 255, 77), (51, 146, 255), (171, 89, 255), (255, 102, 191))
+COLOR_MATCH_DEG = 20
 KELVIN_LOOK = ((2000, (255, 180, 92)), (2700, (255, 200, 124)), (3500, (255, 222, 170)), (4500, (255, 241, 216)),
                (6500, (227, 239, 255)))
 POSITION_KINDS = frozenset({"cover"})            # a kapu csúszkája kikerülné a megerősítést
@@ -343,6 +347,11 @@ def hs_rgb(h, s):
     return tuple(round(v * 255) for v in colorsys.hsv_to_rgb((h % 360) / 360, min(100, s) / 100, 1.0))
 
 
+def _hue_dist(a, b):
+    d = (a - b) % 360
+    return min(d, 360 - d)
+
+
 def _swatches(d):
     """[(művelet, érték, szín, kiválasztva)]: fehérek, színek."""
     whites, colors = [], []
@@ -353,9 +362,13 @@ def _swatches(d):
         whites.append(("kelvin", k, kelvin_rgb(k), k == near))
     if d.get("colors"):
         hs = d.get("hs") if lit else None
-        for h, s in COLORS:
-            same = hs is not None and hs[1] > 30 and min((hs[0] - h) % 360, (h - hs[0]) % 360) <= 12
-            colors.append(("hs", (h, s), hs_rgb(h, s), same))
+        near_c = None
+        if hs is not None and hs[1] > 30:
+            cand = min(COLORS, key=lambda c: _hue_dist(hs[0], c[0]))
+            if _hue_dist(hs[0], cand[0]) <= COLOR_MATCH_DEG:
+                near_c = cand
+        for send, look in zip(COLORS, COLOR_LOOK, strict=True):
+            colors.append(("hs", send, look, send == near_c))
     return whites, colors
 
 
@@ -470,7 +483,8 @@ def detail(d, value=None):
     extras      – az eszköz további kapcsolói; members: egy csoport tagjai
     confirm     – a megerősítés kapcsolója, None, ahol nincs"""
     out = {"big": "Nem érhető el", "lines": [], "slider": None, "target": None, "whites": [], "colors": [],
-           "modes": [], "buttons": [], "extras": d["extras"], "members": d["members"], "confirm": None}
+           "modes": [], "buttons": [], "extras": d["extras"], "members": d["members"], "confirm": None,
+           "color_picker": d.get("color_picker")}
     if is_sensor(d):
         if d["available"]:
             out["big"], out["lines"] = _sensor_view(d)
@@ -524,7 +538,7 @@ def detail(d, value=None):
 
 def detail_shape(v):
     """Ami változásakor a részletablakot újra kell építeni; az értékek helyben frissülnek."""
-    return (v["slider"] is None, v["target"] is None, v["confirm"] is None,
+    return (v["slider"] is None, v["target"] is None, v["confirm"] is None, v["color_picker"] is None,
             *(tuple((a, str(b)) for a, b, _c, _on in v[k]) for k in ("whites", "colors", "modes", "buttons")),
             *(tuple(e["entity_id"] for e in v[k]) for k in ("extras", "members")))
 

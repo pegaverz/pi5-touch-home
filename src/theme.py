@@ -125,28 +125,42 @@ def contrast(a, b):
 
 
 INK, INK_DIM = "#241302", "#4a2b06"      # a szöveg és a halványabb szöveg a meleg fehér csempén
+INK_LIGHT, INK_LIGHT_DIM = "#ffffff", "#ffe2df"  # a szöveg a mély piros csempén
 INK_HUE_STEP, NEUTRAL = 40, 0.035        # a színezet lépése; ekkora króma alatt a szín szürkének számít
 
 
-def ink(color):
-    """(szöveg, halványabb szöveg) egy világító csempére: a színének nagyon sötét változata. A színezet lépcsős, így
-    folyamatosan változó fénynél is csak néhány tucat szín, és ugyanannyi ikonkép készül belőlük."""
+def _is_deep_red(chroma, hue):
+    return chroma >= 0.14 and 15.0 <= hue <= 38.0
+
+
+def _dark_ink(color):
     _light, chroma, hue = to_lch(rgb(color))
     (l0, c0, base), (l1, c1, _h) = to_lch(rgb(INK)), to_lch(rgb(INK_DIM))
     step = round((hue - base) / INK_HUE_STEP) % (360 // INK_HUE_STEP)
     grey = chroma < NEUTRAL
     if step == 0 and not grey:
-        fg, dim = INK, INK_DIM
-    else:
-        k = 0.4 if grey else 1.0
-        fg, dim = (hexa(from_lch(li, c * k, base + step * INK_HUE_STEP)) for li, c in ((l0, c0), (l1, c1)))
+        return INK, INK_DIM, chroma, hue
+    k = 0.4 if grey else 1.0
+    fg, dim = (hexa(from_lch(li, c * k, base + step * INK_HUE_STEP)) for li, c in ((l0, c0), (l1, c1)))
+    return fg, dim, chroma, hue
+
+
+def ink(color):
+    """(szöveg, halványabb szöveg) egy világító csempére: a színének nagyon sötét változata (mély
+    pirosnál fehér). A színezet lépcsős, így folyamatosan változó fénynél is csak néhány tucat
+    szín, és ugyanannyi ikonkép készül belőlük."""
+    fg, dim, chroma, hue = _dark_ink(color)
+    if _is_deep_red(chroma, hue) and contrast(fg, color) < READABLE and contrast(INK_LIGHT, color) >= READABLE:
+        dim_l = next((c for c in (INK_LIGHT_DIM, mix(INK_LIGHT_DIM, INK_LIGHT, 0.5))
+                      if contrast(c, color) >= READABLE), INK_LIGHT)
+        return INK_LIGHT, dim_l
     return fg, next((c for c in (dim, mix(dim, fg, 0.5)) if contrast(c, color) >= READABLE), fg)
 
 
 def readable(color):
-    """Az (r, g, b) szín, amennyivel kell, annyival világosabban, hogy a szövege olvasható legyen rajta."""
+    """Az (r, g, b) szín, amennyivel kell, annyival világosabban, hogy a sötét szövege olvasható legyen rajta."""
     light, chroma, hue = to_lch(color)
-    while light < 1.0 and contrast(ink(hexa(color))[0], hexa(color)) < READABLE:
+    while light < 1.0 and contrast(_dark_ink(hexa(color))[0], hexa(color)) < READABLE:
         light += 0.01
         color = from_lch(light, chroma, hue)
     return color

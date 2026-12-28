@@ -306,7 +306,7 @@ class Detail(Card):
         self.dots = []
         for part in ("whites", "colors"):
             if v[part]:
-                body.append(self._dot_row(v[part]))
+                body.append(self._dot_row(v[part], ends=("Meleg", "Hideg") if part == "whites" else None))
         self.btns = {}
         self.rows = {}
         rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-hp-det-rows"])
@@ -318,6 +318,8 @@ class Detail(Card):
             rows.append(self._row(m["entity_id"], m["name"], lambda e=m["entity_id"]: self._member(e)))
         for ex in v["extras"]:
             rows.append(self._row(ex["entity_id"], ex["name"], lambda e=ex["entity_id"]: self._extra(e)))
+        if v["color_picker"] is not None:
+            rows.append(self._row("color_picker", "Színválasztó", self._color_picker))
         if v["confirm"] is not None:
             rows.append(self._row("confirm", "Megerősítés kapcsolás előtt", self._confirm))
         if rows.get_first_child() is not None:
@@ -330,14 +332,18 @@ class Detail(Card):
             col.append(g)
         self.box.append(col)
 
-    def _dot_row(self, items):
-        row = Gtk.Box(spacing=pth_ds.dp(10), css_classes=["ds-hp-det-dots"])
+    def _dot_row(self, items, ends=None):
+        row = Gtk.Box(spacing=pth_ds.dp(8 if ends else 10), css_classes=["ds-hp-det-dots"])
+        if ends:
+            row.append(pth_ds.label(ends[0], ("ds-hp-dot-end",), ellipsize=False, valign=Gtk.Align.CENTER))
         for action, value, rgb, _on in items:
             dot = Dot(rgb)
             b = Gtk.Button(css_classes=["ds-hp-dot"], child=dot)
             b.connect("clicked", lambda _b, a=action, x=value: self._act(a, x))
             self.dots.append(dot)
             row.append(b)
+        if ends:
+            row.append(pth_ds.label(ends[1], ("ds-hp-dot-end",), ellipsize=False, valign=Gtk.Align.CENTER))
         return row
 
     def _button_grid(self, items, cols):
@@ -447,6 +453,8 @@ class Detail(Card):
             lb.set_label(f"{ex['name']}: {ask}" if ask else ex["name"])
             if sw.get_active() != bool(ex["on"]):
                 sw.set_active(bool(ex["on"]))
+        if v["color_picker"] is not None and self.rows["color_picker"][2].get_active() != v["color_picker"]:
+            self.rows["color_picker"][2].set_active(v["color_picker"])
         if v["confirm"] is not None and self.rows["confirm"][2].get_active() != v["confirm"]:
             self.rows["confirm"][2].set_active(v["confirm"])
         self.box.set_can_target(self.live)
@@ -541,6 +549,9 @@ class Detail(Card):
         ex = next((x for x in self.d["extras"] if x["entity_id"] == eid), None)
         if ex is not None:
             self._act("off" if ex["on"] else "on", entity_id=eid)
+
+    def _color_picker(self):
+        self.owner.ha.set_color_picker(self.key, not self.d["color_picker"])
 
     def _confirm(self):
         self.owner.ha.set_confirm(self.key, not self.d["confirm"])

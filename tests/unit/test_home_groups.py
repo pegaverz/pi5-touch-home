@@ -366,6 +366,116 @@ class Live(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.tile("light.cocina") is None and gone not in self.ha._core.prefs.favorites))
         self.assertTrue(wait_for(lambda: self.tile("light.techo")["key"] in self.snap["favorites"]))
 
+    def test_color_picker_decision_persists_and_updates_group(self):
+        # Mindhárom tag színesre állítása, majd egyiknél a Színválasztó kikapcsolása -> a csoportnál is eltűnik
+        for eid in ("light.techo", "light.techo_1", "light.techo_2", "light.techo_3"):
+            st = self.srv.house.states[eid]
+            self.srv.state(eid, st["state"], supported_color_modes=["color_temp", "xy"])
+        self.assertTrue(wait_for(lambda: self.tile("light.techo")["colors"] is True))
+        self.ha.set_color_picker(self.tile("light.techo_2")["key"], False)
+        self.assertTrue(wait_for(lambda: self.tile("light.techo")["colors"] is False))
+        self.assertIs(self.tile("light.techo_2")["color_picker"], False)
+        self.assertIsNone(self.tile("light.techo")["color_picker"])
+        # Újraindítás után is megmarad
+        self.ha.stop(5)
+        self.ha.start(self.srv.address)
+        self.assertTrue(wait_for(lambda: self.snap["status"] == "connected"))
+        self.assertFalse(self.tile("light.techo")["colors"])
+        self.assertIs(self.tile("light.techo_2")["color_picker"], False)
+
+    def test_unavailable_member_does_not_flicker_group_colors(self):
+        # Vegyes csoport: techo_1 színes, techo_2/3 csak color_temp; a csoport HA szerint xy-t is jelent
+        self.srv.state("light.techo", "on", supported_color_modes=["color_temp", "xy"])
+        self.srv.state("light.techo_1", "on", supported_color_modes=["color_temp", "xy"])
+        self.srv.state("light.techo_2", "off", supported_color_modes=["color_temp"])
+        self.srv.state("light.techo_3", "off", supported_color_modes=["color_temp"])
+        self.assertTrue(wait_for(lambda: self.tile("light.techo")["colors"] is False))
+        # A két színtelen tag átmenetileg unavailable lesz, attribútumok nélkül -> NEM ugorhat fel a színválasztó!
+        self.srv.house.states["light.techo_2"] = {"entity_id": "light.techo_2", "state": "unavailable", "attributes": {}}
+        self.srv.house.states["light.techo_3"] = {"entity_id": "light.techo_3", "state": "unavailable", "attributes": {}}
+        self.srv.state("light.techo_2", "unavailable")
+        self.srv.state("light.techo_3", "unavailable")
+        self.assertTrue(wait_for(lambda: not self.tile("light.techo_2")["available"]))
+        self.assertFalse(self.tile("light.techo")["colors"])
+
+
+class GroupColors(Case):
+    """Csoport színválasztója: csupa színes, vegyes, színtelen, ágyazott, elérhetetlen, ismeretlen."""
+
+    def _set_modes(self, eid, modes, state="on"):
+        st = self.house.states[eid]
+        a = {**st["attributes"], "supported_color_modes": modes}
+        if modes is None:
+            a.pop("supported_color_modes", None)
+        self.house.states[eid] = {**st, "state": state, "attributes": a}
+
+    def test_all_color_mixed_and_plain_groups(self):
+        # Csupa színes csoport
+        self._set_modes("light.techo", ["color_temp", "xy"])
+        for eid in ("light.techo_1", "light.techo_2", "light.techo_3"):
+            self._set_modes(eid, ["color_temp", "xy"])
+        d = self.live("light.techo")
+        self.assertTrue(d["colors"])
+        self.assertIs(d["color_picker"], True)
+
+        # Vegyes csoport (még ha a csoport xy-t jelent is): a csoportnál nincs szín, a színes tagnál van
+        self._set_modes("light.techo_2", ["color_temp"])
+        d = self.live("light.techo")
+        self.assertFalse(d["colors"])
+        self.assertIsNone(d["color_picker"])
+        self.assertTrue(self.live("light.techo_1")["colors"])
+
+        # Színtelen tagok, miközben a csoport xy-t jelent
+        for eid in ("light.techo_1", "light.techo_2", "light.techo_3"):
+            self._set_modes(eid, ["color_temp"])
+        self.assertFalse(self.live("light.techo")["colors"])
+
+    def test_nested_group_uses_leaf_members(self):
+        # light.cocina tartalmazza light.techo-t (3 végső tag) és light.barra-t
+        self._set_modes("light.cocina", ["color_temp", "rgb"])
+        for eid in KITCHEN:
+            self._set_modes(eid, ["color_temp", "rgb"])
+        self.assertTrue(self.live("light.cocina")["colors"])
+        # Egyetlen végső tag színtelen -> a külső csoportnál sincs szín
+        self._set_modes("light.techo_3", ["color_temp"])
+        self.assertFalse(self.live("light.cocina")["colors"])
+
+    def test_unavailable_and_unknown_members(self):
+        self._set_modes("light.techo", ["color_temp", "xy"])
+        for eid in ("light.techo_1", "light.techo_2", "light.techo_3"):
+            self._set_modes(eid, ["color_temp", "xy"])
+        # Egy elérhetetlen tag attribútumok nélkül is megőrzi a known_colors alapján a színképességet
+        self._set_modes("light.techo_2", None, state="unavailable")
+        known = {"light.techo_1": True, "light.techo_2": True, "light.techo_3": True}
+        d = model.live(self.by_id["light.techo"], self.get, known_colors=known)
+        self.assertTrue(d["colors"])
+        # Ha az elérhetetlen tag korábban színtelen volt, a csoport továbbra is színtelen marad
+        known["light.techo_2"] = False
+        d = model.live(self.by_id["light.techo"], self.get, known_colors=known)
+        self.assertFalse(d["colors"])
+        # Ha egyetlen tag adata sem ismert (mind unavailable és nincs előzmény), a csoport saját adata számít
+        for eid in ("light.techo_1", "light.techo_2", "light.techo_3"):
+            self._set_modes(eid, None, state="unavailable")
+        d = model.live(self.by_id["light.techo"], self.get, known_colors={})
+        self.assertTrue(d["colors"])
+        self._set_modes("light.techo", ["color_temp"])
+        d = model.live(self.by_id["light.techo"], self.get, known_colors={})
+        self.assertFalse(d["colors"])
+
+    def test_color_off_on_group_or_member(self):
+        self._set_modes("light.techo", ["color_temp", "xy"])
+        for eid in ("light.techo_1", "light.techo_2", "light.techo_3"):
+            self._set_modes(eid, ["color_temp", "xy"])
+        # A csoporton kikapcsolva: színek eltűnnek, de a csoport kapcsolója Ki állásban marad; a tagok színezhetők
+        d = model.live(self.by_id["light.techo"], self.get, color_off={self.key("light.techo")})
+        self.assertFalse(d["colors"])
+        self.assertIs(d["color_picker"], False)
+        self.assertTrue(model.live(self.by_id["light.techo_1"], self.get, color_off={self.key("light.techo")})["colors"])
+        # Egy tagon kikapcsolva: a csoportnál is eltűnik
+        d = model.live(self.by_id["light.techo"], self.get, color_off={self.key("light.techo_1")})
+        self.assertFalse(d["colors"])
+        self.assertIsNone(d["color_picker"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -93,8 +93,46 @@ class Views(Case):
 
     def test_color_is_marked_by_its_hue(self):
         v = self.view("light.szines", color_mode="hs", hs_color=[214, 82])
-        self.assertEqual([c[1][0] for c in v["colors"] if c[3]], [212])
+        self.assertEqual([c[1][0] for c in v["colors"] if c[3]], [230])
         self.assertFalse(any(w[3] for w in v["whites"]))
+
+    def test_sent_colors_and_swatch_matching_near_zero(self):
+        self.assertEqual(text.COLORS, ((0, 100), (28, 100), (120, 100), (230, 100), (275, 95), (325, 75)))
+        v = self.view("light.szines", color_mode="hs", hs_color=[0, 100])
+        # Küldött érték és képernyőn látszó piros pötty elválik, a piros pötty valódi piros
+        red_item = v["colors"][0]
+        self.assertEqual(red_item[1], (0, 100))
+        self.assertNotEqual(red_item[2], text.hs_rgb(0, 100))
+        r, g, b = red_item[2]
+        self.assertTrue(r > 200 and g < 60 and b < 60 and abs(g - b) <= 10, red_item[2])
+        # 0° és 360° körül kissé eltérő visszajelzett értéknél is piros és mindig legfeljebb egy kijelölt
+        for h in (348, 355, 359.5, 0, 5, 10, 13):
+            vs = self.view("light.szines", color_mode="hs", hs_color=[h, 90])
+            marked = [c[1] for c in vs["colors"] if c[3]]
+            self.assertEqual(marked, [(0, 100)], h)
+        # Határértéknél (14° a 0° és 28° között) és minden foknál legfeljebb egy pötty jelölhető ki
+        for h in range(0, 360, 2):
+            vs = self.view("light.szines", color_mode="hs", hs_color=[h, 95])
+            marked = [c[1] for c in vs["colors"] if c[3]]
+            self.assertLessEqual(len(marked), 1, (h, marked))
+        # Távoli színnél (sárga 60°) egyik sem
+        vs = self.view("light.szines", color_mode="hs", hs_color=[60, 100])
+        self.assertEqual([c for c in vs["colors"] if c[3]], [])
+
+    def test_color_picker_switch_only_on_color_reporting_lamps(self):
+        v_col = self.view("light.szines")
+        self.assertIs(v_col["color_picker"], True)
+        self.assertTrue(v_col["colors"])
+        self.assertIsNone(self.view("light.feher")["color_picker"])
+        self.assertIsNone(self.view("light.fenyero")["color_picker"])
+        self.assertIsNone(self.view("light.egyszeru")["color_picker"])
+        # Kikapcsolva eltűnnek a színpöttyök, de a kapcsoló Ki állásban megmarad
+        t = next(x for x in self.lay.tiles.values() if x.main.id == "light.szines")
+        d_off = model.live(t, self.get, color_off={t.key})
+        v_off = text.detail(d_off)
+        self.assertIs(v_off["color_picker"], False)
+        self.assertEqual(v_off["colors"], [])
+        self.assertNotEqual(text.detail_shape(v_col), text.detail_shape(v_off))
 
     def test_cover_counts_the_other_way(self):
         v = self.view("cover.redony")

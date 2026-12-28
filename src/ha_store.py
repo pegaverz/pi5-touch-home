@@ -122,6 +122,7 @@ class Prefs:
         self.shown = set(_keys(d.get("shown")))      # alapból rejtett, de a gazda bekapcsolta
         self.rooms_off = set(_keys(d.get("rooms_off")))      # kizárt szobák, a HA szoba-azonosítójával
         self.confirm = set(_keys(d.get("confirm")))  # kapcsolás előtt kérdez
+        self.color_off = set(_keys(d.get("color_off")))  # színválasztó kikapcsolva (alapból be)
         self.here = d.get("here") if isinstance(d.get("here"), str) else ""     # a kijelző szobája; üres: nincs megadva
         order = d.get("order")                       # saját sorrend: lap (szoba-azonosító vagy „*”) → kulcsok
         self.order = {p: _keys(v) for p, v in order.items() if _keys(v)} if isinstance(order, dict) else {}
@@ -142,6 +143,7 @@ class Prefs:
         return {"starred": self.starred, "removed": sorted(self.removed),
                 "hidden": sorted(self.hidden), "shown": sorted(self.shown),
                 "rooms_off": sorted(self.rooms_off), "confirm": sorted(self.confirm),
+                "color_off": sorted(self.color_off),
                 "here": self.here, "order": self.order, "thermo_on": sorted(self.thermo_on),
                 "thermo_off": sorted(self.thermo_off), "outside": self.outside, "weather": self.weather,
                 "fav_rule": self.fav_rule, "favorites": self.favorites,

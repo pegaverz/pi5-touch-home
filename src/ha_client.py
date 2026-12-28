@@ -141,6 +141,7 @@ class _Core:
         self.reg = {"area": [], "device": [], "entity": []}
         self.states = {}
         self.classes = {}                  # entity_id → device_class, a nem figyelt entitásoké is
+        self._known_colors = {}            # light entity_id → utoljára ismert színképesség (unavailable alatt megmarad)
         self.layout = model.Layout({}, [], {}, {})
         self.prefs = None
         self._suggested = None             # a HA javaslata; None: ezen a kapcsolaton még nem kértük
@@ -364,6 +365,12 @@ class _Core:
         for r in REGISTRIES:
             self.reg[r] = await self._request(f"config/{r}_registry/list") or []
 
+    def _note_color_cap(self, eid, st):
+        if model.domain_of(eid) == "light":
+            rep = model.reported_colors(st)
+            if rep is not None:
+                self._known_colors[eid] = rep
+
     # -------------------------------------------------------------- események
     def _set_states(self, items):
         self.states, self.classes, self.others = {}, {}, {}
@@ -375,6 +382,7 @@ class _Core:
             st = {"state": s.get("state"), "attributes": a, "changed": s.get("last_changed")}
             if _relevant(eid, a):
                 self.states[eid] = st
+                self._note_color_cap(eid, st)
             if self._other(eid):
                 self.others[eid] = st
 
@@ -412,6 +420,7 @@ class _Core:
                 self._after("rebuild", REBUILD_GAP_S, self._rebuild)
             return
         st = self.states[eid] = {"state": new.get("state"), "attributes": a, "changed": new.get("last_changed")}
+        self._note_color_cap(eid, st)
         if old is None or any(old["attributes"].get(k) != a.get(k) for k in _SHAPE):
             self._after("rebuild", REBUILD_GAP_S, self._rebuild)
         fast = old is None or old["state"] != st["state"]
@@ -463,7 +472,8 @@ class _Core:
             self._publish()
 
     def _tile(self, t):
-        return model.live(t, self.get, t.key in self.prefs.confirm, self.prefs.confirm)
+        return model.live(t, self.get, t.key in self.prefs.confirm, self.prefs.confirm,
+                          color_off=self.prefs.color_off, known_colors=self._known_colors)
 
     def _make_catalog(self):
         """Az Eszközök lap adatai: szobánként, a végén az alapból rejtettek."""
@@ -796,6 +806,17 @@ class _Core:
                 self._live[other.key] = self._tile(other)
         self._publish()
 
+    def set_color_picker(self, key, on):
+        t = self.layout.tiles.get(key)
+        if t is None:
+            return
+        (self.prefs.color_off.discard if on else self.prefs.color_off.add)(key)
+        self._prefs_changed()
+        for other in self.layout.visible():      # a csoport döntése is figyelembe veszi a tagot
+            if other is t or any(own is t for _e, own, _n in other.members):
+                self._live[other.key] = self._tile(other)
+        self._publish()
+
     # -------------------------------------------------------------- kapcsolás
     def act(self, key, action, value, entity_id):
         t = self.layout.tiles.get(key)
@@ -1080,6 +1101,9 @@ class HomeAssistant:
 
     def set_confirm(self, key, on):
         self._post("set_confirm", key, bool(on))
+
+    def set_color_picker(self, key, on):
+        self._post("set_color_picker", key, bool(on))
 
     def set_here(self, area):
         """A kijelző szobája (a HA azonosítójával; üres: nincs megadva): a Kedvencek alapsorrendjében elöl áll."""

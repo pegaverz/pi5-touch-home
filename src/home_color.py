@@ -13,6 +13,8 @@ import theme
 
 MAX_CHROMA = 0.21              # a rikító színes fény ennyire fogható vissza
 WEAK = 0.78                    # a színes fény ereje a leggyengébb fényerőn
+RED_LIGHT = 0.53               # a piros lámpa világossága (valódi piros, fehér szöveggel olvasható)
+RED_TOP = 0.18                 # mély piroson visszafogottabb felső fény, hogy ne rózsaszínesedjen
 WAITING = 0.82                 # az éppen nem dolgozó klíma ereje
 PASTEL = 25                    # ennél kisebb telítettségű (%) színes fény a hideg fehérbe megy át
 FAR_HUE = 45                   # ennél nagyobb színezet-eltérésnél a csoport nem kever, hanem a legerősebb lámpáját mutatja
@@ -27,10 +29,10 @@ def _lerp(a, b, t):
     return tuple(p + (q - p) * t for p, q in zip(a, b, strict=True))
 
 
-def _shine(rgb, full):
+def _shine(rgb, full, top=TOP):
     """Mekkora fehér fény adja a felületen a `full` szín világos változatát."""
     room = [255 - v for v in rgb]
-    want = [f + (255 - f) * TOP - v for f, v in zip(full, rgb, strict=True)]
+    want = [f + (255 - f) * top - v for f, v in zip(full, rgb, strict=True)]
     size = sum(r * r for r in room)
     return max(0.0, min(1.0, sum(w * r for w, r in zip(want, room, strict=True)) / size)) if size else 0.0
 
@@ -55,6 +57,10 @@ def _colored(hue, sat):
     if sat < PASTEL:
         own = _lerp(theme.rgb(theme.WHITES[-1][2]), own, sat / PASTEL)
     light, chroma, h = theme.to_lch(own)
+    h_deg = hue % 360
+    if sat >= 55 and (h_deg <= 14 or h_deg >= 346):
+        full = theme.from_lch(min(light, RED_LIGHT), min(chroma, MAX_CHROMA), h)
+        return tuple(v * WEAK for v in full), full
     full = theme.readable(theme.from_lch(light, min(chroma, MAX_CHROMA), h))
     return theme.readable(tuple(v * WEAK for v in full)), full
 
@@ -91,7 +97,9 @@ def climate_mode(d):
 
 
 def _made(rgb, full):
-    return Tone(tuple(rgb), _shine(rgb, full), *theme.ink(theme.hexa(rgb)))
+    fg, dim = theme.ink(theme.hexa(rgb))
+    top = RED_TOP if fg == theme.INK_LIGHT else TOP
+    return Tone(tuple(rgb), _shine(rgb, full, top), fg, dim)
 
 
 def tone(d, pal, share=None):
