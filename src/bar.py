@@ -57,8 +57,8 @@ MARK_Y, MARK_H, RUN_W, FRONT_W = 43, 3, 6, 18       # dp: a vonal helye a bubor�
 PULSE_S, PULSE = 1.1, 0.44  # az induló app ikonja ilyen ütemben és ennyivel halványodik
 LATE_S = 0.025
 GONE_S = (5, 30)            # ennyivel a Kezdőlap eltűnése után nézzük meg, hogy régi változat került-e vissza
-ICON, NAV_ICON = 26, 26
-GLYPH = {"back": "nav_back", "home": "nav_home", "switcher": "nav_switcher", "apps": "app_dots"}
+ICON, NAV_ICON, LOGO_ICON = 26, 26, 24
+GLYPH = {"back": "nav_back", "home": "nav_home", "switcher": "nav_switcher"}
 RUNS_ALONE = ("back", "home")       # ezek a Kezdőlap nélkül is működnek
 
 
@@ -385,6 +385,25 @@ class Bar(Gtk.Widget):
             if part * alpha < 1.0:
                 snap.pop()
 
+    def _logo(self, snap, cx, cy, size, lit=0.0):
+        """A Pi5 Touch Home logója: zártan fg + kiemelőszínű pont, nyitva mindkettő on_fg; egész képpontra igazítva."""
+        px = pth_ds.dp(size)
+        box = pth_ds.rect(round(cx - px / 2), round(cy - px / 2), px, px)
+        for stroke, dot, part in (
+            (self.pal["fg"], self.pal["on"], 1.0 - lit),
+            (self.pal["on_fg"], self.pal["on_fg"], lit),
+        ):
+            if part <= 0.0:
+                continue
+            tex = pth_ds.logo_texture(stroke, dot, px)
+            if tex is None:
+                continue
+            if part < 1.0:
+                snap.push_opacity(part)
+            snap.append_texture(tex, box)
+            if part < 1.0:
+                snap.pop()
+
     def _nav(self, snap, box):
         x, y, w, h = box
         self._capsule(snap, x, y, w, h, self.pal["bubble"])
@@ -448,6 +467,8 @@ class Bar(Gtk.Widget):
             self._status(snap, x, y, w, h, lit)
         elif name == "kb":
             self._face(snap, self.kb, x + w / 2, y + h / 2, ICON, lit)
+        elif name == "apps":
+            self._logo(snap, x + w / 2, y + h / 2, LOGO_ICON, lit)
         else:
             self._icon(snap, GLYPH[name], x + w / 2, y + h / 2, ICON, lit)
         snap.restore()
@@ -589,6 +610,8 @@ class Dock:
             for name in names:
                 for color in colors:
                     pth_ds.icon_texture(name, self.bar.pal[color], pth_ds.dp(size))
+        for stroke, dot in ((self.bar.pal["fg"], self.bar.pal["on"]), (self.bar.pal["on_fg"], self.bar.pal["on_fg"])):
+            pth_ds.logo_texture(stroke, dot, pth_ds.dp(LOGO_ICON))
         return False
 
     def _changed(self):

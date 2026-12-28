@@ -541,7 +541,7 @@ tablet-kezdőlap (`1280×720` alap, `1920×1080`-on is arányos, érintésre mé
       URL / app-id alapján elsőbbséget kapnak a közös vagy alacsony felbontású webes
       faviconokkal (pl. sima Google „G”) szemben.
     - *Összes app ikon:* megegyező méretű és sarkú, mélykék keret, rajta középre igazított fehér
-      3×3-as pöttyrács (`app_dots.svg`).
+      logó (a Pi5 Touch Home logója, vonal és pont is fehér).
     - *Kézi ikoncsere:* **Beállítások › Kezdőlap › Csempe › Ikon cseréje** – választható
       `Alapértelmezett`, a beépített ikonok listája, vagy saját kép `~/Könyvtár/Képek`
       alól; előnézettel, a csempe `icon` mezőjében mentve és előrenderelve gyorsítótárazva.
@@ -1268,4 +1268,4 @@ class Hello(Widget):
 
 - **Alak:** háztetős π betű, a két lába között egy pont (`viewBox="0 0 100 100"`, `stroke-width="13"`, lekerekített végek és sarkok; forrás: `design.LOGO_SVG`, önálló fájlok: `docs/logo/logo.svg` és `docs/logo/logo-dark.svg`). Az arányok, a vonalvastagság és a sarkok nem változhatnak.
 - **Színek:** világos háttéren vonal `#15181b`, pont `#2f49f5`; sötét háttéren vonal `#f2f4f5`, pont `#4b62f7`. A felületen belül a pont a választott kiemelőszín (`on`), kiemelőszínű csempén (pl. *Rendszer › Névjegy* `76 dp`-s csempe) a vonal és a pont is a csempe előtérszíne (`on_fg`).
-- **Térköz és stílus:** körülötte legalább a szélessége nyolcadának megfelelő üres hely maradjon; árnyék, keret és átmenet nincs. A felület egyetlen közös `ds.Logo` elemmel rajzolja, pontos képpontméretben.
+- **Térköz és stílus:** körülötte legalább a szélessége nyolcadának megfelelő üres hely maradjon; árnyék, keret és átmenet nincs. A felület egyetlen közös `ds.Logo` elemmel rajzolja, pontos képpontméretben. Az alsó sáv „Összes app” gombján is ugyanez a logó áll (zártan `fg` vonal és `on` pont, nyitott panelnél `on_fg`, lágy áttűnéssel), a Kezdőlap „Összes app” csempéjén pedig fehér vonallal és ponttal.

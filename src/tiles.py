@@ -619,8 +619,7 @@ class TilesManager:
 
         if index is None:
             frame = pth_ds.dock_frame_box(icon_sz, extra_css=("is-all",))
-            icon = pth_ds.Icon("app_dots", size_dp=round(icon_dp * 0.90))
-            icon.set_color("#ffffff")
+            icon = pth_ds.Logo(round(icon_dp * 0.68), "#ffffff", "#ffffff")
             pth_ds.center_in_frame(frame, icon.widget)
             badge = wrap_badge_state(frame, icon_sz, icon_dp)
         else:
