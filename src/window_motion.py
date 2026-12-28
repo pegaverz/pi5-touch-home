@@ -86,11 +86,26 @@ def off(a, b):
     return max(abs(a[0] - b[0]), abs(a[1] - b[1]), abs(a[0] + a[2] - b[0] - b[2]), abs(a[1] + a[3] - b[1] - b[3]))
 
 
+class EmptyCropError(ValueError):
+    """A kivágandó téglalapból semmi nem maradt a képen."""
+
+
+def crop_bounds(w, h, rect):
+    """A `rect` téglalap a kép négy oldalára vágva: `(x, y, cw, ch)`, vagy None, ha semmi nem marad."""
+    x0, y0 = max(0, round(rect[0])), max(0, round(rect[1]))
+    x1, y1 = min(int(w), round(rect[0] + rect[2])), min(int(h), round(rect[1] + rect[3]))
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return x0, y0, x1 - x0, y1 - y0
+
+
 def crop(shot, rect):
-    """A képernyőkép egy része másolás nélkül. `shot`: (GLib.Bytes, szélesség, magasság, sorhossz, formátum)."""
+    """A képernyőkép egy része másolás nélkül, vagy None, ha semmi nem marad. `shot`: (GLib.Bytes, szélesség, magasság, sorhossz, formátum)."""
     data, w, h, stride, fmt = shot
-    x, y = max(0, round(rect[0])), max(0, round(rect[1]))
-    cw, ch = min(w - x, round(rect[2])), min(h - y, round(rect[3]))
+    box = crop_bounds(w, h, rect)
+    if box is None:
+        return None
+    x, y, cw, ch = box
     part = GLib.Bytes.new_from_bytes(data, y * stride + x * 4, (ch - 1) * stride + cw * 4)
     return Gdk.MemoryTexture.new(cw, ch, getattr(Gdk.MemoryFormat, fmt), part, stride)
 
@@ -162,10 +177,10 @@ class Moving:
     külön, ha a sarka szögletes (osztott nézet). `bare`: teljes képernyős, a fejléce (`head`, ha megvan a képe) kint van.
     `own`: a saját fejlécű app teteje se nagyítódjon."""
 
-    def __init__(self, shot, src, ssd, small, theme, scale, edge=None, bare=False, head=None, own=False):
+    def __init__(self, shot, src, ssd, small, theme, scale, edge=None, bare=False, head=None, own=False, fill=None):
         met, pal = pth_design.wm_metrics(scale), pth_design.palette(theme)
-        self.ssd, self.fill = ssd, None         # fill: a saját fejléc egy oszlopa, ezzel szélesedik
-        self.border, self.bar = met["border"], met["bar"] if ssd or own and not bare else 0
+        self.ssd, self.fill = ssd, fill         # fill: a saját fejléc egy oszlopa, ezzel szélesedik
+        self.border, self.bar = met["border"], met["bar"] if ssd or own and (not bare or head is not None) else 0
         self.right = met["pad_x"] + 6 * met["btn_w"] + 5 * met["gap"]      # a gombsor, az üres réssel együtt
         self.radius, self.bg, self.line = pth_design.dp(CORNER, scale), pal["bar"], pal["on"]
         self.base = None                        # ha lerakás vagy bezárás lett belőle: innen egyben kicsinyedik, fejlécestül
@@ -175,10 +190,12 @@ class Moving:
         b = self.border if (small or edge) and ssd else 0
         x, y, w, h = src[0] + b, src[1] + b, src[2] - 2 * b, src[3] - 2 * b
         self.head = head if bare else crop(shot, (x, y, w, self.bar)) if self.bar else None
-        if not ssd and self.head is not None:
+        if not ssd and not bare and self.head is not None and self.bar > 0:
             self.fill = crop(shot, (max(x, x + w - self.right - 1), y, 1, self.bar))
         top = 0 if bare else self.bar
         self.body = crop(shot, (x, y + top, w, h - top))
+        if self.body is None:
+            raise EmptyCropError(f"üres képkivágás: {src}")
 
     def radii(self):
         r = self.radius * self.small
@@ -629,7 +646,12 @@ class Scenes:
         live._measure()
 
         def _start():
-            self._play(start())
+            try:
+                scene = start()
+            except EmptyCropError:
+                live._give_up("empty_crop")
+                return
+            self._play(scene)
             live._after_shown(lambda: live._keys.put(placer))
         if not live._prepare(_start, lambda: live._keys.put(placer)):
             live._keys.put(placer)
@@ -964,8 +986,8 @@ class Scenes:
         src = self._pose(front, pair)
         moving = self._moving(ident, src)
         dh = live._dock_px
-        dock = crop(live._shot, (0, h - dh, w, dh))
-        self._head = (ident, live.app.current_ds_theme(), w, moving.head, dock)
+        dock = crop(live._shot, (0, h - dh, w, dh)) or live._dock_strip()
+        self._head = (ident, live.app.current_ds_theme(), w, moving.head, moving.fill, dock)
         live._drop_home()
         live._still = live._texture()
         return Scene(live._size, [Track(ident, moving, src, Pose((0.0, 0.0, float(w), float(h)), 0.0, 0.0, 1.0))], waits={ident},
@@ -974,13 +996,13 @@ class Scenes:
     def _shrink_full(self, front, pair, wins):
         live, ident = self.live, front["identifier"]
         w, h = live._size
-        head, dock = None, live._dock_strip()
+        head, fill, dock = None, None, live._dock_strip()
         kept, self._head = self._head, None
         if kept is not None and kept[:3] == (ident, live.app.current_ds_theme(), w):
-            head, dock = kept[3:]
+            head, fill, dock = kept[3:]
         dst, src = self._pose(front, pair), Pose((0.0, 0.0, float(w), float(h)), 0.0, 0.0, 1.0)
         behind = not front.get("maximized") and any(not x.get("minimized") for x in wins if x is not front)
-        track = Track(ident, self._moving(ident, src, bare=True, head=head), src, dst)
+        track = Track(ident, self._moving(ident, src, bare=True, head=head, fill=fill), src, dst)
         strip = self._strip(self._layout(pair.get("ratio"))["div"]) if pair is not None else None      # az osztó most indul újra
         return Scene(live._size, [track], {ident: Show(self._work())} if behind else {}, {ident}, strip,
                      (dock, live._dock_px, 0.0, 1.0), divider=pair is not None)

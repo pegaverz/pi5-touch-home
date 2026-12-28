@@ -864,6 +864,9 @@ class LiveHome:
                 return
             if self._tex is None:
                 self._tex = pth_motion.crop(self._shot, self._card.rect)
+                if self._tex is None:
+                    self._give_up("empty_crop")
+                    return
         if self._then is not None:
             then, self._then = self._then, None
             then()
@@ -974,7 +977,11 @@ class LiveHome:
             src, self._ssd = full, known.ssd if known else True
             e, s = pth_small.EDGE, pth_small.SHARE
             dst = (known.rect if known else (w * e, h * e, w * s, h * s), 1.0)
-        self._moving = pth_motion.Moving(self._shot, src, self._ssd, self._small, self.app.current_ds_theme(), scale)
+        try:
+            self._moving = pth_motion.Moving(self._shot, src, self._ssd, self._small, self.app.current_ds_theme(), scale)
+        except pth_motion.EmptyCropError:
+            self._give_up("empty_crop")
+            return
         self._frame, self._to = Frame(tuple(float(v) for v in src), 0.0, 1.0, 0.0, 1.0), dst
         self._from_small = self._moving.small
         if self._others:                # a kép mögött más ablak is van: az élő Kezdőlap ott nem igaz

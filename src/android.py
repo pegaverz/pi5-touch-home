@@ -1464,13 +1464,15 @@ def close_app(pkg, home_dir=None, keep_hidden=True, wait=True):
         pth_thumbs.delete_thumb(pth_thumbs.thumb_key(android_pkg=pkg))
     except Exception:  # noqa: S110  # opcionális bélyegkép-takarítás bezáráskor
         pass
+    _clear_live_package(pkg)
     rem = remove_open_package(pkg, home_dir=home_dir)
     pth_event_log.log_event("app", "close", "android", kind="android", pkg=pkg, remaining=len(rem), keep_hidden=bool(keep_hidden))
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return True
     st = _fast_container_state()
-    if st == "frozen":
-        _minimize_android(pkg)
+    if st in ("running", "frozen"):
+        if keep_hidden:
+            _minimize_android(pkg)
         if not wait:
             threading.Thread(
                 target=_close_running,
@@ -1478,9 +1480,23 @@ def close_app(pkg, home_dir=None, keep_hidden=True, wait=True):
                 daemon=True,
             ).start()
             return True
-    elif st != "running":
+    else:
         return True
     return _close_running(pkg, opened, rem, keep_hidden, home_dir, was_open=was_open, started_at=started_at)
+
+
+def _clear_live_package(pkg=""):
+    """Törli a bezárt csomagnevet a teljes képernyő figyelőjének állapotfájljából, hogy a fejléc ne mutassa tovább."""
+    try:
+        import fullscreen_watch as pth_fs
+        st = pth_fs.read_state()
+        cur = str(st.get("pkg") or "").strip()
+        if cur and (not pkg or cur == pkg):
+            st["pkg"] = ""
+            st["pkg_ts"] = time.time()
+            pth_fs.write_state(st)
+    except Exception:  # noqa: S110  # opcionális állapotfájl-frissítés
+        pass
 
 
 def _minimize_android(pkg=None):
@@ -1575,9 +1591,11 @@ def close_active(home_dir=None):
     if valid_package(pkg):
         return close_app(pkg, home_dir=home_dir)
     pkg = active_android_package(home_dir) or str(st.get("package") or "").strip()
+    _clear_live_package(pkg if valid_package(pkg) else "")
     clear_runtime_state(home_dir)
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return True
+    _minimize_android()
     st = detailed_status()
     if st != "running" and not (st == "frozen" and unfreeze()):
         return True

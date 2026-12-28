@@ -1708,6 +1708,10 @@ class AppSwitcher:
         if entry.get("loading") and hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.cancel_loading_app(entry)
         was_front = bool(entry.get("active") and not entry.get("minimized"))
+        pkg_top = str(entry.get("android_pkg") or "").strip()
+        hdr = getattr(self.app, "android_header", None)
+        if pkg_top and hdr is not None and hasattr(hdr, "mark_closed"):
+            hdr.mark_closed(pkg_top)
         if was_front and hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.commit_home_underneath(reason="switcher_close_front")
 

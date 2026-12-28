@@ -37,6 +37,8 @@ GESTURE_ZONE = 50.0    # a lisgd szélsávja; a sáv ennél magasabb, a fölső 
 GESTURE_MIN = 70.0
 GESTURE_MAX_S = 2.0
 SPENT_S = 0.3          # az elengedés után ennyi idővel még elindulhat az elhasznált mozdulat parancsa
+ERR_SLEEP_S = 0.5      # ismétlődő hiba esetén ennyi szünet, hogy a szál ne pörögjön
+ERR_LOG_INTERVAL_S = 60.0  # a naplóba percenként legfeljebb egy sor
 LIVE_HELLO = b"live\n"
 BAR_HELLO = b"bar\n"
 
@@ -446,12 +448,16 @@ class BarTouch:
         self._answer()
 
     def _run(self, srv):
+        last_log = -ERR_LOG_INTERVAL_S
         while True:
             try:
                 self._step(srv)
             except Exception as e:  # noqa: BLE001  # az érintésolvasó szál nem halhat meg
-                if pth_event_log is not None:
+                now = time.monotonic()
+                if pth_event_log is not None and now - last_log >= ERR_LOG_INTERVAL_S:
+                    last_log = now
                     pth_event_log.log_event("bar", "touch_loop_err", "bar_touch", ok=False, err=f"{type(e).__name__}: {e}")
                 self.subs = [c for c in self.subs if c.fileno() >= 0]
                 self.bars = [c for c in self.bars if c.fileno() >= 0]
                 self.waiting = [w for w in self.waiting if w[0].fileno() >= 0]
+                time.sleep(ERR_SLEEP_S)

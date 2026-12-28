@@ -1689,9 +1689,20 @@ class NavigationController:
         if survivor_ref is None:
             going_launcher = (dest.get("kind") == "launcher")
 
+        close_pkg = (
+            ((fg or {}).get("package") or app_key.split(":", 1)[1])
+            if app_key.startswith("android:") else ""
+        )
+        hdr = getattr(self.app, "android_header", None)
+        if close_pkg and hdr is not None and hasattr(hdr, "mark_closed"):
+            hdr.mark_closed(close_pkg)
+
         def _covered():
             if getattr(self.app, "android_header", None) is not None:
-                self.app.android_header.hide_immediate()
+                if close_pkg:
+                    self.app.android_header.hide_immediate(closed_pkg=close_pkg)
+                else:
+                    self.app.android_header.hide_immediate()
             self._hide_osk_if_open()
             if going_launcher:
                 self._apply_launcher_dest(dest)
@@ -1709,7 +1720,9 @@ class NavigationController:
                 pth_pairs.remove_pair(active_pair["id"])
                 pth_pairs.request_splitter_detach(wait_s=0.35, pair_id=active_pair["id"])
             if app_key.startswith("android:"):
-                pkg = (fg or {}).get("package") or app_key.split(":", 1)[1]
+                pkg = close_pkg or (fg or {}).get("package") or app_key.split(":", 1)[1]
+                if going_launcher:
+                    pth_toplevels.minimize_all_app_windows()
                 if pth_android.valid_package(pkg):
                     pth_android.close_app(pkg, keep_hidden=True, wait=False)
                 else:
@@ -1721,7 +1734,7 @@ class NavigationController:
             if survivor_ref is not None:
                 pth_toplevels.set_window_maximized(survivor_ref, on=True)
                 pth_toplevels.activate_window(survivor_ref)
-            elif going_launcher:
+            elif going_launcher and not app_key.startswith("android:"):
                 pth_toplevels.minimize_all_app_windows()
 
         def _done():

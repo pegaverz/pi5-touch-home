@@ -75,19 +75,26 @@ def resolve_header_window(fixed_enabled, windows, last_top_key=None,
     return top, new_key
 
 
-def live_front_package(cfg=None, since_ts=0.0, now=None):
+def live_front_package(cfg=None, since_ts=0.0, now=None, closed_pkgs=None):
     """Az Androidban ténylegesen elöl lévő app csomagja a teljes képernyő figyelőjétől, vagy "".
 
     `since_ts`: az utolsó indítás feltárása. A figyelő ~1,2 mp-enként kérdez, ezért a feltárás
     után LIVE_PKG_TRUST_S ideig csak a feltárásnál frissebb adatát fogadjuk el.
+    `closed_pkgs`: a frissen bezárt csomagok `{pkg: időpont}` térképe, hogy régi figyelő-adat ne
+    hozza vissza a bezárt app nevét.
     """
     st = pth_fs.read_state()
     pkg = str(st.get("pkg") or "")
     if not pth_android.valid_package(pkg):
         return ""
     t = time.time() if now is None else float(now)
-    if st.get("pkg_ts", 0.0) < since_ts and t - since_ts <= LIVE_PKG_TRUST_S:
+    pkg_ts = float(st.get("pkg_ts", 0.0) or 0.0)
+    if pkg_ts < since_ts and t - since_ts <= LIVE_PKG_TRUST_S:
         return ""
+    if closed_pkgs:
+        closed_at = float(closed_pkgs.get(pkg) or 0.0)
+        if closed_at > 0.0 and pkg_ts <= closed_at and t - closed_at <= LIVE_PKG_TRUST_S:
+            return ""
     # Csak valódi, indítható app adhat címet (rendszer-párbeszéd, Android-kezdőlap nem)
     if pkg in pth_android.get_open_packages():
         return pkg
@@ -215,6 +222,7 @@ class AndroidHeader:
         self._last_rt_mtime = 0
         self._forced_pkg = ""
         self._forced_ts = 0.0
+        self._closed_pkgs = {}
         self._css_prov = None
         self._build()
 
@@ -340,12 +348,20 @@ class AndroidHeader:
         cfg = self.app.settings_dict() if hasattr(self.app, "settings_dict") else {}
         aid = str((win or {}).get("app_id") or "").strip()
         win_pkg = aid.split(".", 1)[1].strip() if aid.lower().startswith("waydroid.") else ""
+        now = time.time()
+        closed = getattr(self, "_closed_pkgs", None)
+        if isinstance(closed, dict) and closed:
+            for k in [k for k, ts in closed.items() if now - ts > LIVE_PKG_TRUST_S]:
+                closed.pop(k, None)
         if force_pkg:
-            self._forced_pkg, self._forced_ts = str(force_pkg).strip(), time.time()
-        live_pkg = live_front_package(cfg, since_ts=self._forced_ts)
+            fp = str(force_pkg).strip()
+            self._forced_pkg, self._forced_ts = fp, now
+            if isinstance(closed, dict):
+                closed.pop(fp, None)
+        live_pkg = live_front_package(cfg, since_ts=self._forced_ts, now=now, closed_pkgs=closed)
         if live_pkg:
             rt_pkg = live_pkg
-        elif force_pkg or (self._forced_pkg and time.time() - self._forced_ts <= LIVE_PKG_TRUST_S):
+        elif force_pkg or (self._forced_pkg and now - self._forced_ts <= LIVE_PKG_TRUST_S):
             rt_pkg = self._forced_pkg
         elif pth_android.valid_package(win_pkg):
             # Élő adat nélkül (pl. a Kezdőlap újraindulása után) az ablak saját neve a mérvadó:
@@ -476,9 +492,30 @@ class AndroidHeader:
             self.visible = True
         self._start_rt_poll()
 
-    def hide_immediate(self):
+    def mark_closed(self, pkg=""):
+        """Bezárás pillanatában törli a régi csomagnevet, hogy az előkerülő app neve jelenjen meg."""
+        p = str(pkg or "").strip()
+        if pth_android.valid_package(p):
+            closed = getattr(self, "_closed_pkgs", None)
+            if not isinstance(closed, dict):
+                self._closed_pkgs = closed = {}
+            closed[p] = time.time()
+            if self._forced_pkg == p:
+                self._forced_pkg, self._forced_ts = "", 0.0
+            if self.shown_package == p:
+                self.shown_package = ""
+        elif not p:
+            self._forced_pkg, self._forced_ts = "", 0.0
+            self.shown_package = ""
+
+    def hide_immediate(self, closed_pkg=""):
         """Azonnali vizuális elrejtés (lerakás/bezárás/Ház gomb pillanatában)."""
+        prev_pkg = str(closed_pkg or self.shown_package or self._forced_pkg or "").strip()
         self._active_win = None
+        self._forced_pkg, self._forced_ts = "", 0.0
+        self.shown_package = ""
+        if closed_pkg:
+            self.mark_closed(prev_pkg)
         if self.win is not None and self.visible:
             self.win.set_visible(False)
             self.visible = False
@@ -521,8 +558,8 @@ class AndroidHeader:
         if hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.close_active(source="android_header")
             return
-        self.hide_immediate()
-        rt_pkg = str((pth_android.get_runtime_state() or {}).get("package") or "").strip()
+        rt_pkg = str(self.shown_package or (pth_android.get_runtime_state() or {}).get("package") or "").strip()
+        self.hide_immediate(closed_pkg=rt_pkg)
 
         def work():
             try:

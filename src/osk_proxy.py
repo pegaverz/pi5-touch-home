@@ -73,6 +73,7 @@ CSD_SHADOW_TOL = 160
 # akaratlan koppintása különben az alatta lévő ablakot tenné aktívvá (osztott nézetben a másikat)
 HIDE_GUARD_S = 0.4
 TOGGLE_GUARD_S = 0.5     # a sáv X-ének dupla koppintása: a második érintés ne nyissa újra
+OPEN_PENDING_S = 1.0     # kézi nyitás után legfeljebb eddig várunk a megjelenésre, közben zárható
 RELOAD_HOLD_S = 4.0      # kiosztásváltáskor legfeljebb eddig számít nyitottnak az újrainduló billentyűzet
 VARIANT_HOLD_S = 0.6     # a sáv billentyűzet-gombjának ennyi nyomva tartása vált a két kiosztás között
 
@@ -2313,8 +2314,23 @@ def _notify_bar():
         threading.Thread(target=pth_waybar_nav.notify_watchers, daemon=True).start()
 
 
-def _dbus_set_osk_async(visible):
-    def _run():
+_DBUS_LOCK = threading.Lock()
+_DBUS_COND = threading.Condition(_DBUS_LOCK)
+_DBUS_WANT = None
+_DBUS_WORKER = None
+
+
+def _dbus_osk_worker():
+    global _DBUS_WANT, _DBUS_WORKER
+    while True:
+        with _DBUS_COND:
+            while _DBUS_WANT is None:
+                if not _DBUS_COND.wait(timeout=5.0):
+                    if _DBUS_WANT is None:
+                        _DBUS_WORKER = None
+                        return
+            visible = _DBUS_WANT
+            _DBUS_WANT = None
         try:
             subprocess.run(  # noqa: S603  # fix parancslista
                 ["busctl", "--user", "call", "sm.puri.OSK0", "/sm/puri/OSK0",
@@ -2323,7 +2339,17 @@ def _dbus_set_osk_async(visible):
             )
         except (OSError, subprocess.SubprocessError):
             pass
-    threading.Thread(target=_run, daemon=True).start()
+
+
+def _dbus_set_osk_async(visible):
+    """Sorban küldi el a D-Bus SetVisible kérést: gyors nyit-zárnál mindig az utolsó kérés nyer."""
+    global _DBUS_WANT, _DBUS_WORKER
+    with _DBUS_COND:
+        _DBUS_WANT = bool(visible)
+        if _DBUS_WORKER is None or not _DBUS_WORKER.is_alive():
+            _DBUS_WORKER = threading.Thread(target=_dbus_osk_worker, name="osk-dbus", daemon=True)
+            _DBUS_WORKER.start()
+        _DBUS_COND.notify()
 
 
 def _dbus_show_when_ready(timeout_s=RELOAD_HOLD_S):
@@ -2368,14 +2394,20 @@ class BarState:
         self.closed_at = 0.0
         self.reload_until = 0.0
         self._no_reopen_until = 0.0
+        self._pending_open_until = 0.0
 
     def is_open(self, shown, now):
         return bool(shown) or now < self.reload_until
+
+    def opening(self, now):
+        return now < self._pending_open_until
 
     def update(self, shown, now):
         """True, ha a sávnak szólni kell."""
         if shown or now >= self.reload_until:
             self.reload_until = 0.0
+        if shown or now >= self._pending_open_until:
+            self._pending_open_until = 0.0
         is_open = self.is_open(shown, now)
         if is_open == self.open:
             return False
@@ -2385,16 +2417,22 @@ class BarState:
         return True
 
     def on_reload(self, shown, now):
+        self._pending_open_until = 0.0
         if self.is_open(shown, now):
             self.reload_until = now + RELOAD_HOLD_S
 
+    def on_show(self, now):
+        self._no_reopen_until = 0.0
+        self._pending_open_until = now + OPEN_PENDING_S
+
     def on_hide(self, now):
         self.reload_until = 0.0
+        self._pending_open_until = 0.0
         self._no_reopen_until = now + TOGGLE_GUARD_S
 
     def button(self, shown, now):
         """A sáv billentyűzet-gombjának rövid nyomása: `hide`, `show` vagy `ignore`."""
-        if self.is_open(shown, now):
+        if self.is_open(shown, now) or self.opening(now):
             return "hide"
         return "ignore" if now < self._no_reopen_until else "show"
 
@@ -2705,6 +2743,7 @@ def run_proxy():
             pth_event_log.log_event("bar", "click", "waybar", btn="kb")
 
     def _show_osk():
+        bar.on_show(time.monotonic())
         is_supp = any(s.state == "SUPPRESSED" for s in sessions)
         act_t = tap_gate.on_manual_toggle(is_shown=False, is_suppressed=is_supp)
         if act_t == "reveal_suppressed":
@@ -2829,13 +2868,16 @@ def run_proxy():
                 elif cmd == "bar_hold":
                     _switch_variant()
                 elif cmd == "show":
-                    if not bar.is_open(_is_shown(), time.monotonic()):
+                    now = time.monotonic()
+                    if not bar.is_open(_is_shown(), now) and not bar.opening(now):
                         _toggle_osk()
                 elif cmd == "hide":
-                    if bar.is_open(_is_shown(), time.monotonic()):
+                    now = time.monotonic()
+                    if bar.is_open(_is_shown(), now) or bar.opening(now):
                         _hide_osk("back")
                 elif cmd == "panel":
-                    if bar.is_open(_is_shown(), time.monotonic()):
+                    now = time.monotonic()
+                    if bar.is_open(_is_shown(), now) or bar.opening(now):
                         _hide_osk("panel")
                     tap_gate.on_panel_open()
                 elif cmd in ("reload", "reload_show"):
