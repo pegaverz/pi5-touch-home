@@ -379,6 +379,7 @@ class AppsPage:
         self._query = ""
         self._filter_btns = {}
         self._soon = 0
+        self._soon_then = []
         self._live = False        # a panel kint van
         self._build()
         self._connect_monitors()
@@ -479,14 +480,17 @@ class AppsPage:
     def refresh_soon(self, ms, then=None):
         """Csukott panelnél is most épül újra, ami változott: a következő nyitás így is azonnali."""
         self.dirty = True
+        if then is not None and then not in self._soon_then:
+            self._soon_then.append(then)
         if self._soon:
             GLib.source_remove(self._soon)
 
         def fire():
             self._soon = 0
+            cbs, self._soon_then = self._soon_then, []
             self.refresh()
-            if then is not None:
-                then()
+            for cb in cbs:
+                cb()
             return False
         self._soon = GLib.timeout_add(ms, fire)
 
@@ -627,7 +631,7 @@ class AppsPage:
             out = {"id": aid, "name": name, "type": "webapp", "url": url,
                    "desktop_id": aid, "icon_path": icon_path}
         else:
-            if any(b in aid.lower() for b in ("chromium", "chrome", "firefox")):
+            if any(b in aid.lower() for b in ("chromium", "chrome")):
                 out = {"id": aid, "name": name, "type": "browser", "desktop_id": aid}
             else:
                 out = {"id": aid, "name": name, "type": "app", "desktop_id": aid}
@@ -637,6 +641,7 @@ class AppsPage:
 
     def _app_sig_item(self, a):
         aid = a.get_id() or ""
+        cmd = a.get_commandline() or "" if hasattr(a, "get_commandline") else ""
         ic_sig = ""
         if aid.startswith("waydroid.") and aid.count(".") > 1:
             pkg = aid[len("waydroid."):].removesuffix(".desktop")
@@ -646,7 +651,17 @@ class AppsPage:
                     ic_sig = f"{ic_p}:{os.stat(ic_p).st_mtime_ns}"
                 except OSError:
                     ic_sig = ic_p
-        return (aid, app_display_name(a), ic_sig)
+        elif hasattr(a, "get_icon"):
+            icon = a.get_icon()
+            if icon is not None:
+                raw_ic = icon.to_string() if hasattr(icon, "to_string") else str(icon)
+                ic_sig = raw_ic or ""
+                if ic_sig and os.path.isabs(ic_sig):
+                    try:
+                        ic_sig = f"{ic_sig}:{os.stat(ic_sig).st_mtime_ns}"
+                    except OSError:
+                        pass
+        return (aid, app_display_name(a), cmd, ic_sig)
 
     def refresh(self):
         self.dirty = False

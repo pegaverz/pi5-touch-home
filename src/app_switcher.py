@@ -1138,14 +1138,17 @@ class AppSwitcher:
         """Ablak tűnt el nyitott Appváltó mellett (pl. a mentés kérdése után): a kártyák kövessék."""
         if not self.visible or not self._shown_windows:
             return
-        if len(pth_close.windows_left(self._shown_windows, wins or ())) == len(self._shown_windows):
+        left = pth_close.windows_left(self._shown_windows, wins or ())
+        if len(left) == len(self._shown_windows):
             return
-        self._shown_windows = []
-        cfg_snap = copy.deepcopy(self.app.settings_dict())
+        self._shown_windows = left
+        self._load_gen += 1
         gen = self._load_gen
+        wins_copy = list(wins or ())
+        cfg_snap = copy.deepcopy(self.app.settings_dict())
 
         def work():
-            ram, entries = collect_switcher_snapshot(cfg_snap)
+            ram, entries = collect_switcher_snapshot(cfg_snap, list_windows_fn=lambda: wins_copy)
             GLib.idle_add(self._apply_populated, gen, ram, pth_thumbs.sort_entries_mru(entries))
 
         threading.Thread(target=work, daemon=True).start()
@@ -1526,14 +1529,15 @@ class AppSwitcher:
                 def _restart_android_bg():
                     ok = False
                     try:
-                        pth_android.close_app(pkg, keep_hidden=True)
-                        time.sleep(0.5)
-                        ok = True
+                        ok = bool(pth_android.close_app(pkg, keep_hidden=True))
+                        if ok:
+                            time.sleep(0.5)
                     except Exception:
                         ok = False
-                    finally:
-                        if ok and GLib is not None:
-                            GLib.idle_add(_relaunch)
+                    if ok and GLib is not None:
+                        GLib.idle_add(_relaunch)
+                    elif not ok and hasattr(self.app, "show_toast") and GLib is not None:
+                        GLib.idle_add(lambda: (self.app.show_toast(f"Nem sikerült bezárni: {title or pkg}"), False)[1])
 
                 threading.Thread(target=_restart_android_bg, daemon=True).start()
                 return
@@ -1541,22 +1545,28 @@ class AppSwitcher:
             andr = os.path.join(here, "android.py")
             try:
                 pth_settings.spawn_detached(
-                    ["sh", "-c", 'python3 "$1" close-app "$2"; sleep 1; python3 "$1" launch "$2"',
+                    ["sh", "-c", 'python3 "$1" close-app "$2" && sleep 1 && python3 "$1" launch "$2"',
                      "pth-restart", andr, pkg or arg],
                 )
             except OSError:
                 pass
             return
-        self.close(notify_nav=False, immediate=True)
         info = None
-        for cand in (arg + ".desktop", PROC_ALIASES.get(arg.lower(), arg) + ".desktop"):
+        cands = [arg] if arg.endswith(".desktop") else []
+        cands += [arg + ".desktop", PROC_ALIASES.get(arg.lower(), arg) + ".desktop"]
+        for cand in cands:
             try:
                 info = Gio.DesktopAppInfo.new(cand)
             except Exception:
                 info = None
             if info is not None:
                 break
-        if hasattr(self.app, "launch_desktop_app") and info is not None:
+        if info is None:
+            if hasattr(self.app, "show_toast"):
+                self.app.show_toast("Ez az app innen nem indítható újra")
+            return
+        self.close(notify_nav=False, immediate=True)
+        if hasattr(self.app, "launch_desktop_app"):
             self.app.launch_desktop_app(
                 app_info=info,
                 desktop_id=info.get_id() or arg,
@@ -1569,8 +1579,6 @@ class AppSwitcher:
             )
             return
         pth_toplevels.close_window(entry)
-        if info is None:
-            return
 
         def do_launch():
             try:

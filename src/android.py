@@ -57,7 +57,8 @@ _RECENT_CLOSE_RETRY_WINDOW_S = 4.0
 # Bezárás és megnyitás versenye (a Kezdőlap folyamatán belül): mindig a később kért megnyitás nyer
 _OPENS = itertools.count(1)
 _OPENED = {"": 0}               # csomag -> a legutóbbi megnyitás sorszáma; "" = bármelyik app
-_CLOSE_LOCK = threading.Lock()  # egyszerre egy bezárás: az alvó Androidot csak az első ébreszti
+_CLOSE_LOCK = threading.Lock()
+_LAUNCH_LOCK = threading.Lock()  # egyszerre egy bezárás: az alvó Androidot csak az első ébreszti
 _closing_pkg = ""
 WAKE_CLOSE_MAINT_S = 5.0        # bezárásért ébresztve a karbantartás várjon: a többi bezárás elől fogná a zárat
 
@@ -2248,6 +2249,8 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None, s
         return False, "Érvénytelen Android csomagnév"
 
     # Ha már létezik az app ablaka (lerakva vagy háttérben), csak aktiváljuk (< 0,5 mp).
+    if superseded is not None and superseded():
+        return False, ""
     if activate_existing_window(pkg):
         return True, "Előtérbe hozva"
     st_before = _fast_container_state()
@@ -2263,7 +2266,6 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None, s
         on_progress("Alkalmazás megnyitása…")
 
     mode, cw, ch = app_window_geometry(pkg)
-    record_open_package(pkg)
     use_helper = (not os.environ.get("PTH_TEST")) and os.path.isfile(ROOT_HELPER)
 
     # Ha most ébredt fel az Android, az ActivityManager néha 1-2 mp-cel később fogad launch-ot
@@ -2274,6 +2276,8 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None, s
     log_err = ""
     i = 0
     while i < attempts:
+        if superseded is not None and superseded():
+            return False, ""
         if use_helper:
             cmd = [
                 "sudo", "-n", ROOT_HELPER, "android-window", "launch-keep", pkg,
@@ -2281,54 +2285,70 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None, s
             ]
         else:
             cmd = ["waydroid", "app", "launch", pkg]
-        tried_at = time.monotonic()
-        rc, out, err = _run(cmd, ROOT_LXC_TIMEOUT if use_helper else 15)
-        if (rc == 0 if use_helper else _waydroid_cli_launch_ok(rc, out, err)):
-            recently_closed = (
-                _LAST_CLOSE_TS > 0.0
-                and (time.monotonic() - _LAST_CLOSE_TS) < _RECENT_CLOSE_RETRY_WINDOW_S
-            )
-            focused = _focus_window(pkg, wait_s=1.2 if recently_closed else 0.6, exact_pkg=False)
+        with _LAUNCH_LOCK:
+            if superseded is not None and superseded():
+                return False, ""
+            record_open_package(pkg)
+            tried_at = time.monotonic()
+            rc, out, err = _run(cmd, ROOT_LXC_TIMEOUT if use_helper else 15)
+            if superseded is not None and superseded():
+                return False, ""
+            if (rc == 0 if use_helper else _waydroid_cli_launch_ok(rc, out, err)):
+                recently_closed = (
+                    _LAST_CLOSE_TS > 0.0
+                    and (time.monotonic() - _LAST_CLOSE_TS) < _RECENT_CLOSE_RETRY_WINDOW_S
+                )
+                focused = _focus_window(pkg, wait_s=1.2 if recently_closed else 0.6, exact_pkg=False)
+                if superseded is not None and superseded():
+                    return False, ""
 
-            def _still_waiting():
-                if cancel_ev is not None and cancel_ev.is_set():
-                    return False
-                rt_pkg = str((get_runtime_state() or {}).get("package") or "").strip()
-                return rt_pkg == pkg
+                def _still_waiting():
+                    if cancel_ev is not None and cancel_ev.is_set():
+                        return False
+                    if superseded is not None and superseded():
+                        return False
+                    rt_pkg = str((get_runtime_state() or {}).get("package") or "").strip()
+                    return rt_pkg == pkg
 
-            # Play Áruház bezárása után azonnal indított appnál a korábbi felület bontása
-            # elnyelheti az első am start-ot: csak akkor próbáljuk újra 1×, ha valóban most
-            # zárult be Android-app és a gazda még mindig erre az appra vár.
-            if (
-                use_helper
-                and recently_closed
-                and not focused
-                and _still_waiting()
-                and not os.environ.get("PTH_TEST")
-                and os.environ.get("WAYLAND_DISPLAY")
-                and not waydroid_window_ids()
-            ):
-                time.sleep(0.35)
-                if _still_waiting() and not waydroid_window_ids():
-                    _run(cmd, ROOT_LXC_TIMEOUT)
-                    _focus_window(pkg, wait_s=1.8, exact_pkg=False)
-            ensure_fixed_window_size(cw, ch, app_id=f"waydroid.{pkg}", wait_s=1.5, retry_after_s=0.35)
-            pth_event_log.log_event("app", "launch", "android", kind="android", pkg=pkg, ok=True)
-            return True, "Elindítva"
-        combined_err = f"{err or ''}\n{out or ''}".strip()
-        broken = _is_session_broken_error(combined_err)
-        if use_helper and i == 0 and not _is_missing_pkg_error(combined_err) and not broken:
-            rc2, out2, err2 = _cli_app_launch(pkg)
-            if _waydroid_cli_launch_ok(rc2, out2, err2):
-                # A waydroid CLI felülírhatja a policy_control-t immersive.status=*-ra
-                if use_helper:
-                    bar_h, dock_h = display_bars_px()
-                    _run(["sudo", "-n", ROOT_HELPER, "android-bars", "apply", str(bar_h), str(dock_h)], 15)
-                _focus_window(pkg, wait_s=0.6, exact_pkg=False)
-                pth_event_log.log_event("app", "launch", "android", kind="android", pkg=pkg, ok=True, fallback=True)
+                # Play Áruház bezárása után azonnal indított appnál a korábbi felület bontása
+                # elnyelheti az első am start-ot: csak akkor próbáljuk újra 1×, ha valóban most
+                # zárult be Android-app és a gazda még mindig erre az appra vár.
+                if (
+                    use_helper
+                    and recently_closed
+                    and not focused
+                    and _still_waiting()
+                    and not os.environ.get("PTH_TEST")
+                    and os.environ.get("WAYLAND_DISPLAY")
+                    and not waydroid_window_ids()
+                ):
+                    time.sleep(0.35)
+                    if _still_waiting() and not waydroid_window_ids():
+                        _run(cmd, ROOT_LXC_TIMEOUT)
+                        if superseded is not None and superseded():
+                            return False, ""
+                        _focus_window(pkg, wait_s=1.8, exact_pkg=False)
+                ensure_fixed_window_size(cw, ch, app_id=f"waydroid.{pkg}", wait_s=1.5, retry_after_s=0.35)
+                pth_event_log.log_event("app", "launch", "android", kind="android", pkg=pkg, ok=True)
                 return True, "Elindítva"
-            combined_err = f"{err2 or ''}\n{out2 or ''}\n{combined_err}".strip()
+            combined_err = f"{err or ''}\n{out or ''}".strip()
             broken = _is_session_broken_error(combined_err)
+            if use_helper and i == 0 and not _is_missing_pkg_error(combined_err) and not broken:
+                rc2, out2, err2 = _cli_app_launch(pkg)
+                if superseded is not None and superseded():
+                    return False, ""
+                if _waydroid_cli_launch_ok(rc2, out2, err2):
+                    # A waydroid CLI felülírhatja a policy_control-t immersive.status=*-ra
+                    if use_helper:
+                        bar_h, dock_h = display_bars_px()
+                        _run(["sudo", "-n", ROOT_HELPER, "android-bars", "apply", str(bar_h), str(dock_h)], 15)
+                    if superseded is not None and superseded():
+                        return False, ""
+                    _focus_window(pkg, wait_s=0.6, exact_pkg=False)
+                    pth_event_log.log_event("app", "launch", "android", kind="android", pkg=pkg, ok=True, fallback=True)
+                    return True, "Elindítva"
+                combined_err = f"{err2 or ''}\n{out2 or ''}\n{combined_err}".strip()
+                broken = _is_session_broken_error(combined_err)
         lines = [ln.strip() for ln in combined_err.splitlines() if ln.strip()]
         last_err = next(
             (ln for ln in lines if any(k in ln.lower() for k in ("dead_object", "exception", "error:"))),

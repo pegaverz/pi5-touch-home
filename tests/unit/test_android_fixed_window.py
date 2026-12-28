@@ -1115,8 +1115,14 @@ class TestNetdBrokenProtection(unittest.TestCase):
         self.assertEqual(restarts, [])
         self.assertTrue(mgr._pending_netd_restart)
 
-        # Az altatás mostani döntése nem változott: unknown (is_playing == False) mellett lefagyaszthat
+        # 66a/7: az altatás is halaszt unknown esetén, csak egymás utáni sikertelen kérdések után fagyaszt
         now[0] += 10 * 60 + 1
+        self.assertEqual(mgr.step(), "playing_unknown")
+        self.assertEqual(freezes, [])
+        now[0] += android_sleep.PLAYING_GRACE_S + 1
+        self.assertEqual(mgr.step(), "playing_unknown")
+        self.assertEqual(freezes, [])
+        now[0] += android_sleep.PLAYING_GRACE_S + 1
         self.assertEqual(mgr.step(), "frozen_now")
         self.assertEqual(len(freezes), 1)
         self.assertEqual(restarts, [])

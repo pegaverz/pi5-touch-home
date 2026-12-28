@@ -207,6 +207,8 @@ class Bar(Gtk.Widget):
     # ---- az appok sora
     def set_apps(self, keys, icons):
         """Az appok kulcsa és képe. Ha a soruk más lett, a közös buborék a mostani képéből simán átmegy az újba."""
+        if keys and (not icons or len(icons) < len(keys)):
+            return
         if keys == self.apps:
             self.icons = icons
             self.queue_draw()
@@ -799,15 +801,15 @@ class Dock:
 
     # ---- az appok sora
     def _icons(self, dock):
-        """A Kezdőlap által írt képcsík ikonokra vágva; üres, ha közben már másikat írt (az üzenete mindjárt itt van)."""
+        """A Kezdőlap által írt képcsík ikonokra vágva; None, ha közben már másikat írt vagy hiányzik."""
         px, n = int(dock["px"]), len(dock["keys"])
         try:
             with open(pth_link.icons_path(), "rb") as f:
                 sig, data = f.read(16).decode("ascii", "replace"), f.read()
         except OSError:
-            return []
+            return None
         if sig != dock["sig"] or len(data) != n * px * px * 4:
-            return []
+            return None
         data, stride = GLib.Bytes.new(data), n * px * 4
         return [Gdk.MemoryTexture.new(px, px, Gdk.MemoryFormat.B8G8R8A8_PREMULTIPLIED,
                                       GLib.Bytes.new_from_bytes(data, i * px * 4, (px - 1) * stride + px * 4), stride) for i in range(n)]
@@ -877,7 +879,12 @@ class Dock:
             self._open(name, on)
         if "dock" in msg:
             keys = [str(k) for k in msg["dock"]["keys"]][:pth_layout.APPS_MAX]
-            self.bar.set_apps(keys, self._icons(msg["dock"]) if keys else [])
+            if not keys:
+                self.bar.set_apps([], [])
+            else:
+                icons = self._icons(msg["dock"])
+                if icons is not None:
+                    self.bar.set_apps(keys, icons[:len(keys)])
         if "run" in msg:
             self.bar.set_marks(msg["run"])
         if "busy" in msg:

@@ -2970,7 +2970,7 @@ class Launcher(Gtk.Application):
                     if not ok:
                         ok, msg = pth_android.launch_app(
                             pkg, on_progress=_prog, cancel_ev=cancel_ev, superseded=_superseded)
-                    if cancel_ev.is_set() and getattr(self, "_android_cancel_reason", "") in ("minimize", "close"):
+                    if cancel_ev.is_set() and not _superseded() and getattr(self, "_android_cancel_reason", "") in ("minimize", "close"):
                         if self._android_cancel_reason == "close":
                             pth_android.close_app(pkg, keep_hidden=True)
                         else:
@@ -2994,7 +2994,7 @@ class Launcher(Gtk.Application):
                         GLib.idle_add(lambda g=sgen: (splash.extend_timeout(g, 110.0), False)[1])
                     ok, msg = pth_android.launch_app(
                         pkg, on_progress=_prog, cancel_ev=cancel_ev, superseded=_superseded)
-                    if cancel_ev.is_set() and getattr(self, "_android_cancel_reason", "") in ("minimize", "close"):
+                    if cancel_ev.is_set() and not _superseded() and getattr(self, "_android_cancel_reason", "") in ("minimize", "close"):
                         if self._android_cancel_reason == "close":
                             pth_android.close_app(pkg, keep_hidden=True)
                         else:

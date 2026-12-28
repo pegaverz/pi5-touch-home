@@ -58,11 +58,13 @@ class Status:
             Gio.bus_watch_name_on_connection(self.bus, name, Gio.BusNameWatcherFlags.NONE,
                                              lambda *_a, f=seen: f(), lambda *_a, f=gone: f())
 
-    def _call(self, dest, path, iface, method, args, done):
+    def _call(self, dest, path, iface, method, args, done, on_error=None):
         def finish(bus, res):
             try:
                 got = bus.call_finish(res).unpack()
             except GLib.Error:
+                if on_error is not None:
+                    on_error()
                 return
             done(*got)
         self.bus.call(dest, path, iface, method, args, None, Gio.DBusCallFlags.NO_AUTO_START, 5000, None, finish)
@@ -99,10 +101,12 @@ class Status:
                 if not left[0] and ask == self._asked:
                     self._use_device(sorted(found)[0] if found else None)
             if not paths:
-                self._use_device(None)
+                if ask == self._asked:
+                    self._use_device(None)
+                return
             for path in paths:
                 self._call(NM, path, PROPS, "Get", GLib.Variant("(ss)", (NM + ".Device", "DeviceType")),
-                           lambda kind, p=path: one(p, kind))
+                           lambda kind, p=path: one(p, kind), on_error=lambda p=path: one(p, None))
         self._call(NM, NM_PATH, NM, "GetDevices", None, devices)
 
     def _use_device(self, path):

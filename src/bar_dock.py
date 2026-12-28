@@ -203,6 +203,13 @@ class Dock:
         """A sáv vagy (`asked`) a beállítás változott: ha kell, az appsor azonnal átköltözik."""
         on = resolve_place(self.wanted(), self.app.bar.linked, pth_link.mode(), self.on or asked)
         if on == self.on:
+            if (self.on and self.app.bar.linked and (self._sig is not None or self.tiles)
+                    and not os.path.exists(pth_link.icons_path())):
+                self._sig = None
+                bar_state = getattr(self.app.bar, "state", None)
+                if isinstance(bar_state, dict):
+                    bar_state.pop("dock", None)
+                self.sync()
             return
         self.on = on
         pth_event_log.log_event("ui", "dock_place", "bar_dock", on_bar=on)
@@ -225,6 +232,11 @@ class Dock:
             self.tiles, self._sig = {}, None
             self.app.bar.tell(dock={"keys": []}, run=[], busy="")
             return
+        tiles = pth_tiles.active_tiles(self.m.SETTINGS)
+        if not tiles:
+            self.tiles, self._sig = {}, None
+            self.app.bar.tell(dock={"keys": []}, run=[], busy="")
+            return
         win = self.app.win
         if self.oven is None:
             self.oven = Oven()
@@ -232,7 +244,6 @@ class Dock:
         if win is None or not self.oven.get_mapped() or win.get_renderer() is None:
             self.later()                    # induláskor: az ablak még nincs kint
             return
-        tiles = pth_tiles.active_tiles(self.m.SETTINGS)
         old, self.tiles = self.tiles, {}
         raw = [i for i, t in enumerate(self.m.SETTINGS.get("tiles", [])) if t.get("enabled", True)]
         for i, (key, cfg) in enumerate(zip(keys_of(tiles), tiles, strict=True)):
@@ -244,8 +255,8 @@ class Dock:
             self.later()
             return
         sig = hashlib.sha256(data).hexdigest()[:16]
-        if sig != self._sig:
-            path = pth_link.icons_path()
+        path = pth_link.icons_path()
+        if sig != self._sig or not os.path.exists(path):
             try:
                 with open(path + ".new", "wb") as f:
                     f.write(sig.encode("ascii") + data)

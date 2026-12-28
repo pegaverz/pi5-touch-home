@@ -165,7 +165,7 @@ class TestWindowThumbs(unittest.TestCase):
         sw.close = mock.MagicMock()
         entry = {"app_id": "waydroid.com.android.chrome", "android_pkg": "com.android.chrome", "title": "Chrome"}
         with mock.patch.object(app_switcher, "GLib", FakeGLib), \
-             mock.patch.object(app_switcher.pth_android, "close_app", side_effect=lambda p, keep_hidden=True: closed.append((p, keep_hidden))), \
+             mock.patch.object(app_switcher.pth_android, "close_app", side_effect=lambda p, keep_hidden=True: (closed.append((p, keep_hidden)), True)[1]), \
              mock.patch.object(time, "sleep", return_value=None):
             sw._restart(entry)
             self.assertTrue(done.wait(timeout=2.0))

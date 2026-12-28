@@ -562,11 +562,11 @@ class NavigationController:
             "until": time.monotonic() + max(1.0, float(ttl_s)),
         })
 
-    def clear_suppressed(self, app_key="", app_id="", package=""):
+    def clear_suppressed(self, app_key="", app_id="", package="", clear_android=False):
         ak = str(app_key or "").strip().lower()
         aid = str(app_id or "").strip().lower()
         pkg = str(package or "").strip().lower()
-        if not (ak or aid or pkg):
+        if not (ak or aid or pkg or clear_android):
             return
         kept = []
         for it in self._suppressed_launches:
@@ -574,6 +574,11 @@ class NavigationController:
                 (ak and str(it.get("app_key") or "").lower() == ak)
                 or (pkg and str(it.get("pkg") or "").lower() == pkg)
                 or (aid and str(it.get("app_id") or "").lower() == aid)
+                or (clear_android and (
+                    bool(it.get("pkg"))
+                    or str(it.get("app_key") or "").lower().startswith("android:")
+                    or pth_toplevels.is_android_app_id(it.get("app_id"))
+                ))
             )
             if not same:
                 kept.append(it)
@@ -589,12 +594,20 @@ class NavigationController:
             return None
         is_andr = pth_toplevels.is_android_app_id(aid)
         win_pkg = aid.split(".", 1)[1].strip().lower() if aid.lower().startswith("waydroid.") else ""
+        eff_pkg = win_pkg
+        if is_andr and not eff_pkg:
+            eff_pkg = str((pth_android.get_runtime_state() or {}).get("package") or "").strip().lower()
         for it in self._suppressed_launches:
             if is_andr:
                 ip = str(it.get("pkg") or "").strip().lower()
-                if ip and (win_pkg == ip or not win_pkg):
-                    return it.get("mode", "minimize")
-                if str(it.get("app_key") or "").startswith("android:") and not ip:
+                if not ip:
+                    iak = str(it.get("app_key") or "").strip()
+                    if iak.lower().startswith("android:"):
+                        ip = iak.split(":", 1)[1].strip().lower()
+                if ip and ip != "waydroid":
+                    if eff_pkg and eff_pkg == ip:
+                        return it.get("mode", "minimize")
+                elif str(it.get("app_key") or "").lower().startswith("android:") and not eff_pkg:
                     return it.get("mode", "minimize")
             else:
                 spec = it.get("spec")
@@ -1373,13 +1386,14 @@ class NavigationController:
 
     def note_app_launch(self, app_key, app_id="", package="", source="ui"):
         self._cancel_exit_cover()
+        is_new_andr = bool(package or str(app_key or "").startswith("android:"))
         # Ha másik app éppen töltődik, nyomjuk el a megjelenését, hogy ne ugorjon az új app elé
         splash = getattr(self.app, "android_splash", None)
         if splash is not None and hasattr(splash, "is_loading") and splash.is_loading():
             cur_meta = splash.loading_entry() if hasattr(splash, "loading_entry") else None
             if isinstance(cur_meta, dict):
                 cur_key = str(cur_meta.get("app_key") or "")
-                if cur_key and cur_key != str(app_key or ""):
+                if cur_key and cur_key != str(app_key or "") and not (is_new_andr and cur_key.startswith("android:")):
                     self.suppress_launch(
                         app_key=cur_key,
                         app_id=cur_meta.get("app_id") or "",
@@ -1387,7 +1401,7 @@ class NavigationController:
                         spec=cur_meta.get("spec"),
                         mode="minimize",
                     )
-        self.clear_suppressed(app_key=app_key, app_id=app_id, package=package)
+        self.clear_suppressed(app_key=app_key, app_id=app_id, package=package, clear_android=is_new_andr)
         parked_pid = self._park_active_pair_for_launch(app_key=app_key, app_id=app_id)
         if parked_pid is None:
             self._capture_fg_thumb()
@@ -1524,13 +1538,14 @@ class NavigationController:
             app_key = make_app_key("android", pkg)
         else:
             app_key = make_app_key("win", aid)
+        is_new_andr = bool(pkg or app_key.startswith("android:"))
         # Ha másik app éppen töltődik, nyomjuk el a megjelenését
         splash = getattr(self.app, "android_splash", None)
         if splash is not None and hasattr(splash, "is_loading") and splash.is_loading():
             cur_meta = splash.loading_entry() if hasattr(splash, "loading_entry") else None
             if isinstance(cur_meta, dict):
                 cur_key = str(cur_meta.get("app_key") or "")
-                if cur_key and cur_key != app_key:
+                if cur_key and cur_key != app_key and not (is_new_andr and cur_key.startswith("android:")):
                     self.suppress_launch(
                         app_key=cur_key,
                         app_id=cur_meta.get("app_id") or "",
@@ -1538,7 +1553,7 @@ class NavigationController:
                         spec=cur_meta.get("spec"),
                         mode="minimize",
                     )
-        self.clear_suppressed(app_key=app_key, app_id=aid, package=pkg)
+        self.clear_suppressed(app_key=app_key, app_id=aid, package=pkg, clear_android=is_new_andr)
         self.state.launch_app(app_key, app_id=aid, package=pkg, source="switcher")
         self._pending_launch = (time.monotonic(), app_key)
         self._seen_active_window = False

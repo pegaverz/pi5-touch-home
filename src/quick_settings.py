@@ -23,6 +23,7 @@ import time
 import audio as pth_audio
 import design as pth_design
 import display_brightness as pth_bright
+import event_log as pth_event_log
 import fullscreen_edge as pth_edge
 import mpris as pth_mpris
 import netops as pth_netops
@@ -820,7 +821,11 @@ class QuickSettingsPanel:
         self.sound_spin.start()
 
         def work():
-            res = pth_audio.get_output_choices()
+            try:
+                res = pth_audio.get_output_choices()
+            except Exception as e:  # noqa: BLE001  # a forgó jelző nem ragadhat be
+                pth_event_log.log_event("audio", "outputs_err", "quick_settings", ok=False, err=f"{type(e).__name__}: {e}")
+                res = None
             GLib.idle_add(self._apply_sound_outputs, res)
 
         threading.Thread(target=work, daemon=True).start()
@@ -833,7 +838,8 @@ class QuickSettingsPanel:
         if not self._sound_switching:
             self.sound_spin.stop()
             self.sound_spin.set_visible(False)
-        self._render_sound_outputs(data)
+        if data is not None:
+            self._render_sound_outputs(data)
         return False
 
     def _render_sound_outputs(self, data):
@@ -905,8 +911,12 @@ class QuickSettingsPanel:
             return
 
         def work():
-            ok, msg, new_st = pth_audio.switch_output(kind, bt_mac=bt_mac)
-            choices = pth_audio.get_output_choices(state=new_st)
+            try:
+                ok, msg, new_st = pth_audio.switch_output(kind, bt_mac=bt_mac)
+                choices = pth_audio.get_output_choices(state=new_st)
+            except Exception as e:  # noqa: BLE001  # a kimenetváltás állapota nem ragadhat be
+                pth_event_log.log_event("audio", "switch_err", "quick_settings", ok=False, err=f"{type(e).__name__}: {e}")
+                ok, msg, choices = False, "A kimenetváltás nem sikerült", None
             GLib.idle_add(self._after_output_switch, ok, msg, choices)
 
         threading.Thread(target=work, daemon=True).start()
@@ -915,13 +925,20 @@ class QuickSettingsPanel:
         self._sound_switching = False
         self.sound_spin.stop()
         self.sound_spin.set_visible(False)
-        self.output_label = pth_audio.active_output_label(choices.get("state"))
+        if choices is not None:
+            self.output_label = pth_audio.active_output_label(choices.get("state"))
         if ok:
             self._set_sound_status("")
         else:
             self._set_sound_status(msg or "A kimenetváltás nem sikerült")
         if self.visible:
-            self._render_sound_outputs(choices)
+            if choices is not None:
+                self._render_sound_outputs(choices)
+            elif self._sound_choices is not None:
+                self._render_sound_outputs(self._sound_choices)
+            else:
+                for rr in self._sound_rows.values():
+                    rr.widget.set_sensitive(True)
             self._sync_ui(update_sliders=False)
         self.app._vol_read()
         return False
@@ -974,13 +991,19 @@ class QuickSettingsPanel:
 
         def apply(out_lbl):
             self._out_loading = False
-            self.output_label = out_lbl
+            if out_lbl is not None:
+                self.output_label = out_lbl
             if self.visible:
                 self._sync_ui(update_sliders=False)
             return False
 
         def work():
-            GLib.idle_add(apply, pth_audio.active_output_label(pth_audio.get_audio_state()))
+            try:
+                lbl = pth_audio.active_output_label(pth_audio.get_audio_state())
+            except Exception as e:  # noqa: BLE001  # a frissítés jelzője nem ragadhat be
+                pth_event_log.log_event("audio", "state_err", "quick_settings", ok=False, err=f"{type(e).__name__}: {e}")
+                lbl = None
+            GLib.idle_add(apply, lbl)
         threading.Thread(target=work, daemon=True).start()
         self.app.net.refresh_radios()
 
