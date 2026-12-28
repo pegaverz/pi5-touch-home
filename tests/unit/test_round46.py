@@ -174,13 +174,14 @@ class PaceTest(unittest.TestCase):
         self.glib = FakeGLib()
         self.names = ["_pace", "_tick_needed", "_framed", "_home_hidden", "_beat", "_poll_late", "_poll_now", "_on_network_changed"]
         meth = _load_class_methods("launcher.py", "Launcher", self.names, extra_globals={
-            "GLib": self.glib, "POLL_AFTER_MS": 600, "time": mock.Mock(monotonic=lambda: 100.0)})
+            "GLib": self.glib, "POLL_AFTER_MS": 600, "time": mock.Mock(monotonic=lambda: 100.0),
+            "fan_is_manual": lambda cfg: isinstance(cfg.get("fan"), int)})
         board = types.SimpleNamespace(on=covered, alive=False)
         board.covered = lambda: board.on
         a = types.SimpleNamespace(home_board=board, photo_frame=None, timer_end=None, alarm_on=False, cfg={"fan": fan},
                                   _polls=None, _tick_src=0, _tick=mock.Mock(), _poll_status=mock.Mock(), _poll_power=mock.Mock(),
                                   _poll_vnc=mock.Mock(), _last_status_poll=0.0, _last_power_poll=99.0, _last_vnc_poll=0.0,
-                                  POLLS=POLLS)
+                                  _fan_busy=False, _fan_queued=None, POLLS=POLLS)
         for n in self.names:
             setattr(a, n, types.MethodType(meth[n], a))
         return a

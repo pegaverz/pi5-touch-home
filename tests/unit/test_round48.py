@@ -546,11 +546,13 @@ class CoveredPolls(unittest.TestCase):
                          if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "POLLS")
         meth = _load_class_methods("launcher.py", "Launcher", self.NAMES, extra_globals={
             "GLib": self.m, "time": self.m, "POLL_AFTER_MS": launcher_const("POLL_AFTER_MS"), "read_int": lambda _p: 45000,
+            "fan_is_manual": lambda cfg=None: isinstance((cfg or {}).get("fan"), int),
             "FAN_SAFE_TEMP": 80, "ROOT_HELPER": "segéd", "VCG_ROOT": "v", "run_async": lambda cmd, *_a: self.power.append(cmd)})
         board = types.SimpleNamespace(on=False, alive=False)
         board.covered = lambda: board.on
         a = types.SimpleNamespace(home_board=board, photo_frame=None, timer_end=None, alarm_on=False, cfg={"fan": fan}, _polls=None,
                                   _tick_src=0, _tick=lambda: None, _last_status_poll=0.0, _last_power_poll=0.0, _last_vnc_poll=0.0,
+                                  _fan_busy=False, _fan_cur=None, _fan_queued=None, _fan_auto_fails=0, _fan_auto_retry_at=0.0,
                                   POLLS=polls, HOME_POWER_POLL_S=launcher_const("HOME_POWER_POLL_S"), _vcg_prefix="v", _clk_static_cfg=None,
                                   stack=types.SimpleNamespace(get_visible_child_name=lambda: "home"), _fan_set=mock.Mock())
 

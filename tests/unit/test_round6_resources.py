@@ -263,6 +263,7 @@ class TestRound6KO5VcgencmdBatching(unittest.TestCase):
 
         ns = {
             "read_int": lambda _p: 45000,
+            "fan_is_manual": lambda cfg=None: isinstance((cfg or {}).get("fan"), int),
             "FAN_SAFE_TEMP": 80,
             "LOW_VOLT": 4.80,
             "ROOT_HELPER": "/opt/pi5-touch-home/pi5-touch-home-root",
@@ -282,9 +283,14 @@ class TestRound6KO5VcgencmdBatching(unittest.TestCase):
             cfg={},
             _last_power_poll=0.0,
             _power_low=False,
+            _fan_busy=False,
+            _fan_cur=None,
+            _fan_queued=None,
+            _fan_auto_fails=0,
+            _fan_auto_retry_at=0.0,
             _vcg_prefix="sudo -n /opt/pi5-touch-home/pi5-touch-home-root vcgencmd",
             _clk_static_cfg=None,
-            _fan_set=lambda *a: fan.append(a),
+            _fan_set=lambda *a, **_kw: fan.append(a),
         )
         # Első futás: azonnal lefut egyetlen kötegelt sudo hívással
         poll_power(fake_self)

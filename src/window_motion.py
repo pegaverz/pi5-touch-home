@@ -498,6 +498,9 @@ class Placer:
             cli.pump_nonblocking()
         if hid not in cli.handles:          # közben bezárult: a billentyű a másik ablakot vinné el
             return
+        if not cli.handles[hid].get("active") and any(
+                oh != hid and h.get("active") for oh, h in cli.handles.items()):
+            return
         pth_splitter.press_key(what, sleep_ms=5)
 
     def _wait(self, ident, old, new=None):

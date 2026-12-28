@@ -417,6 +417,7 @@ ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
 VCG_ROOT = f"sudo -n {ROOT_HELPER} vcgencmd"
 FAN_STEPS = [20, 40, 60, 80, 100]   # kézi fokozatok (%)
 FAN_SAFE_TEMP = 75                  # kézi módban e felett (°C) visszavált automatikusra
+FAN_AUTO_BACKOFF_S = (15, 30, 60, 120, 300)
 SPEED_MB = 512                      # SSD sebességmérés mérete
 
 # Kijelző: felbontás és közös felületméret (display.py)
@@ -849,6 +850,16 @@ def fan_hwmon():
         if "fan" in (read_text(f"{h}/name") or "") and os.path.exists(f"{h}/pwm1"):
             return h
     return None
+
+
+def fan_is_manual(cfg=None):
+    """A hőzóna valódi módját nézi, nem csak a mentett beállítást."""
+    mode = read_text(f"{THERMAL}/mode")
+    if mode == "disabled":
+        return True
+    if mode == "enabled":
+        return False
+    return isinstance((cfg or {}).get("fan"), int)
 
 
 def fan_state():
@@ -1518,6 +1529,11 @@ class Launcher(Gtk.Application):
         self._last_status_poll = 0.0
         self._last_power_poll = 0.0
         self._last_vnc_poll = 0.0
+        self._fan_busy = False
+        self._fan_cur = None
+        self._fan_queued = None
+        self._fan_auto_fails = 0
+        self._fan_auto_retry_at = 0.0
         self._wp_key = None
         self._wp_resize_src = 0
         self._wx_data = None
@@ -3809,9 +3825,9 @@ class Launcher(Gtk.Application):
 
     def _work_area(self):
         """(szélesség, az alsó sáv fölötti magasság, az ablakfejléc magassága) képpontban."""
-        geo = Gdk.Display.get_default().get_monitors().get_item(0).get_geometry()
+        w, h = self._current_monitor_size()
         size = pth_design.SIZE
-        return geo.width, geo.height - pth_ds.dp(size["wb_height"]), pth_ds.dp(size["wm_bar"])
+        return w, h - pth_ds.dp(size["wb_height"]), pth_ds.dp(size["wm_bar"])
 
     def _window_settled(self, ident, full):
         if self.live_home is not None:
@@ -5171,7 +5187,9 @@ class Launcher(Gtk.Application):
         polls, before = self._polls or {}, len(self._polls or ())
         for every, name, _last, _old in self.POLLS:
             # a kézi ventilátorfokozat hőfokőre (_poll_power) takarásban is kell
-            need = not covered or (name == "_poll_power" and isinstance(self.cfg.get("fan"), int))
+            need = not covered or (name == "_poll_power" and (
+                fan_is_manual(self.cfg) or self._fan_busy or self._fan_queued is not None
+            ))
             if need and name not in polls:
                 polls[name] = GLib.timeout_add_seconds(every, getattr(self, name))
             elif not need and name in polls:
@@ -5323,10 +5341,17 @@ class Launcher(Gtk.Application):
     def _poll_power(self, force=False):
         cur_p = self.stack.get_visible_child_name()
         temp = read_int("/sys/class/thermal/thermal_zone0/temp")
-        if (temp and temp / 1000 >= FAN_SAFE_TEMP
-                and isinstance(self.cfg.get("fan"), int)):
+        if not fan_is_manual(self.cfg):
+            self._fan_auto_fails = 0
+            self._fan_auto_retry_at = 0.0
+        elif (
+            temp and temp / 1000 >= FAN_SAFE_TEMP
+            and time.monotonic() >= self._fan_auto_retry_at
+            and self._fan_cur != "auto"
+            and not (self._fan_queued and self._fan_queued[0] == "auto")
+        ):
             self._fan_set("auto", f"{temp / 1000:.0f} °C – a ventilátor "
-                                  "visszaállt automatikusra")
+                                  "visszaállt automatikusra", safety=True)
         if not force and cur_p not in ("home", "settings"):
             return True
         now_m = time.monotonic()
@@ -5911,22 +5936,46 @@ class Launcher(Gtk.Application):
             self._clock_show()
         run_async(root_cmd(*args), done, 20)
 
-    def _fan_set(self, key, msg=None):
+    def _fan_set(self, key, msg=None, safety=False):
+        sysc = self.settings_frame.impl("rendszer")
+        if key == "auto" and sysc is not None and hasattr(sysc, "cancel_pending_fan"):
+            sysc.cancel_pending_fan()
+        if self._fan_busy:
+            self._fan_queued = (key, msg, safety)
+            return True
+        self._fan_busy = True
+        self._fan_cur = key
+
         def done(rc, _out, err):
-            sysc = self.settings_frame.impl("rendszer")
+            self._fan_busy = False
+            self._fan_cur = None
+            cur_sysc = self.settings_frame.impl("rendszer")
             if rc == 0:
                 self.cfg["fan"] = key
                 save_json(STATE_PATH, self.cfg)
-                self._pace()
-                if msg and sysc is not None:
-                    sysc.say(msg, "root")
+                if key == "auto":
+                    self._fan_auto_fails = 0
+                    self._fan_auto_retry_at = 0.0
+                if self._fan_queued is None:
+                    self._pace()
+                    if msg and cur_sysc is not None:
+                        cur_sysc.say(msg, "root")
             else:
-                e = err.strip().splitlines()
-                e = e[-1] if e else "ismeretlen hiba"
-                if "password" in e or "jelszó" in e or "sudo" in e:
-                    e = "nincs jogosultság, futtasd újra a config.sh-t"
-                if sysc is not None:
-                    sysc.say(f"Ventilátor: {e}", "root")
+                if key == "auto" and safety:
+                    self._fan_auto_fails += 1
+                    wait_s = FAN_AUTO_BACKOFF_S[min(self._fan_auto_fails - 1, len(FAN_AUTO_BACKOFF_S) - 1)]
+                    self._fan_auto_retry_at = time.monotonic() + wait_s
+                if self._fan_queued is None:
+                    e = err.strip().splitlines()
+                    e = e[-1] if e else "ismeretlen hiba"
+                    if "password" in e or "jelszó" in e or "sudo" in e:
+                        e = "nincs jogosultság, futtasd újra a config.sh-t"
+                    if cur_sysc is not None:
+                        cur_sysc.say(f"Ventilátor: {e}", "root")
+            if self._fan_queued is not None:
+                nxt, self._fan_queued = self._fan_queued, None
+                self._fan_set(*nxt)
+                return
             self._fan_show()
         run_async(["sudo", "-n", ROOT_HELPER, "fan", str(key)], done, 10)
         return True

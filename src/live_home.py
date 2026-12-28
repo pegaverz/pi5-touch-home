@@ -599,8 +599,8 @@ class LiveHome:
             return False
         *lines, self._rx = (self._rx + data).split(b"\n")
         for line in lines:
-            kind, x, y, at = line.split()
             try:
+                kind, x, y, at = line.split()
                 {b"d": self._down, b"m": self._move, b"u": self._up, b"c": self._lost_at}[kind](float(x), float(y), float(at))
             except Exception as e:  # noqa: BLE001  # hibás kép ne hagyhasson takaró réteget a képernyőn
                 pth_event_log.log_event("ui", "live_error", "live_home", ok=False, err=f"{type(e).__name__}: {e}")

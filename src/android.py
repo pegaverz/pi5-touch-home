@@ -963,6 +963,21 @@ def record_open_package(pkg, home_dir=None):
         return pkgs
 
 
+def _restore_open_package(pkg, home_dir=None, as_front=False):
+    """Sikertelen bezárás után visszateszi a csomagot a nyitottak közé (más app elé nem ugrik)."""
+    pkg = str(pkg or "").strip()
+    if not valid_package(pkg):
+        return []
+    with _runtime_state_lock(home_dir):
+        pkgs = [p for p in _get_open_packages_unlocked(home_dir) if p != pkg]
+        if as_front or not pkgs:
+            pkgs.insert(0, pkg)
+        else:
+            pkgs.append(pkg)
+        _set_runtime_state_unlocked(pkgs[0], "landscape", home_dir=home_dir, open_packages=pkgs)
+        return pkgs
+
+
 def remove_open_package(pkg, home_dir=None):
     """Eltávolítja a csomagot a nyitott Android appok listájából, visszaadja a maradékot."""
     pkg = str(pkg or "").strip()
@@ -1526,6 +1541,8 @@ def close_app(pkg, home_dir=None, keep_hidden=True, wait=True):
     if not valid_package(pkg):
         return False
     opened = (_OPENED.get(pkg, 0), _OPENED[""])
+    started_at = time.monotonic()
+    was_open = pkg in get_open_packages(home_dir=home_dir)
     try:
         import window_thumbs as pth_thumbs
         pth_thumbs.delete_thumb(pth_thumbs.thumb_key(android_pkg=pkg))
@@ -1539,11 +1556,15 @@ def close_app(pkg, home_dir=None, keep_hidden=True, wait=True):
     if st == "frozen":
         _minimize_android(pkg)
         if not wait:
-            threading.Thread(target=_close_running, args=(pkg, opened, rem, keep_hidden, home_dir), daemon=True).start()
+            threading.Thread(
+                target=_close_running,
+                args=(pkg, opened, rem, keep_hidden, home_dir, was_open, started_at),
+                daemon=True,
+            ).start()
             return True
     elif st != "running":
         return True
-    return _close_running(pkg, opened, rem, keep_hidden, home_dir)
+    return _close_running(pkg, opened, rem, keep_hidden, home_dir, was_open=was_open, started_at=started_at)
 
 
 def _minimize_android(pkg=None):
@@ -1559,9 +1580,21 @@ def _minimize_android(pkg=None):
         pth_event_log.log_event("android", "minimize_err", "android", ok=False, err=str(e))
 
 
-def _close_running(pkg, opened, rem, keep_hidden, home_dir=None):
+def _close_running(pkg, opened, rem, keep_hidden, home_dir=None, was_open=True, started_at=0.0):
     """A bezárás Androidot igénylő része; `opened`: a megnyitások állása a bezárás kérésekor."""
     global _LAST_CLOSE_TS, _closing_pkg
+
+    def _maybe_restore():
+        if not was_open or _OPENED.get(pkg, 0) != opened[0]:
+            return
+        if started_at > 0.0 and _LAST_SESSION_STOP_TS >= started_at:
+            return
+        if _fast_container_state() not in ("running", "frozen"):
+            return
+        now_pkgs = get_open_packages(home_dir=home_dir)
+        same_front = (not now_pkgs) or (bool(rem) and now_pkgs[0] == rem[0])
+        _restore_open_package(pkg, home_dir=home_dir, as_front=(_OPENED[""] == opened[1] and same_front))
+
     woke = False
     with _CLOSE_LOCK:
         _closing_pkg = pkg
@@ -1570,6 +1603,7 @@ def _close_running(pkg, opened, rem, keep_hidden, home_dir=None):
                 woke = unfreeze()
                 pth_event_log.log_event("android", "wake_to_close", "android", ok=woke, pkg=pkg)
                 if not woke:
+                    _maybe_restore()
                     return False
             if _OPENED.get(pkg, 0) != opened[0]:
                 pth_event_log.log_event("app", "close_skipped", "android", kind="android", pkg=pkg, reason="reopened")
@@ -1579,6 +1613,8 @@ def _close_running(pkg, opened, rem, keep_hidden, home_dir=None):
                 ["sudo", "-n", ROOT_HELPER, "android-window", "close-only", pkg],
                 timeout=ROOT_LXC_TIMEOUT,
             )
+            if rc != 0:
+                _maybe_restore()
         finally:
             _closing_pkg = ""
             if woke:

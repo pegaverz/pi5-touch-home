@@ -121,6 +121,8 @@ class FullscreenEdgeWatch:
         self._want = {}
         self._cli = None
         self._watch_id = 0
+        self._retry_id = 0
+        self._stopped = False
         self._monitor = None
         self._supported = False
         self._last_trigger = 0.0
@@ -241,13 +243,40 @@ class FullscreenEdgeWatch:
             except Exception:
                 pth_event_log.log_event("ui", "edge_guard", "fullscreen_edge", ok=False, edge=edge)
 
+    def _schedule_reconnect(self, delay_s):
+        if getattr(self, "_stopped", False) or getattr(self, "_retry_id", 0) or GLib is None:
+            return
+        self._retry_id = GLib.timeout_add_seconds(delay_s, self._reconnect)
+
+    def _reconnect(self):
+        self._retry_id = 0
+        if not getattr(self, "_stopped", False) and self._cli is None:
+            self._connect_toplevels()
+        return False
+
+    def _drop_conn(self, delay_s=2):
+        if self._cli is not None:
+            try:
+                self._cli.close_conn()
+            except Exception:
+                pass
+            self._cli = None
+        self._watch_id = 0
+        self._show({})
+        self._schedule_reconnect(delay_s)
+
     def _connect_toplevels(self):
-        if not self._supported or GLib is None:
+        if not self._supported or getattr(self, "_stopped", False) or GLib is None:
             return
         cli = pth_toplevels.WaylandToplevelClient()
         try:
             cli.connect(timeout=1.5)
         except OSError:
+            try:
+                cli.close_conn()
+            except Exception:
+                pass
+            self._schedule_reconnect(5)
             return
         self._cli = cli
         self.sync()
@@ -262,28 +291,29 @@ class FullscreenEdgeWatch:
             self._watch_id = 0
             return False
         if cond & (GLib.IOCondition.HUP | GLib.IOCondition.ERR):
-            self._cli.close_conn()
-            self._cli = None
-            self._watch_id = 0
+            self._drop_conn(2)
             return False
         try:
             changed = self._cli.pump_nonblocking()
         except OSError:
-            self._cli.close_conn()
-            self._cli = None
-            self._watch_id = 0
+            self._drop_conn(2)
             return False
         if changed:
             self.sync()
         if self._cli.finished:
-            self._cli.close_conn()
-            self._cli = None
-            self._watch_id = 0
+            self._drop_conn(2)
             return False
         return True
 
     def stop(self):
         """Leállítja a Wayland figyelőt és bezárja az élcsík ablakát (tiszta leállítás)."""
+        self._stopped = True
+        rid, self._retry_id = getattr(self, "_retry_id", 0), 0
+        if rid and GLib is not None:
+            try:
+                GLib.source_remove(rid)
+            except Exception:
+                pass
         wid, self._watch_id = self._watch_id, 0
         if wid and GLib is not None:
             try:

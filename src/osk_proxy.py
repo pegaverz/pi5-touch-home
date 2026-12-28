@@ -57,6 +57,7 @@ except Exception:  # pragma: no cover - izolált tesztben opcionális
 
 OPEN_ANIM_S = 0.165
 CLOSE_ANIM_S = 0.155
+CLOSE_WAIT_TIMEOUT_S = 0.25
 SWAP_HOLD_S = 0.025
 PROBE_CUTOFF_S = 0.08
 AVOID_RESTORE_TIMEOUT_S = 0.24
@@ -1645,6 +1646,7 @@ class SqueekboardProxySession:
         self.anim_dur = 0.0
         self.anim_from_h = 0
         self.swap_at = 0.0
+        self._close_wait_at = 0.0
         self.last_vis_h = 0
         self._manual_hide_pending = False
         self.guard_until = 0.0   # az elrejtő gomb után eddig nyeli el az érintést a billentyűzet helye
@@ -1797,6 +1799,7 @@ class SqueekboardProxySession:
             self.last_vis_h = 0
             return
         self.state = "CLOSE_WAIT_ANIM"
+        self._close_wait_at = time.monotonic()
         self.last_vis_h = self.kb_h
         self.anim.swallow = time.monotonic() < self.guard_until
 
@@ -2132,6 +2135,17 @@ class SqueekboardProxySession:
         elif self.state == "CLOSE_AVOID":
             if self.avoider.restore_ready():
                 self._start_close_cover()
+        elif self.state == "CLOSE_WAIT_ANIM":
+            if now - self._close_wait_at >= CLOSE_WAIT_TIMEOUT_S:
+                self._flush_held_close()
+                self.anim.hide()
+                self.last_vis_h = 0
+                self.state = "IDLE"
+                for bid, info in list(self.shm_buffers.items()):
+                    if info[0] not in self.shm_pools:
+                        self.shm_buffers.pop(bid, None)
+                if pth_event_log is not None:
+                    pth_event_log.log_event("osk", "close_wait_timeout", "osk_proxy")
         elif self.state == "CLOSING_SLIDE":
             p = (now - self.anim_start) / max(0.001, self.anim_dur)
             start_h = self.anim_from_h or self.kb_h

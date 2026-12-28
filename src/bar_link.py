@@ -15,6 +15,7 @@ import os
 import socket
 
 import bar_layout as pth_layout
+import event_log as pth_event_log
 
 Gio = GLib = None           # csak annak töltődik be, aki kapcsolatot is tart (a nav.py gyorsan induljon)
 
@@ -108,7 +109,10 @@ class Conn:
         *lines, self.rx = (self.rx + data).split(b"\n")
         for line in lines:
             if self.sock is not None:
-                self.on_line(line.decode("utf-8", "replace"))
+                try:
+                    self.on_line(line.decode("utf-8", "replace"))
+                except Exception as e:  # noqa: BLE001  # egy hibás sor nem némíthatja el a kapcsolatot
+                    pth_event_log.log_event("bar", "link_err", "bar_link", ok=False, err=f"{type(e).__name__}: {e}")
         return self.sock is not None
 
     def send(self, text):
