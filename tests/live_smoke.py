@@ -761,7 +761,7 @@ def check_home_dock_visible(img, sw, sh, dock_h, since_ts=0.0):
     if img is not None and img.height >= sh and bar_top + 10 < sh:
         want = header_bg_colors()[0]
         xs = [int(sw * 0.02), int(sw * 0.5), int(sw * 0.98)]
-        check(all(near(img.getpixel((x, min(sh - 1, bar_top + 4)))[:3], want, 6) for x in xs)
+        check(all(near(img.getpixel((x, min(sh - 1, bar_top + 1)))[:3], want, 6) for x in xs)
               and not all(near(img.getpixel((x, bar_top - 100))[:3], want, 2) for x in xs),
               f"a Kezdőlap képernyőképen az alsó sáv a helyén, fölötte a Kezdőlap ({bar_top}px)")
     sdt = datetime.datetime.fromtimestamp(since_ts).astimezone() if since_ts else None
