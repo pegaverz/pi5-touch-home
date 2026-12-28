@@ -286,7 +286,7 @@ stops = [0]
 android.detailed_status = lambda: "running"
 android.is_boot_completed = lambda: True
 android.heal_network = lambda timeout=20: "netd_broken"
-android._stop_session_locked = lambda: (stops.__setitem__(0, stops[0] + 1), (True, ""))[1]
+android._stop_session_locked = lambda *a, **k: (stops.__setitem__(0, stops[0] + 1), (True, ""))[1]
 android.sync_tune = lambda *a, **k: True
 android._net_restart_flag_path = lambda home_dir=None: nh_flag
 android._user_home = lambda: nh_home
