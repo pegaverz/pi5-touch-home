@@ -55,6 +55,7 @@ class WatchTest(unittest.TestCase):
                   mock.patch.object(sw.pth_splitter, "is_running", lambda: False),
                   mock.patch.object(sw.pth_splitter, "halves_path", lambda: os.path.join(td.name, "h.json")),
                   mock.patch.object(sw.pth_event_log, "log_event"),
+                  mock.patch.object(sw.pth_waybar_nav, "read_osk_state", lambda: {"open": False, "closed_at": 0.0}),
                   mock.patch.object(sw.pth_toplevels, "list_windows", lambda: [self.win]),
                   mock.patch.object(sw.pth_toplevels, "query_toplevel_size", self._size)):
             p.start()
@@ -98,6 +99,15 @@ class WatchTest(unittest.TestCase):
         self.show(True, (1281, 621))
         splitter.write_halves({"ext:a": {"side": "left"}})
         self.show(False, (639, 619))
+        self.assertEqual(self.keys, [])
+
+    def test_proxy_open_osk_protects_csd_window_even_when_busy_is_false(self):
+        """Ha a proxy állapotfájlja szerint nyitva a billentyűzet (pl. auto_focus_blocked → reveal után,
+        új D-Bus jel nélkül), a saját fejlécű appot sem veszi ki a billentyűzet régiójából."""
+        self.show(True, (1280, 664))
+        self.osk = False
+        with mock.patch.object(sw.pth_waybar_nav, "read_osk_state", lambda: {"open": True, "closed_at": 0.0}):
+            self.show(False, (1280, 664), (1280, 424), (1280, 424))
         self.assertEqual(self.keys, [])
 
     def test_maximized_window_is_no_longer_a_half(self):

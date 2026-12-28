@@ -16,6 +16,7 @@ import time
 import event_log as pth_event_log
 import splitter as pth_splitter
 import toplevels as pth_toplevels
+import waybar_nav as pth_waybar_nav
 import window_pairs as pth_pairs
 
 # A pth-small régió (config.sh, rc.xml): a munkaterület ekkora része, középen
@@ -105,7 +106,8 @@ class SmallWindows:
         first, old = ident not in self._seen, self._full.get(ident)
         for turn in range(2):       # a visszaállított kis méretnél is lehet nagyobb az app legkisebb mérete
             size = settled_size(ident, old)
-            if self.busy() or pth_splitter.is_running() or pth_splitter.is_half(ident) or pth_pairs.is_member(ident):
+            if (self.busy() or pth_waybar_nav.read_osk_state().get("open")
+                    or pth_splitter.is_running() or pth_splitter.is_half(ident) or pth_pairs.is_member(ident)):
                 return None         # nem a gazda váltott kisebbre
             if turn == 0 and self.own_header(ident) and self._press(ident, KEY_FREE):
                 size = settled_size(ident)

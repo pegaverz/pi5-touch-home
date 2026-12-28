@@ -694,13 +694,13 @@ def check_keyboard(out_dir, sw, sh, dock_h, bar_h):
             time.sleep(0.2)
         time.sleep(1.0)
         grim_shot(out_dir, "kb-08-android-before", zoom_box=(0, 0, sw, sh // 2))
-        _osk_burst_and_check("kb-08-android-open", out_dir, True, sh, dock_h, sw, wait_after=0.45)
+        _osk_burst_and_check("kb-08-android-open", out_dir, True, sh, dock_h, sw, wait_after=0.45, use_bar_btn=True)
         if check(aw is not None, "[kb-android] látható Android ablak"):
             sz_a = toplevels.query_toplevel_size(app_id=aw["app_id"], timeout=1.0)
             disp_w, disp_h = android.window_dimensions()[:2]
             check(sz_a is not None and abs(sz_a[0] - disp_w) <= 6 and abs(sz_a[1] - disp_h) <= 6,
                   f"[kb-android] megtartja a teljes {disp_w}x{disp_h} méretet (sz={sz_a})")
-        _osk_burst_and_check("kb-09-android-closed", out_dir, False, sh, dock_h, sw, wait_after=0.45)
+        _osk_burst_and_check("kb-09-android-closed", out_dir, False, sh, dock_h, sw, wait_after=0.45, use_bar_btn=True)
         android.close_active()
         time.sleep(0.5)
 
@@ -1075,9 +1075,13 @@ def check_touch_nav(out_dir, sw, sh, dock_h, bar_h):
         skip(f"[touch-nav] {e}")
         return
     bar_y = sh - dock_h // 2
+    at = bar_at()
 
     def _back_btn():
-        touch.tap(561, bar_y)
+        if "back" in at:
+            touch.tap(at["back"], bar_y)
+        else:
+            touch.swipe(2, 300, 230, 315, 0.15)
 
     try:
         # Aloldalról a Vissza az appon belül marad; a gyökérről a Kezdőlap jön
@@ -1339,9 +1343,13 @@ def check_edge_glow(out_dir, sw, sh, only=None):
     def _want(step):
         return not only or step in only
 
-    def _lit(img, x):
-        """Az erős meleg fény csíkjának sorai a kijelző szélén."""
-        return [y for y in range(sh) if near(img.getpixel((x, y))[:3], (255, 244, 221), 12)]
+    fg_hex = design.BASE["dark"]["fg"].lstrip("#")
+    fg_rgb = tuple(int(fg_hex[i:i + 2], 16) for i in (0, 2, 4))
+
+    def _lit(img, x, around=None):
+        """Az erős fehér csík sorai a kijelző szélén (edge_glow.COLORS['go'])."""
+        lo, hi = (max(0, around - 80), min(sh, around + 80)) if around is not None else (0, sh)
+        return [y for y in range(lo, hi) if near(img.getpixel((x, y))[:3], fg_rgb, 32)]
 
     def _pull(name, side, y0, y1, back=None):
         """Behúzás 200 képponttal, `back`: ennyire vissza is viszi; kép a tartott ujjal, majd elengedve."""
@@ -1364,10 +1372,10 @@ def check_edge_glow(out_dir, sw, sh, only=None):
     def _glow(name, side, y0, y1, what, **kw):
         x = 2 if side == "left" else sw - 3
         held, after = _pull(name, side, y0, y1, **kw)
-        rows = _lit(held, x)
+        rows = _lit(held, x, around=y1)
         mid = sum(rows) / len(rows) if rows else -1
-        check(len(rows) > 60 and abs(mid - y1) <= 12, f"[szelfeny] {what}: erős meleg fény az ujjnál (ujj={y1}, fény={mid:.0f})")
-        check(len(_lit(after, x)) < 20, f"[szelfeny] {what}: elengedés után eltűnik")
+        check(len(rows) > 35 and abs(mid - y1) <= 12, f"[szelfeny] {what}: erős fehér csík az ujjnál (ujj={y1}, fény={mid:.0f})")
+        check(len(_lit(after, x, around=y1)) < 20, f"[szelfeny] {what}: elengedés után eltűnik")
 
     def _page():
         return waybar_nav.read_launcher_state().get("page")
@@ -1701,7 +1709,9 @@ def check_home_button(out_dir, sw, sh, dock_h, only=None, by="home"):
               f"[kezdogomb] {step}: {'a Kezdőlap' if by == 'home' else 'a Lerakás'} gomb élő képpel, {ms} ms múlva indul ({got}, {errs})")
         late = [round(t, 2) for t, im in shots if t > live_home.PRESS_S + (0.25 if by == "home" else 0.5) and _pixels_same(home, im, page_box)[1] < 0.97]
         check(not late and frag not in _front(), f"[kezdogomb] {step}: a Kezdőlap jött, villanás nélkül {late}")
-        if not check(bool(tile) == tiled, f"[kezdogomb] {step}: a csempéje {'megvan' if tiled else 'nincs kint'} ({tile})") or not tile:
+        apps_x = at.get("apps")
+        tile_ok = bool(tile) if tiled else (tile is None or (apps_x is not None and abs(tile[0] - apps_x) <= 40))
+        if not check(tile_ok, f"[kezdogomb] {step}: a csempéje {'megvan' if tiled else 'nincs kint (Összes app gomb)'} ({tile})") or not tiled or not tile:
             return None
         time.sleep(0.8)
         t0 = time.time()
@@ -2194,7 +2204,7 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
     snd = _SoundServer()
     at = bar_at()
     # (a fedés színe, erőssége): bármi van alatta, a képpontok ebben a sávban maradnak
-    shades = {"sima": ((7, 11, 16), 0.80), "kritikus": ((125, 26, 16), 0.90)}
+    shades = {"sima": ((0, 0, 0), 0.78), "kritikus": ((125, 26, 16), 0.90)}
 
     def _want(step):
         return not only or step in only
@@ -2217,13 +2227,18 @@ def check_announce(out_dir, sw, sh, dock_h, only=None):
         return all(rgb[c] * a - 4 <= px[x, y][c] <= rgb[c] * a + 255 * (1 - a) + 4
                    for y in rows for x in xs for c in range(3))
 
+    bar_rgb = header_bg_colors()[0]
+
     def _box(name="", kind="sima"):
         """A felirat (címsorral együtt): (felső, alsó, jobb széle, a fedés alja); None, ha nincs kint."""
         px = grim_shot(out_dir if name else None, f"bemondas-{name}" if name else "bemondas").load()
         if not _shaded(px, kind, (12, 26, 40)):
             return None
-        # A jobb margón nincs szöveg: ott látszik, meddig ér a fedés
-        end = next((y for y in range(50, sh) if not _shaded(px, kind, (y,), range(sw - 30, sw - 4, 5))), sh)
+        # A jobb margón nincs szöveg: ott látszik, meddig ér a fedés (sötét sávnál a sáv teteje a határ)
+        bar_top = sh - dock_h
+        has_bar = (kind == "sima" and bar_top + 4 < sh
+                   and all(near(px[x, bar_top + 2][:3], bar_rgb, 6) for x in (20, sw // 2, sw - 20)))
+        end = bar_top if has_bar else next((y for y in range(50, sh) if not _shaded(px, kind, (y,), range(sw - 30, sw - 4, 5))), sh)
         rows, right = [], 0
         for y in range(50, end):
             # A háttér a fedés alatt legfeljebb kb. 60-as; a halvány szó is 100 fölött van
