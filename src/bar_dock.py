@@ -59,8 +59,9 @@ def states(tiles, cfg, wins, front, android_pkg=""):
         return [(str(w.get("app_id") or ""), str(w.get("title") or "")) for w in ws]
     apps = named(w for w in wins if not pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title")))
     top = named(front)
-    return [2 if pth_running.is_tile_running(t, cfg, top, android_active_pkg=android_pkg, demo_tokens=()) else
-            int(pth_running.is_tile_running(t, cfg, apps, android_active_pkg=android_pkg)) for t in tiles]
+    best = pth_running.best_ranks(tiles, cfg, [*apps, *top], android_pkg)
+    return [2 if pth_running.is_tile_running(t, cfg, top, android_active_pkg=android_pkg, demo_tokens=(), best=best) else
+            int(pth_running.is_tile_running(t, cfg, apps, android_active_pkg=android_pkg, best=best)) for t in tiles]
 
 
 def decide(state, switcher):
@@ -368,7 +369,8 @@ class Dock:
 
     def _state_of(self, tile, wins):
         pkg = str((pth_android.get_runtime_state() or {}).get("package") or "")
-        return states([tile.cfg], self.m.SETTINGS, wins, self.front_windows(wins), pkg)[0]
+        tiles = list(self.tiles.values())           # a többivel együtt: egy hasonló nevű app ablaka ne számítson az övének
+        return states([t.cfg for t in tiles], self.m.SETTINGS, wins, self.front_windows(wins), pkg)[tiles.index(tile)]
 
     @staticmethod
     def _after_panels(panels, fn):

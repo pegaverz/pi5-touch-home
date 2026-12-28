@@ -17,6 +17,7 @@ import close_question as pth_close
 import event_log as pth_event_log
 import running_apps as pth_running
 import settings as pth_settings
+import switcher_flight as pth_flight
 import toplevels as pth_toplevels
 import window_pairs as pth_pairs
 import window_thumbs as pth_thumbs
@@ -27,6 +28,7 @@ try:
     gi.require_version("Gdk", "4.0")
     from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
     import app_icons as pth_app_icons  # noqa: E402
+    import bar_touch as pth_bar_touch  # noqa: E402
     import design as pth_design  # noqa: E402
     import ds as pth_ds  # noqa: E402
     import waybar_nav as pth_waybar_nav  # noqa: E402
@@ -114,16 +116,10 @@ def synthetic_tile_for_entry(entry):
 
 
 def find_matching_tile(win, cfg, android_active_pkg=None):
-    """Megkeresi a futó ablakhoz tartozó kitűzött csempét (ikonhoz/névhez).
-    Pontos egyezés (desktop_id / app_id) előnyt élvez a wildcard mintával szemben."""
+    """Megkeresi a futó ablakhoz tartozó kitűzött csempét (ikonhoz/névhez): amelyikre a legpontosabban illik."""
     cfg = cfg or {}
-    tiles = cfg.get("tiles") or []
-    one = [(str(win.get("app_id") or ""), str(win.get("title") or ""))]
-    for exact in (True, False):
-        for t in tiles:
-            if pth_running.is_tile_running(t, cfg, one, android_active_pkg=android_active_pkg, exact_only=exact):
-                return t
-    return None
+    ranked = [(pth_running.tile_rank(t, cfg, win.get("app_id"), android_active_pkg), t) for t in cfg.get("tiles") or []]
+    return max((r for r in ranked if r[0] is not None), key=lambda r: r[0], default=(None, None))[1]
 
 
 PROC_ALIASES = {
@@ -446,6 +442,7 @@ def build_window_entries(windows, cfg=None, android_active_pkg=None, android_ope
                     "subtitle": sub,
                     "active": virt_win["active"],
                     "minimized": virt_win["minimized"],
+                    "fullscreen": bool(w.get("fullscreen")) and is_cur,
                     "tile": tile,
                 })
             continue
@@ -467,6 +464,7 @@ def build_window_entries(windows, cfg=None, android_active_pkg=None, android_ope
             "subtitle": sub,
             "active": bool(w.get("active")),
             "minimized": bool(w.get("minimized")),
+            "fullscreen": bool(w.get("fullscreen")),
             "tile": tile,
         })
     return out
@@ -588,6 +586,10 @@ class AppSwitcher:
     PREVIEW_H_DP = 261
     PAIR_CARD_W_DP = 680
     PAIR_PREVIEW_W_DP = 650
+
+    flight = None           # felhúzás és megállás: az app képe a kártyájába simul (switcher_flight.py)
+    _own = ()               # annak a kártyának a bejegyzései, ahova érkezik
+    _full = False           # teljes képernyős app fölött: ott az alsó sáv sem látszik
 
     def __init__(self, launcher):
         self.app = launcher
@@ -767,7 +769,13 @@ class AppSwitcher:
         self.panel.append(self.hint_lbl)
 
         self.backdrop.append(self.panel)
-        self.win.set_child(self.backdrop)
+        self.root = Gtk.Overlay()
+        self.behind, self.front = pth_flight.Canvas(), pth_flight.Canvas()
+        self.root.set_child(self.behind)
+        self.root.add_overlay(self.backdrop)
+        self.root.set_measure_overlay(self.backdrop, True)      # az ablak mérete ebből jön: a másik kettő alig látszik valaha
+        self.root.add_overlay(self.front)
+        self.win.set_child(self.root)
         self.win.set_visible(False)
         self._paint_colors()
 
@@ -916,19 +924,24 @@ class AppSwitcher:
             ram, entries = collect_switcher_snapshot(cfg_snap, list_windows_fn=lw_fn)
             ordered = pth_thumbs.sort_entries_mru(entries)
             GLib.idle_add(self._apply_populated, gen, ram, ordered)
-            if not os.environ.get("PTH_TEST"):
-                if ordered:
-                    self._refresh_thumbs_bg(gen, ordered)
-                live_keys = [
-                    k for k in (pth_thumbs.entry_thumb_key(e) for e in ordered) if k
-                ]
-                for p in pth_pairs.load_pairs():
-                    pk = pth_pairs.pair_thumb_key(p.get("id"))
-                    if pk:
-                        live_keys.append(pk)
-                pth_thumbs.prune_thumbs(live_keys)
+            self._tidy_thumbs(gen, ordered)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _tidy_thumbs(self, gen, ordered):
+        """Háttérszálon: friss előnézetek, és a bezárt appoké törlődik."""
+        if os.environ.get("PTH_TEST"):
+            return
+        if ordered:
+            self._refresh_thumbs_bg(gen, ordered)
+        live_keys = [
+            k for k in (pth_thumbs.entry_thumb_key(e) for e in ordered) if k
+        ]
+        for p in pth_pairs.load_pairs():
+            pk = pth_pairs.pair_thumb_key(p.get("id"))
+            if pk:
+                live_keys.append(pk)
+        pth_thumbs.prune_thumbs(live_keys)
 
     def _refresh_thumbs_bg(self, gen, entries):
         """Háttérszálon frissíti az aktív és még kép nélküli ablakok pillanatképeit."""
@@ -976,6 +989,10 @@ class AppSwitcher:
         if not slot:
             return False
         box, entry = slot
+        landed, tex = box.get_first_child(), pth_flight.texture_of(path)
+        if isinstance(landed, pth_flight.Landed) and tex is not None:
+            landed.renew(tex, animate=not self.backdrop.has_css_class("no-anim"))
+            return False
         self._fill_preview_box(box, entry, thumb_path=path)
         return False
 
@@ -985,6 +1002,9 @@ class AppSwitcher:
             nxt = ch.get_next_sibling()
             box.remove(ch)
             ch = nxt
+        if self.flight is not None and any(entry is e for e in self._own):
+            self.flight.landing(box, entry)
+            return
         if entry.get("loading"):
             fb = Gtk.Box(
                 orientation=Gtk.Orientation.VERTICAL,
@@ -1075,8 +1095,13 @@ class AppSwitcher:
         self.hint_lbl.set_visible(n > 0)
         self.close_all.widget.set_visible(total_apps > 1)
         self.empty_box.set_visible(n == 0)
+        own = next((e for e in cards if e.get("active") and not e.get("minimized")), None) if self.flight is not None else None
+        self._own = () if own is None else (own["left_entry"], own["right_entry"]) if own.get("is_pair") else (own,)
         for e in cards:
-            self.plate.append(self._build_pair_card(e) if e.get("is_pair") else self._build_card(e))
+            card = self._build_pair_card(e) if e.get("is_pair") else self._build_card(e)
+            if own is not None:
+                card.add_css_class("is-landing" if e is own else "is-after")
+            self.plate.append(card)
         return False
 
     def _close_empty(self):
@@ -1672,10 +1697,10 @@ class AppSwitcher:
         threading.Thread(target=work, daemon=True).start()
 
     def apply_nav_align(self, align=None):
-        """A tabletes Appváltó mindig teljes szélességű az alsó sáv fölött."""
+        """A tabletes Appváltó mindig teljes szélességű, az alsó sáv fölött, ha az látszik."""
         if self._layer_mode and self.win is not None and LS is not None:
             try:
-                LS.set_margin(self.win, LS.Edge.BOTTOM, pth_ds.dp(pth_design.SIZE["wb_height"]))
+                LS.set_margin(self.win, LS.Edge.BOTTOM, 0 if self._full else pth_ds.dp(pth_design.SIZE["wb_height"]))
             except Exception:
                 pass
 
@@ -1695,7 +1720,69 @@ class AppSwitcher:
                 pass
             self._suspend_tid = 0
 
-    def open(self, wins_snapshot=None, notify_nav=True):
+    # ---- az élő képből (switcher_flight.py)
+    def open_from_live(self, live, wins, pair, osk_h=0):
+        """Az ujj alatti kép a saját kártyájába simul. A kártyák adatai háttérszálon készülnek, addig a kép áll."""
+        self.flight = flight = pth_flight.Flight(self, live, pth_bar_touch.boot_now(), pair, osk_h)
+        cfg_snap = copy.deepcopy(self.app.settings_dict())
+
+        def gather():
+            ram, entries = collect_switcher_snapshot(cfg_snap, list_windows_fn=lambda: list(wins))
+            return ram, pth_thumbs.sort_entries_mru(entries)
+        flight.start(gather)
+
+    def show_flight(self, flight, ram, entries):
+        """Megvannak a kártyák: az ablak kijön, egyelőre csak a réteg képével."""
+        self._before_open(None)
+        self._load_gen += 1
+        self._flight_entries = entries
+        self.close_all.reset()
+        self.backdrop.remove_css_class("is-open")
+        self.backdrop.remove_css_class("is-closing")
+        self.backdrop.add_css_class("is-waiting")
+        self._apply_populated(self._load_gen, ram, entries)
+        self.win.set_visible(True)
+        self.win.present()
+        if hasattr(self.app, "sync_nav_state"):
+            self.app.sync_nav_state()
+
+    def flight_moves(self):
+        self.backdrop.remove_css_class("is-waiting")
+        self.backdrop.add_css_class("is-flying")
+
+    def flight_over(self, fresh_after_s):
+        """A kép a kártyán van (vagy félbeszakadt): a friss előnézetek csak most készülnek, hogy a mozgás sima legyen."""
+        self.flight = None
+        for name in ("is-waiting", "is-flying"):
+            self.backdrop.remove_css_class(name)
+        gen, entries = self._load_gen, self._flight_entries
+
+        def _later():
+            if gen == self._load_gen and self.visible:
+                threading.Thread(target=self._tidy_thumbs, args=(gen, entries), daemon=True).start()
+            return False
+        GLib.timeout_add(int(fresh_after_s * 1000), _later)
+
+    def flight_failed(self, flight):
+        """Nem készült el időben, vagy közben más jött: ha az Appváltó még kell, mozgás nélkül nyílik."""
+        if self.flight is not flight:
+            return
+        self.flight = None
+        flight.state = "over"
+        wanted = self.app.nav.state.switcher_open
+        flight.live.abort()
+        if wanted and not self.visible:
+            self.open(notify_nav=False)
+
+    def card_count(self):
+        return sum(1 for _ in self.plate)
+
+    def _over_fullscreen(self):
+        """Teljes képernyős app fölött az alsó sáv nem látszik: az Appváltó a helyét is kitölti."""
+        wins = self.app.nav._current_windows() if getattr(self.app, "nav", None) is not None else ()
+        return any(w.get("fullscreen") and not w.get("minimized") for w in wins or ())
+
+    def _before_open(self, notify_nav):
         self._anim_gen += 1
         if self._close_tid:
             GLib.source_remove(self._close_tid)
@@ -1705,11 +1792,15 @@ class AppSwitcher:
             self.app.nav.on_switcher_open()
         self.set_theme(self.app.current_ds_theme())
         self.set_animations(bool((self.app.settings_dict().get("display") or {}).get("animations", True)))
+        self._full = self._layer_mode and self._over_fullscreen()
         self.apply_nav_align()
         self.visible = True
         self._had_cards = False
         self._shown_windows = []
         self._activated_once = False
+
+    def open(self, wins_snapshot=None, notify_nav=True):
+        self._before_open(notify_nav)
         self._populate(wins_snapshot=wins_snapshot)
         self.backdrop.remove_css_class("is-closing")
         self.backdrop.remove_css_class("is-open")
@@ -1744,6 +1835,8 @@ class AppSwitcher:
 
     def close(self, notify_nav=True, immediate=False):
         was_vis = self.visible
+        if self.flight is not None and was_vis:
+            self.flight.land()
         self.visible = False
         self._anim_gen += 1
         gen = self._anim_gen

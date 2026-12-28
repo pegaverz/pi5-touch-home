@@ -527,7 +527,7 @@ class FullscreenTransition:
         if hasattr(self.app, "settings_dict"):
             disp = self.app.settings_dict().get("display") or {}
             self.animations = bool(disp.get("animations", True))
-            align = str(disp.get("bar_layout") or "right")
+            align = f"{disp.get('bar_layout') or 'right'} {disp.get('nav_mode') or 'buttons'}"
         if pth_design is not None:
             pal = pth_design.palette(theme)
             self._bar_hex = pal["bar"]

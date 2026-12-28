@@ -160,6 +160,7 @@ MOTION = {
     "timer": 280,         # az időzítő dobjai és a visszaszámlálás közti átmenet
     "switcher": 180,      # Appváltó nyitása
     "switcher_out": 150,  # Appváltó zárása
+    "switcher_fly": 300,  # megállt felhúzás: az app képe a kártyájába simul (switcher_flight.FLY_S)
     "card_close": 170,    # Appváltó kártya-bezárás (felúszás + elhalványulás)
     "toast": 160,         # rendszer-pirula (toast) beúszása
     "toast_out": 150,     # rendszer-pirula (toast) elhalványulása
@@ -208,6 +209,8 @@ def effective_theme_after_toggle(settings, now=None, demo=None):
     cur = resolve_current_theme(settings, now=now, demo=demo)
     return "light" if cur == "dark" else "dark"
 BAR_LAYOUTS = (("left", "Gombok balra"), ("right", "Gombok jobbra"))
+BAR_HA_PLACES = (("right", "Okosotthon a bal szélen"), ("left", "Okosotthon az óra előtt"))       # ugyanaz, gombok nélkül
+NAV_MODES = (("buttons", "Gombok"), ("gestures", "Gesztusok"))
 DEFAULT_BAR_LAYOUT = "right"
 DEFAULT_NAV_ALIGN = "left"       # a tartalék sávé (waybar): left | center | right
 
@@ -496,6 +499,12 @@ def bar_layout_mode(cfg):
     """Az alsó sáv elrendezése: right (Gombok jobbra) vagy left (Gombok balra)."""
     got = ((cfg or {}).get("display") or {}).get("bar_layout")
     return got if got in ("left", "right") else DEFAULT_BAR_LAYOUT
+
+
+def nav_mode(cfg):
+    """A választott navigáció: buttons (gombok a sávon) vagy gestures. Hogy él-e, azt a nav_mode.py mondja meg."""
+    got = ((cfg or {}).get("display") or {}).get("nav_mode")
+    return got if got in dict(NAV_MODES) else "buttons"
 
 
 # ---------------------------------------------------------------- csúszka
@@ -1324,6 +1333,21 @@ window:not(.no-anim) .ds switch.ds-switch slider {{
 .ds.ds-modal-backdrop:not(.no-anim).is-closing .ds-switcher-panel,
 .ds.ds-modal-backdrop:not(.no-anim).is-closing .ds-switcher-content {{
     animation: ds-switcher-out {m["switcher_out"]}ms {ei} forwards; }}
+/* Felhúzás és megállás: az app képe a kártyájába simul (switcher_flight.py), a többi köré érkezik. A fátyol is ott készül. */
+@keyframes ds-near {{
+  from {{ opacity: 0; }}
+  to {{ opacity: 1; }}
+}}
+@keyframes ds-card-near {{
+  from {{ opacity: 0; transform: translateX(120px); }}
+  to {{ opacity: 1; transform: translateX(0); }}
+}}
+.ds.ds-modal-backdrop.is-waiting {{ opacity: 0; }}
+.ds.ds-modal-backdrop.ds-switcher-scrim.is-flying {{ background: transparent; }}
+.ds.is-flying .ds-switcher-topbar,
+.ds.is-flying .ds-switcher-hint,
+.ds.is-flying .ds-card.is-landing {{ animation: ds-near {m["switcher_fly"]}ms {eo} both; }}
+.ds.is-flying .ds-card.is-after {{ animation: ds-card-near {m["switcher_fly"]}ms {eo} both; }}
 window:not(.no-anim) .ds .ds-card.is-closing,
 .ds.ds-modal-backdrop:not(.no-anim) .ds-card.is-closing {{
     animation: ds-card-out {m["card_close"]}ms {ei} forwards; }}
@@ -1531,7 +1555,7 @@ tooltip label {{
 }}
 #custom-kb.open {{
     background-color: {wb_close_bg};
-    background-image: url("{icon_dir}/nav_kb_close.svg");
+    background-image: url("{icon_dir}/nav_keyboard_hide.svg");
 }}
 #custom-quick {{
     background-image: url("{icon_dir}/nav_quick.svg");
@@ -1573,7 +1597,7 @@ def waybar_icon_specs(theme_name):
         ("nav_switcher.svg", "nav_switcher", pal["fg"]),
         ("nav_switcher_active.svg", "nav_switcher", pal["on_fg"]),
         ("nav_keyboard.svg", "nav_keyboard", pal["fg"]),
-        ("nav_kb_close.svg", "nav_close", pal["fg"]),
+        ("nav_keyboard_hide.svg", "nav_keyboard_hide", pal["fg"]),
         ("nav_quick.svg", "nav_quick", pal["fg"]),
         ("nav_quick_active.svg", "nav_quick", pal["on_fg"]),
         ("nav_ha.svg", "nav_ha", pal["fg"]),

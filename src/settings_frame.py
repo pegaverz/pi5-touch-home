@@ -39,6 +39,7 @@ try:
 except Exception:
     pth_bright = None
 import ds  # noqa: E402
+import nav_mode as pth_nav_mode  # noqa: E402
 import netops  # noqa: E402
 import osk_layout as pth_osk_layout  # noqa: E402
 import settings as pth_settings  # noqa: E402
@@ -871,12 +872,22 @@ class SettingsFrame:
         plate = page.section("Navigációs sáv")
         cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
                        spacing=ds.dp(10))
-        self.bar_choice = ds.Choice(design.BAR_LAYOUTS, design.bar_layout_mode(self.m.SETTINGS), self._bar_layout_set)
-        cell.append(self.bar_choice.widget)
-        cell.append(ds.text(
-            "A Vissza, a Kezdőlap és az Appváltó gomb helye az alsó sávon. Az Összes app mindig középen, "
-            "az idő és a kapcsolatok a jobb szélen vannak.", ("ds-row-sub",)))
+        self.nav_choice = ds.Choice(design.NAV_MODES, "buttons", self._nav_mode_set)
+        self.nav_note = ds.text("", ("ds-row-sub",))
+        cell.append(self.nav_choice.widget)
+        cell.append(self.nav_note)
         plate.append(cell)
+        cell = self.bar_cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
+                                       spacing=ds.dp(10))
+        side = design.bar_layout_mode(self.m.SETTINGS)
+        self.bar_choice = ds.Choice(design.BAR_LAYOUTS, side, self._bar_layout_set)
+        self.ha_choice = ds.Choice(design.BAR_HA_PLACES, side, self._bar_layout_set)     # ugyanaz a beállítás, gombok nélkül
+        self.bar_note = ds.text("", ("ds-row-sub",))
+        for w in (self.bar_choice.widget, self.ha_choice.widget, self.bar_note):
+            cell.append(w)
+        plate.append(cell)
+        self.app.nav_mode.listeners.append(self._nav_refresh)
+        self._nav_refresh()
         self.bar_apps_row = ds.SwitchRow(
             "Appok az alsó sávon", "Az appsor a Kezdőlapról az alsó sávra kerül, így app fölött is elérhető.",
             on_toggle=self._bar_apps_set)
@@ -1012,7 +1023,7 @@ class SettingsFrame:
     def _appearance_refresh(self):
         mode = design.theme_mode(self.m.SETTINGS)
         self.appearance.refresh(self.m.SETTINGS)
-        self.bar_choice.set_selected(design.bar_layout_mode(self.m.SETTINGS))
+        self._nav_refresh()
         self.bar_apps_row.set_active(bool(self.m.SETTINGS["display"].get("bar_apps")))
         self.kb_choice.set_selected(pth_osk_layout.variant())
         if mode == "auto":
@@ -1067,6 +1078,26 @@ class SettingsFrame:
         self.refresh_rail()
         self.app_page.set_status("Az appok az alsó sávon vannak" if on else "Az appok a Kezdőlapon vannak")
 
+    def _nav_refresh(self):
+        """A navigáció választói: Gesztusoknál a második az okosotthon gombjáé, és csak akkor látszik, ha van ilyen gomb."""
+        cfg, nav = self.m.SETTINGS, self.app.nav_mode
+        side, choices = design.bar_layout_mode(cfg), pth_nav_mode.place_choices(cfg, nav.touch, self.app.home_panel is not None)
+        self.nav_choice.set_selected("gestures" if nav.on else "buttons")
+        self.nav_choice.opts["gestures"].set_sensitive(nav.touch)
+        self.nav_note.set_label(pth_nav_mode.hint(cfg, nav.touch))
+        for choice, on in ((self.bar_choice, not nav.on), (self.ha_choice, nav.on)):
+            choice.set_selected(side)
+            choice.widget.set_visible(on)
+        self.bar_note.set_label(
+            "Az Összes app mindig középen, az idő és a kapcsolatok a jobb szélen vannak." if not nav.on else
+            "Az okosotthon gombjának helye az alsó sávon.")
+        self.bar_cell.set_visible(choices is not None)
+
+    def _nav_mode_set(self, key):
+        self.app.nav_mode.choose(key)
+        self.refresh_rail()
+        self.app_page.set_status("Navigáció: " + dict(design.NAV_MODES)[key])
+
     def _bar_layout_set(self, key):
         disp = self.m.SETTINGS.setdefault("display", {})
         disp["bar_layout"] = key
@@ -1075,4 +1106,4 @@ class SettingsFrame:
         pth_settings.save(self.m.SETTINGS)
         if hasattr(self.app, "apply_nav_align"):
             self.app.apply_nav_align()
-        self.app_page.set_status("Navigációs sáv: " + dict(design.BAR_LAYOUTS)[key])
+        self.app_page.set_status("Navigációs sáv: " + dict(design.BAR_HA_PLACES if self.app.nav_mode.on else design.BAR_LAYOUTS)[key])

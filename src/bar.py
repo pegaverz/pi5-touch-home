@@ -41,6 +41,7 @@ import bar_touch as pth_bar_touch  # noqa: E402
 import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
 import event_log as pth_event_log  # noqa: E402
+import nav_mode as pth_nav_mode  # noqa: E402
 import settings as pth_settings  # noqa: E402
 import theme as pth_theme  # noqa: E402
 import toplevels as pth_toplevels  # noqa: E402
@@ -112,11 +113,13 @@ def app_index(name):
 
 
 class Bar(Gtk.Widget):
-    """A sáv rajza és érintése. `tap(gomb)`: koppintás, `hold(gomb)`: igaz, ha a hosszú nyomás is tett valamit."""
+    """A sáv rajza és érintése. `tap(gomb)`: koppintás, `hold(gomb)`: igaz, ha a hosszú nyomás is tett valamit,
+    `pull(jel, x, y)`: a lenyomott egér elindult (d), mozog (m), felengedték (u) vagy megszakadt (c); az ujjat az érintésolvasó adja."""
 
-    def __init__(self, tap, hold, laid_out):
+    def __init__(self, tap, hold, laid_out, pull=None):
         super().__init__(hexpand=True)
-        self.tap, self.hold, self.laid_out = tap, hold, laid_out
+        self.tap, self.hold, self.laid_out, self.pull = tap, hold, laid_out, pull
+        self.pulling = False                    # egérrel húzzák
         self.texts = pth_ds.Texts(self)
         self.pal, self.mode, self.ha, self.live, self.animated = pth_design.palette("dark"), "right", False, ("", False), True
         slots = range(pth_layout.APPS_MAX)
@@ -128,6 +131,8 @@ class Bar(Gtk.Widget):
         self.run, self.front = [Tween(0.0) for _ in slots], [Tween(0.0) for _ in slots]
         self.busy, self.glow = "", Tween(0.0)   # az induló app kulcsa, és mennyire jelez
         self.morph, self._from = Tween(1.0), None       # a középső buborék útja, ha az appok sora megváltozott, és honnan indult
+        self.nav = True                         # kint vannak-e a navigációs gombok
+        self.slide, self._old = Tween(1.0), {}  # a buborékok útja, ha a gombok eltűnnek vagy megjönnek: név → (hely, átlátszóság)
         self.finger = self.down = None          # az érintés azonosítója; (gomb, x, y), amíg koppintás lehet belőle
         self.blocked = False                    # több ujj van lent: felengedésig semmi nem süt el
         self._hold_src = self._tick = 0
@@ -140,7 +145,7 @@ class Bar(Gtk.Widget):
     # ---- elrendezés
     def _tweens(self):
         return (*self.press.values(), *self.lit.values(), *self.there.values(), self.net.mix, self.kb.mix,
-                *self.run, *self.front, self.glow, self.morph)
+                *self.run, *self.front, self.glow, self.morph, self.slide)
 
     def _status_w(self, settled):
         there = {n: t.b if settled else t.v for n, t in self.there.items()}
@@ -156,7 +161,7 @@ class Bar(Gtk.Widget):
     def layout(self, settled=False):
         """`settled`: a mozgások vége utáni helyek; ez az érintésé, és ezt kapja meg a Kezdőlap."""
         return pth_layout.compute(self.get_width(), self.get_height(), self.factor(), self.mode, self.ha, self._status_w(settled),
-                                  apps=len(self.apps), time_w=self._time_w())
+                                  nav=self.nav, apps=len(self.apps), time_w=self._time_w())
 
     def place(self):
         """Szól, ha a gombok végső helye más lett."""
@@ -166,6 +171,38 @@ class Bar(Gtk.Widget):
         if got != self._sent:
             self._sent = got
             self.laid_out(got)
+
+    # ---- gombokkal vagy nélkülük
+    def set_nav(self, on):
+        """A navigációs gombok buboréka elhalványul vagy megjön, a többi a mostani helyéről a helyére csúszik."""
+        if on == self.nav:
+            return
+        ms = self.ms(OPEN_MS) if self.get_width() > 0 else 0
+        if ms:
+            lay = self.layout()
+            self._old, self._from = self._boxes(lay), self._middle(lay)
+        self.nav = on
+        for tween in (self.slide, self.morph):
+            tween.b = 0.0
+            tween.end()
+            self.aim(tween, 1.0, ms)
+        if not self.slide.busy:
+            self._old, self._from = {}, None
+
+    def _boxes(self, lay):
+        """A buborékok most: név → (hely, átlátszóság)."""
+        t = self.slide.v
+        if t >= 1.0 or not self._old:
+            return {name: (box, 1.0) for name, box in lay.bubbles.items()}
+        out = {name: (box, alpha * max(0.0, 1.0 - 1.6 * t)) for name, (box, alpha) in self._old.items() if name not in lay.bubbles}
+        for name, box in lay.bubbles.items():
+            if name in self._old:
+                old, alpha = self._old[name]
+                box, alpha = tuple(a + (b - a) * t for a, b in zip(old, box, strict=True)), alpha + (1.0 - alpha) * t
+            else:
+                alpha = max(0.0, 1.6 * t - 0.6)
+            out[name] = box, alpha
+        return out
 
     # ---- az appok sora
     def set_apps(self, keys, icons):
@@ -269,6 +306,8 @@ class Bar(Gtk.Widget):
             t.step(now)
         if not self.morph.busy:
             self._from = None
+        if not self.slide.busy:
+            self._old = {}
         self.queue_draw()
         if any(t.busy for t in self._tweens()) or self._pulsing():
             return True
@@ -297,12 +336,13 @@ class Bar(Gtk.Widget):
             if kind in (E.TOUCH_UPDATE, E.MOTION_NOTIFY):
                 self._move(x, y)
             else:
-                self._end(kind != E.TOUCH_CANCEL)
+                self._end(kind != E.TOUCH_CANCEL, x, y)
         return True
 
     def _begin(self, who, x, y):
         if self.finger is not None:         # második ujj: ebből nem lesz koppintás
             self._release()
+            self._pull("c", x, y)
             return
         name = pth_layout.button_at(self.layout(settled=True), x)
         self.finger, self.down = who, (name, x, y)
@@ -324,12 +364,23 @@ class Bar(Gtk.Widget):
 
     def _move(self, x, y):
         """Húzásból nem lesz koppintás; ugyanaz a határ, mint az érintésolvasóé (bar_touch.py)."""
+        self._pull("m", x, y)
         if self.down is None:
             return
         mon = self.get_display().get_monitor_at_surface(self.get_native().get_surface())
         limit = pth_bar_touch.MOVE_LIMIT * (mon.get_geometry().height if mon is not None else 720) / 720.0
         if (x - self.down[1]) ** 2 + (y - self.down[2]) ** 2 > limit ** 2:
+            start = self.down[1:]
             self._release()
+            if self.finger == "mouse":
+                self.pulling = True
+                self._pull("d", *start)
+                self._pull("m", x, y)
+
+    def _pull(self, kind, x, y):
+        if self.pulling and self.pull is not None:
+            self.pull(kind, x, y)
+        self.pulling = self.pulling and kind in ("d", "m")
 
     def _release(self):
         """A gomb visszaugrik, és ez az érintés már nem tesz semmit."""
@@ -340,8 +391,9 @@ class Bar(Gtk.Widget):
             GLib.source_remove(self._hold_src)
             self._hold_src = 0
 
-    def _end(self, lifted):
+    def _end(self, lifted, x, y):
         down = self.down
+        self._pull("u" if lifted else "c", x, y)
         self._release()
         self.finger = None
         if lifted and down is not None:
@@ -352,13 +404,27 @@ class Bar(Gtk.Widget):
         w, h = self.get_width(), self.get_height()
         snap.append_color(_rgba(self.pal["bar"]), pth_ds.rect(0, 0, w, h))
         lay = self.layout()
-        for name, box in lay.bubbles.items():
+        for name, (box, alpha) in self._boxes(lay).items():
+            if alpha <= 0.0:
+                continue
+            if name == "dock" or name == "apps" and self._from is not None:
+                if name in lay.bubbles:         # a kettő egymásba megy át, a saját útján
+                    self._dock(snap, lay.bubbles[name], *self._middle(lay))
+                continue
+            if alpha < 1.0:                     # helyben, kissé kicsinyedve tűnik el és nő vissza
+                (x, y, bw, bh), k = box, pth_ds.zoom(0.86 + 0.14 * alpha)
+                snap.push_opacity(alpha)
+                snap.save()
+                snap.translate(Graphene.Point().init(x + bw / 2, y + bh / 2))
+                snap.scale(k, k)
+                snap.translate(Graphene.Point().init(-x - bw / 2, -y - bh / 2))
             if name == "nav":
                 self._nav(snap, box)
-            elif name == "dock" or name == "apps" and self._from is not None:
-                self._dock(snap, box, *self._middle(lay))
             else:
                 self._bubble(snap, name, box)
+            if alpha < 1.0:
+                snap.restore()
+                snap.pop()
 
     def _capsule(self, snap, x, y, w, h, color, alpha=1.0):
         snap.push_rounded_clip(pth_ds.rounded(x, y, w, h, h / 2))
@@ -543,10 +609,10 @@ class Dock:
         self.loop, self.rc = GLib.MainLoop(), 0
         cfg = pth_settings.load()
         self.look = {"theme": pth_design.resolve_current_theme(cfg), "accent": pth_design.accent(),
-                     "layout": pth_design.bar_layout_mode(cfg), "ha": pth_settings.has_ha_token(),
+                     "layout": pth_design.bar_layout_mode(cfg), "nav": not pth_nav_mode.gestures(cfg, pth_nav_mode.touch_present()), "ha": pth_settings.has_ha_token(),
                      "anim": bool(cfg["display"].get("animations", True))}
         pth_ds.init(ui_scale())
-        self.bar = Bar(self.tap, self.hold, self._laid_out)
+        self.bar = Bar(self.tap, self.hold, self._laid_out, self.pull)
         win = self.win = Gtk.Window(title="Alsó sáv", decorated=False)
         if not pth_ds.layer_shell_supported(LS):
             sys.exit("a kijelző nem tud réteget (wlr-layer-shell)")
@@ -612,6 +678,7 @@ class Dock:
     def _paint(self):
         """A színek és az elrendezés; azonnal, átmenet nélkül."""
         look, b = self.look, self.bar
+        b.set_nav(look["nav"])
         b.pal = pth_design.palette(look["theme"], look["accent"])
         b.mode, b.ha, b.animated = look["layout"], look["ha"], look["anim"]
         b.place()
@@ -621,7 +688,7 @@ class Dock:
         """A ritkán látott ikonok képe előre: az első koppintás se várjon rájuk."""
         s = pth_design.SIZE["wb_ha_icon"]
         for names, size, colors in (
-                ((*GLYPH.values(), "nav_keyboard", "nav_close"), ICON, ("fg", "on_fg")), (("nav_ha",), s, ("fg", "on_fg")),
+                ((*GLYPH.values(), "nav_keyboard", "nav_keyboard_hide"), ICON, ("fg", "on_fg")), (("nav_ha",), s, ("fg", "on_fg")),
                 (("wifi_0", "wifi_1", "wifi_2", "wifi_3", "halozat", "bluetooth", "hang_mute"), pth_layout.ICON, ("fg", "on_fg"))):
             for name in names:
                 for color in colors:
@@ -757,7 +824,7 @@ class Dock:
         self.bar.aim(self.bar.lit[name], 1.0 if on else 0.0, LIT_MS)
 
     def _kb_open(self, on):
-        self.bar.kb.show("nav_close" if on else "nav_keyboard", False, self.bar.ms(FACE_MS))
+        self.bar.kb.show("nav_keyboard_hide" if on else "nav_keyboard", False, self.bar.ms(FACE_MS))
         self._open("kb", on)
         self._changed()
 
@@ -858,6 +925,13 @@ class Dock:
                 self._spawn(os.path.join(APP, "osk-toggle.sh"))
         elif not self._say(tap=name) and name in RUNS_ALONE:
             self._spawn(sys.executable, os.path.join(APP, "nav.py"), name, "--source", "bar")
+
+    def pull(self, kind, x, y):
+        """Egérrel húzzák a sávról: a Kezdőlap ugyanazt teszi vele, mint az ujjal (720 egység magas képen számolva)."""
+        mon = self.bar.get_display().get_monitor_at_surface(self.win.get_surface())
+        h = mon.get_geometry().height if mon is not None else 720
+        k = 720.0 / h
+        self._say(pull=[kind, round(x * k, 2), round((h - self.bar.get_height() + y) * k, 2)])
 
     def hold(self, name):
         key = self._app_key(name)

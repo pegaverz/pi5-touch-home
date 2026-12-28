@@ -151,6 +151,7 @@ class SettingsBack(unittest.TestCase):
             ha=self.ha, st_bt=W(label="Hangszóró"), wifi_state=("Alfa-net", 80), volume=50, muted=False, android="stopped",
             quick_settings=None, brightness_ctl=None, nav=None, win=None, announce=None, audio_monitor=None, vol_popover=None,
             android_sleep=None, photo_frame=None, dock_mgr=None, load_error_msg=None, updates_panel=mock.MagicMock(),
+            nav_mode=types.SimpleNamespace(on=False, touch=True, listeners=[], choose=lambda _k: True), home_panel=None,
             dock=types.SimpleNamespace(on=False, where=lambda: "a kezdőlapon"),
             stack=types.SimpleNamespace(get_visible_child_name=lambda: "settings"), _recolor=lambda: None,
             _poll_status=lambda **_k: None, current_ds_theme=lambda: "dark", _fan_set=lambda *_a: None)

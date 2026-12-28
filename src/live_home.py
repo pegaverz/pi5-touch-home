@@ -20,9 +20,11 @@ A kis ablak a saját helyéről indul és oda tér vissza (`_card`), nem nagyít
 váltás (`toggle`) és a kis ablak bezárása (`vanish`) is ezen a rétegen megy; a geometriája a `window_motion.py`-ban van.
 Az osztott nézet és a teljes képernyő mozgásait (`scenes`) is az adja, itt csak a réteg és a képek vannak hozzá.
 
+Ha a felhúzott ujj a Kezdőlaphoz már elég magasan megáll, az Appváltó jön elő (`_look`), és a kép a kártyájába simul
+(`switcher_flight.py`). Élő kép nélkül is, akkor mozgás nélkül. Ebből a mozdulatból más már nem lesz.
+
 Ahol nincs élő kép (kikapcsolt animáció, fekete vagy késő kép, nyitott Appváltó…), ott minden a régi:
 a húzást a lisgd viszi a Kezdőlapra."""
-import itertools
 import math
 import mmap
 import os
@@ -41,6 +43,7 @@ import event_log as pth_event_log
 import fs_transition as pth_fs_tr
 import render_gl as pth_render_gl
 import small_window as pth_small
+import switcher_flight as pth_flight
 import toplevels as pth_toplevels
 import waybar_nav as pth_waybar_nav
 import window_motion as pth_motion
@@ -85,8 +88,6 @@ SLOW_S = 1.2            # ha eddig sincs kint az ablak, a kép helyett az indít
 PICS_MAX = 4            # ennyi app képét őrizzük (egy kép kb. 3,5 MB)
 PIC_AGE_S = 1800.0      # ennél régebbi kép már nem friss
 GONE_WAIT_S = 2.0       # legkésőbb ennyi idő múlva a réteg akkor is eltűnik, ha az app nem került le
-
-LATE_FRAME_S = 0.025    # ennél nagyobb szünet két képkocka közt: késő kocka (a naplóba)
 
 PATCH_WAIT_S = 0.15     # legfeljebb ennyit vár egy változott kártya arra, hogy a képkészítő szál végezzen
 PATCH_REST = 7          # egy változott kártya kirajzolása után ennyiszer annyi szünet jön: a mozgásé az elsőbbség
@@ -203,15 +204,19 @@ def is_black(data, w, h, stride):
 
 
 def tile_index(tiles, app_id="", pkg="", matches=None):
-    """Az app csempéjének helye a látható csempék között, vagy None. `matches(app_id, leíró)`: Linux-appokhoz."""
+    """Az app csempéjének helye a látható csempék között, vagy None. `matches(app_id, leíró)`: Linux-appokhoz, mennyire
+    illik rá (`running_apps.tile_rank`); a legpontosabb nyer."""
+    best = where = None
     for i, t in enumerate(tiles):
         kind = t.get("type", "webapp")
         if pkg or kind == "android":
             if pkg and kind == "android" and t.get("package") == pkg:
                 return i
-        elif app_id and matches is not None and matches(app_id, t):
-            return i
-    return None
+        elif app_id and matches is not None:
+            rank = matches(app_id, t)
+            if rank and (best is None or rank > best):
+                best, where = rank, i
+    return where
 
 
 def refusal(st):
@@ -469,6 +474,20 @@ def _color(alpha, hx="#000000"):
     return c
 
 
+class Lift:
+    """Az alulról indult ujj (vagy a sávról húzott egér) útja. `over`: a megállása már eldőlt, `spent`: ebből már az Appváltó
+    jött elő."""
+
+    def __init__(self, x, y, at, mouse=False):
+        self.x0, self.y0, self.x, self.y, self.down, self.mouse = x, y, x, y, at, mouse
+        self.still = pth_flight.Still(x, y, at)
+        self.src, self.over, self.spent = 0, False, False
+
+    def move(self, x, y, at):
+        self.x, self.y = x, y
+        self.still.move(x, y, at)
+
+
 class LiveHome:
     """A launcher oldala: feliratkozás az ujjra, a réteg, és a Kezdőlapra váltás."""
 
@@ -476,7 +495,7 @@ class LiveHome:
         self.app = launcher
         # idle | armed (kép készül) | drag | fly (a Kezdőlapra) | back (mégse) | open (újranyitás) | hand (átadás)
         # hold (vár a mögötte lévő ablakokra) | move (méretváltás) | wait (záruló ablak) | gone (bezárult)
-        # scene (több ablak vagy teljes képernyő: `window_motion.Scenes`)
+        # scene (több ablak vagy teljes képernyő: `window_motion.Scenes`) | cards (áll, amíg az Appváltó átveszi)
         self.state = "idle"
         self.pics = Pictures()
         self.win = self.canvas = self._gesture = None
@@ -488,6 +507,8 @@ class LiveHome:
         self._size = (0, 0)
         self._tap = None        # a sávra letett, még el nem húzott ujj helye
         self._tap_at = 0.0      # a legutóbbi koppintás vége
+        self._lift = None       # az alulról indult ujj a letételétől az elengedéséig (`Lift`)
+        self._spent = (0.0, 0.0)        # a legutóbbi elhasznált mozdulat (`bar_touch.note_spent`)
         self._kept = None       # a koppintás képei a Kezdőlap gombnak
         self._tick = self._timeout = 0
         self._keys = pth_motion.Keys()
@@ -519,8 +540,7 @@ class LiveHome:
         self._to, self._aim, self._ssd, self._settled = None, None, True, False
         self._scene = None
         self.scenes.reset()
-        self._seen = {}         # képkocka sorszáma -> megjelenésének ideje
-        self._first_n = None
+        self._frames = pth_motion.Frames()
 
     def _build(self):
         if Gtk is None or os.environ.get("PTH_TEST") or not pth_ds.layer_shell_supported(LS):
@@ -604,8 +624,8 @@ class LiveHome:
             self.win = None
 
     # ---- az ujj
-    def _refusal(self, opening=False):
-        """`opening`: újranyitáskor az előző app takarását épp leváltjuk, és nem kell, hogy app legyen elöl."""
+    def _situation(self, opening=False):
+        """A felület pillanatnyi állapota a döntésekhez, az ablakok és az elöl lévő: (állapot, ablakok, ablak)."""
         app, nav = self.app, self.app.nav
         wins = nav._current_windows()
         front, _key = pth_toplevels.front_window(wins)
@@ -613,7 +633,7 @@ class LiveHome:
         def _on(name, check):
             obj = getattr(app, name, None)
             return obj is not None and bool(check(obj))
-        why = refusal({
+        return {
             "no_layer": self.win is None or getattr(app, "win", None) is None,
             "no_anim": not (app.settings_dict().get("display") or {}).get("animations", True),
             "cpu": not pth_render_gl.is_gpu(),
@@ -626,8 +646,16 @@ class LiveHome:
             "clean": pth_edge_glow.clean_locked(),
             "loading": not opening and _on("android_splash", lambda o: o.is_active()),
             "leaving": not opening and _on("app_exit", lambda o: o.is_active()),
+            "asked": app.asked(),
+            "arranging": _on("home_board", lambda o: o.arranging),
             "app": opening or front is not None,
-        })
+        }, wins, front
+
+    def _refusal(self, opening=False):
+        """`opening`: újranyitáskor az előző app takarását épp leváltjuk, és nem kell, hogy app legyen elöl."""
+        nav = self.app.nav
+        st, wins, front = self._situation(opening)
+        why = refusal(st)
         if why is None and not opening:
             self._full = any(w.get("fullscreen") and not w.get("minimized") for w in wins)
             fg = nav._detect_foreground_app(wins) or {}
@@ -645,9 +673,16 @@ class LiveHome:
             self._others = shown - 1
         return why
 
-    def _down(self, x, y, _at):
-        self._tap = (x, y)
-        if self.state in ("fly", "back", "hold", "move", "scene", "wait", "gone") or self.scenes.busy():
+    def _down(self, x, y, at, mouse=False):
+        if self._lift is not None:
+            if mouse:               # az ujj és az egér egyszerre: az ujjé az elsőbbség, abból egy művelet lesz
+                return
+            self._lost()
+        if at < self._spent[1]:             # új mozdulat: a parancsa már nem az elhasznált előzőé
+            self._spent = (self._spent[0], pth_bar_touch.note_spent(self._spent[0], at))
+        self._lift = Lift(x, y, at, mouse)
+        self._tap = None if mouse else (x, y)
+        if self.state in ("fly", "back", "hold", "move", "scene", "wait", "gone", "cards") or self.scenes.busy():
             return
         if self.opening():      # a gazda mást kér: a mozgás megáll, a gomb teszi a dolgát
             self.stop_opening()
@@ -746,7 +781,7 @@ class LiveHome:
 
     def _count_from_here(self):
         """A láthatatlan réteg képkockái nem számítanak a mérésbe."""
-        self._seen, self._first_n = {}, None
+        self._frames = pth_motion.Frames()
 
     def _fly_from_full(self):
         self._count_from_here()
@@ -1120,7 +1155,76 @@ class LiveHome:
         self._measure()
         return self._prepare(_start, plain)
 
+    def mouse(self, kind, x, y):
+        """Egérrel húzzák a sávról (`bar.py`): ugyanaz történjen, mint ujjal. A lisgd erre nem szól, a Kezdőlap itt indul."""
+        at = pth_bar_touch.boot_now()
+        if kind == "d":
+            self._down(x, y, at, mouse=True)
+        elif self._lift is not None and self._lift.mouse:       # ha közben ujj érkezett, az övé a mozdulat
+            {"m": self._move, "u": self._up, "c": self._lost_at}[kind](x, y, at)
+
+    # ---- megállás
+    def _watch_pause(self):
+        """Figyelés csak a felfelé elindult ujjnál, és csak amíg lent van: az álló ujj nem küld eseményt."""
+        lift = self._lift
+        if lift is None or lift.over or lift.src or not starts(lift.x - lift.x0, lift.y0 - lift.y):
+            return
+        lift.src = GLib.timeout_add(pth_flight.LOOK_MS, self._look, lift)
+
+    def _look(self, lift):
+        if lift is not self._lift or lift.over:
+            lift.src = 0
+            return False
+        if not enough(lift.x - lift.x0, lift.y0 - lift.y) or not lift.still.check(pth_bar_touch.boot_now()):
+            return True
+        lift.src, lift.over = 0, True
+        self._paused(lift)
+        return False
+
+    def _paused(self, lift):
+        st, wins, front = self._situation()
+        full = any(w.get("fullscreen") and not w.get("minimized") for w in wins)
+        if full and lift.y0 < 720.0 - pth_bar_touch.GESTURE_ZONE:       # teljes képernyőn ott nincs sáv: a húzás az appé
+            return
+        way = pth_flight.pause_way({**st, "drag": self.state == "drag", "moving": self.state not in ("idle", "armed", "drag")
+                                    or self.scenes.busy()})
+        pth_event_log.log_event("gesture", "pause", "live_home", way=way or "", mouse=lift.mouse, app=front is not None,
+                                rise=round(lift.y0 - lift.y))
+        if way is None:
+            return
+        lift.spent, self._tap = True, None
+        if not lift.mouse:
+            self._spent = (lift.down, pth_bar_touch.note_spent(lift.down))
+        if way == "live":
+            self.state = "cards"
+            self._arm_timeout(pth_flight.GIVE_UP_S + 1.0)
+            self.app.nav.open_switcher_from_live(self)
+        else:
+            self.abort()
+            self.app.open_switcher()
+
+    def _lifted(self, at):
+        """Az ujj felment vagy elveszett. Igaz, ha a mozdulata már elhozta az Appváltót: több dolga nincs."""
+        lift, self._lift = self._lift, None
+        if lift is None:
+            return False
+        if lift.src:
+            GLib.source_remove(lift.src)
+        if lift.spent and not lift.mouse:
+            self._spent = (lift.down, pth_bar_touch.note_spent(lift.down, at + pth_bar_touch.SPENT_S))
+        return lift.spent
+
+    def backdrop_node(self):
+        """A réteg mostani képe az app képe nélkül: az Appváltó ezzel kezd ugyanúgy, ahogy a réteg abbahagyja."""
+        snap, (w, h) = Gtk.Snapshot(), self._size
+        self._paint(snap, float(w), float(h), self._frame._replace(alpha=0.0), self._home, self._tex, self._dock if self._full else None, 1.0)
+        return snap.to_node()
+
     def _move(self, x, y, at):
+        lift = self._lift
+        if lift is not None:
+            lift.move(x, y, at)
+            self._watch_pause()
         if self._tap is not None and math.dist(self._tap, (x, y)) > pth_bar_touch.MOVE_LIMIT:
             self._tap = None
         if self.state not in ("armed", "drag"):
@@ -1151,6 +1255,9 @@ class LiveHome:
         GLib.timeout_add(int(KEEP_S * 1000), _drop)
 
     def _up(self, x, y, at):
+        lift = self._lift
+        if self._lifted(at):
+            return
         tap, self._tap = self._tap, None
         if tap is not None:
             self._tap_at = at
@@ -1168,8 +1275,10 @@ class LiveHome:
                 self._kept[3].close()
             return
         if self.state != "drag":
-            if self.state not in ("hold", "move", "scene", "wait", "gone") and not self.scenes.busy():
+            if self.state not in ("hold", "move", "scene", "wait", "gone", "cards") and not self.scenes.busy():
                 self.abort()
+            if lift is not None and lift.mouse and enough(x - lift.x0, lift.y0 - y):
+                self.app.nav.go_home(reason="mouse")        # az ujjnál ezt a lisgd kéri
             return
         self._x, self._y = x, y
         dx, rise = x - self._x0, self._y0 - y
@@ -1184,7 +1293,9 @@ class LiveHome:
         self._lost()
 
     def _lost(self):
-        """Második ujj vagy elveszett érintés: ebből nem lesz Kezdőlap."""
+        """Második ujj vagy elveszett érintés: ebből nem lesz Kezdőlap, és Appváltó sem."""
+        if self._lifted(pth_bar_touch.boot_now()):
+            return
         self._tap = None
         if self.state == "drag":
             self._go_back()
@@ -1334,15 +1445,12 @@ class LiveHome:
 
     def _tile_index(self):
         """Hányadik kitűzött app van most a rétegen, vagy None."""
-        import android_splash as pth_android_splash
+        import running_apps as pth_running
         import settings as pth_settings
         cfg = self.app.settings_dict()
 
         def _matches(aid, tile):
-            kind = tile.get("type", "webapp")
-            return pth_android_splash.desktop_app_id_matches(aid, {
-                "kind": "linux" if kind == "app" else kind, "desktop_id": tile.get("desktop_id"),
-                "match": pth_settings.tile_match(tile, cfg)})
+            return pth_running.tile_rank(tile, cfg, aid, loose=True)
         tiles = [t for t in cfg.get("tiles", []) if t.get("enabled", True)][:pth_settings.MAX_TILES]
         return tile_index(tiles, *self._app_info, matches=_matches)
 
@@ -1416,9 +1524,9 @@ class LiveHome:
         btn.emit("clicked")
 
     def _on_tick(self, _w, clock):
-        self._note_timing(clock)
+        self._frames.note(clock)
         old = (self._frame, self._alpha)
-        if self.state not in ("armed", "hold", "wait"):
+        if self.state not in ("armed", "hold", "wait", "cards"):
             self._step()
         changed = self._home is not None and self._home.step(clock.get_frame_time() / 1e6)
         if changed or (self._frame, self._alpha) != old:
@@ -1494,7 +1602,7 @@ class LiveHome:
         lévő helye nélkül."""
         x, y, cw, ch = self._card.rect
         left = 1.0 - (1.0 - f.card[2] / cw) / 0.25 if self.state != "gone" else 0.0
-        if self.state in ("drag", "fly", "back", "wait") and left > 0.0:
+        if self.state in ("drag", "cards", "fly", "back", "wait") and left > 0.0:
             if self._still is None:
                 self._still = self._texture()
             snap.push_opacity(min(1.0, left))
@@ -1646,16 +1754,8 @@ class LiveHome:
             home.close()
 
     # ---- mérés (a naplóba és az élő próbának)
-    def _note_timing(self, clock):
-        if self._first_n is None:
-            self._first_n = clock.get_frame_counter()
-        for n in range(max(clock.get_history_start(), self._first_n, clock.get_frame_counter() - 8), clock.get_frame_counter()):
-            t = clock.get_timings(n)
-            if t is not None and t.get_complete() and t.get_presentation_time() > 0:
-                self._seen[n] = t.get_presentation_time() / 1e6
-
     def _report(self, result):
-        shown = sorted(self._seen.values())
+        shown = self._frames.times()
         ms = fps = None
         if shown and self._first is not None:
             ms = round((shown[0] - (self._first - pth_bar_touch.boot_now() + time.monotonic())) * 1000)
@@ -1663,5 +1763,5 @@ class LiveHome:
             fps = round((len(shown) - 1) / max(0.001, shown[-1] - shown[0]))
         pth_event_log.log_event("ui", "live_home", "live_home", act=result, app=self._app_info[1] or self._app_info[0],
                                 full=self._full, ms=ms, fps=fps,
-                                late=sum(b - a > LATE_FRAME_S for a, b in itertools.pairwise(shown)),
+                                late=self._frames.late(),
                                 tile=[round(self._target[i] + self._target[i + 2] / 2) for i in (0, 1)] if self._target else None)

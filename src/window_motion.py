@@ -11,6 +11,7 @@ tapadnak, a tartalma arányosan méreteződik. A végén a réteg elhalványul, 
 Osztott nézetben és teljes képernyőre váltva (`Scenes`) egy kép (`Scene`) több ablakot is mozgat (`Track`). Itt a végső
 helyek a `splitter.py` elrendezéséből ismertek. A valódi ablakokat a réteg alatt egy szál teszi a helyükre; ami addig nem
 látszott, annak a helyén a réteg kinyílik (`Show`), és a kész, valódi ablak tűnik elő."""
+import itertools
 import os
 import queue
 import subprocess
@@ -105,6 +106,30 @@ def rounded(rect, radii):
     sizes = [Graphene.Size().init(r, r) for r in (top, top, low, low)]
     rr.init(rect, *sizes)
     return rr
+
+
+LATE_FRAME_S = 0.025    # ennél nagyobb szünet két képkocka közt: késő kocka (a naplóba)
+
+
+class Frames:
+    """Egy mozgás megjelent képkockáinak ideje, a naplóhoz és az élő próbáknak."""
+
+    def __init__(self):
+        self._seen, self._first = {}, None          # a képkocka sorszáma -> a megjelenése
+
+    def note(self, clock):
+        if self._first is None:
+            self._first = clock.get_frame_counter()
+        for n in range(max(clock.get_history_start(), self._first, clock.get_frame_counter() - 8), clock.get_frame_counter()):
+            t = clock.get_timings(n)
+            if t is not None and t.get_complete() and t.get_presentation_time() > 0:
+                self._seen[n] = t.get_presentation_time() / 1e6
+
+    def times(self):
+        return sorted(self._seen.values())
+
+    def late(self):
+        return sum(b - a > LATE_FRAME_S for a, b in itertools.pairwise(self.times()))
 
 
 class Keys:

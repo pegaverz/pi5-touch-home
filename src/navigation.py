@@ -1463,6 +1463,28 @@ class NavigationController:
 
         threading.Thread(target=_bg_cap_then_open, daemon=True).start()
 
+    def open_switcher_from_live(self, live):
+        """Felhúzás és megállás: az élő kép a saját kártyájába simul (`switcher_flight.py`). Az app a helyén marad."""
+        sw, wins = self.app.app_switcher, self._current_windows()
+        self._switcher_open_seq = getattr(self, "_switcher_open_seq", 0) + 1
+        self.state.open_overlay("app_switcher", active_app_override=self._detect_foreground_app(wins))
+        self.persist_state()
+        win = self._active_win_dict(wins)
+        key = pth_thumbs.thumb_key((win or {}).get("app_id"))
+        if key:
+            pth_thumbs.record_mru(key)
+        osk_h = self._osk_height()
+        self._hide_osk_if_open()
+        sw.open_from_live(live, wins, self._active_pair_for_fg(None, wins=wins)[0], osk_h)
+
+    def _osk_height(self):
+        """A kint lévő billentyűzet magassága képpontban, vagy 0."""
+        try:
+            import osk_proxy as pth_osk_proxy
+            return pth_osk_proxy.read_osk_height() if self._is_osk_visible() else 0
+        except ImportError:
+            return 0
+
     def open_switcher_with_cover(self):
         """Visszafelé kompatibilis név: az Appváltó már lerakás nélkül fölé nyílik."""
         self.open_switcher_over_app()

@@ -373,6 +373,7 @@ import wallpaper as pth_wallpaper  # noqa: E402
 import waybar_nav as pth_waybar_nav  # noqa: E402
 import nav as pth_nav  # noqa: E402
 import bar_link as pth_bar_link  # noqa: E402
+import nav_mode as pth_nav_mode  # noqa: E402
 import weather as pth_weather  # noqa: E402
 pth_widget_board = _optional_import("widget_board")
 pth_widget_tray = _optional_import("widget_tray")
@@ -1478,6 +1479,7 @@ class Launcher(Gtk.Application):
         self.win = None
         self.home_board = None            # a Kezdőlap widgetjei (widget_board.py)
         self.home_panel = None            # az Otthon gomb és ablak (home_panel.py), csak kulcs mellett
+        self.nav_mode = pth_nav_mode.NavMode(self)
         self.bar = pth_bar_link.BarHost(self, self._on_bar, self._on_bar_layout, self._on_bar_strip)
         self._press_reset_roots = set()   # érintés: lenyomás-állapot törlése (lásd lent)
         self._press_releases = 0
@@ -1914,6 +1916,7 @@ class Launcher(Gtk.Application):
         if pth_live_home is not None:
             try:
                 self.live_home = pth_live_home.LiveHome(self)
+                self.bar.on_pull = self.live_home.mouse
             except Exception:
                 log_exception(*sys.exc_info())
         self.photo_frame = None
@@ -1938,6 +1941,7 @@ class Launcher(Gtk.Application):
         self.sync_nav_state(notify=False)
         self._tell_bar_look()
         pth_waybar_nav.local_action = self._run_action
+        self.nav_mode.start()
         self.bar.start()
         self.win.set_child(self.root_overlay)
         _t_build_ms = (time.perf_counter() - _t_build0) * 1000.0
@@ -2273,7 +2277,7 @@ class Launcher(Gtk.Application):
     def _tell_bar_look(self, ds_theme=None):
         self.bar.tell(look={
             "theme": ds_theme or self.current_ds_theme(), "accent": pth_design.accent(), "layout": self.current_bar_layout(),
-            "ha": pth_settings.has_ha_token(), "anim": bool((SETTINGS.get("display") or {}).get("animations", True)), "tz": os.environ.get("TZ")})
+            "nav": not self.nav_mode.on, "ha": pth_settings.has_ha_token(), "anim": bool((SETTINGS.get("display") or {}).get("animations", True)), "tz": os.environ.get("TZ")})
 
     def _labwc_theme_changed(self):
         self._labwc_stale = True
@@ -2687,8 +2691,8 @@ class Launcher(Gtk.Application):
         """Fájl megnyitása az alapértelmezett alkalmazással, a launchertől független folyamatban."""
         pth_settings.spawn_app(["gio", "open", path])
 
-    def show_toast(self, message, icon_name=None, on_tap=None):
-        """Egységes apró rendszer-pirula az alsó sáv fölött (~2 mp; koppinthatóan ~5 mp)."""
+    def show_toast(self, message, icon_name=None, on_tap=None, ms=None):
+        """Egységes apró rendszer-pirula az alsó sáv fölött (~2 mp; koppinthatóan ~5 mp; hosszabb szövegnél `ms`)."""
         if getattr(self, "photo_frame", None) is not None and self.photo_frame.is_open():
             return
         if getattr(self, "toast", None) is not None:
@@ -2696,7 +2700,7 @@ class Launcher(Gtk.Application):
                 self.toast.show(message, icon_name=icon_name, on_tap=on_tap,
                                 duration_ms=pth_toast.TOAST_ACTION_MS)
             else:
-                self.toast.show(message, icon_name=icon_name)
+                self.toast.show(message, icon_name=icon_name, duration_ms=ms or pth_toast.TOAST_DURATION_MS)
 
     def sync_android_header(self):
         """Szinkronizálja a fix módú Android fejlécet a beállítással."""
@@ -3485,6 +3489,8 @@ class Launcher(Gtk.Application):
         self.bar.tell(open={"switcher": sw_open, "status": qs_open, "ha": self.home_panel_open(), "apps": self.apps_panel.is_visible()})
         if getattr(self, "android_header", None) is not None:
             self.android_header.refresh()
+        if getattr(self, "fullscreen_edge", None) is not None:
+            self.fullscreen_edge.restack()
 
     def _apply_effective_osk_visible(self, vis, reason="dbus"):
         vis = bool(vis)
@@ -3555,6 +3561,11 @@ class Launcher(Gtk.Application):
             )
         except Exception as e:
             pth_event_log.log_event("osk", "dbus_watch_err", "launcher", ok=False, err=str(e))
+
+    def open_switcher(self):
+        """Megállt felhúzás élő kép nélkül: az Appváltó jön, ahogy a gombjára; ha nyitva van, marad."""
+        if not self.app_switcher.is_visible():
+            self._toggle_app_switcher()
 
     def _toggle_app_switcher(self):
         if getattr(self, "vol_popover", None) and self.vol_popover.visible:
@@ -5278,10 +5289,12 @@ class Launcher(Gtk.Application):
         apkg = getattr(self, "_android_active_pkg", None)
         demo = pth_running_apps.demo_running_tokens()
         animate = animate and bool((SETTINGS.get("display") or {}).get("animations", True))
-        for b in getattr(self, "dock_buttons", ()):
+        buttons = getattr(self, "dock_buttons", ())
+        best = pth_running_apps.best_ranks([getattr(b, "_tile_cfg", None) for b in buttons], SETTINGS, toplevels, apkg)
+        for b in buttons:
             on = pth_running_apps.is_tile_running(
                 getattr(b, "_tile_cfg", None), SETTINGS, toplevels,
-                android_active_pkg=apkg, demo_tokens=demo,
+                android_active_pkg=apkg, demo_tokens=demo, best=best,
             )
             b._stand.mark(on, animate)
         if getattr(self, "apps_page", None) is not None:

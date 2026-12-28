@@ -506,6 +506,7 @@ class TestSettingsFields(unittest.TestCase):
             "nav_align": "center",
             "bar_layout": "left",
             "bar_apps": False,
+            "nav_mode": "buttons", "nav_told": False,
             "bar_waybar": True,
             "wallpaper": "builtin:erdos_zold",
             "brightness": 100, "cpu_graph": False,

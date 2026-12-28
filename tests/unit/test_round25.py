@@ -154,11 +154,11 @@ class BarTest(RuntimeCase):
         an._disconnect()
         self.assertIsNone(an.guard_size)
 
-    def test_keyboard_button_turns_into_an_x(self):
+    def test_keyboard_button_shows_that_it_closes(self):
         for theme in ("light", "dark"):
             css = design.build_waybar_css(2 / 3, theme)
             self.assertIn("#custom-kb.open", css)
-            self.assertIn("nav_kb_close.svg", css)
+            self.assertIn("nav_keyboard_hide.svg", css)
 
     @unittest.skipIf(os.name == "nt", "SIGUSR1 csak Linuxon")
     def test_live_watcher_follows_the_signal(self):

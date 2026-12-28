@@ -730,9 +730,10 @@ class AppsPage:
         if not self._live:        # nyitáskor úgyis friss lesz
             return
         cfg = self.m.SETTINGS
+        best = pth_running_apps.best_ranks([it["tile_cfg"] for it in self._items], cfg, toplevels, android_active_pkg)
         for it in self._items:
             it["stand"].mark(pth_running_apps.is_tile_running(
-                it["tile_cfg"], cfg, toplevels, android_active_pkg=android_active_pkg, demo_tokens=demo_tokens), animate=False)
+                it["tile_cfg"], cfg, toplevels, android_active_pkg=android_active_pkg, demo_tokens=demo_tokens, best=best), animate=False)
 
     def _apply_filter(self):
         for it in self._items:

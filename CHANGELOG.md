@@ -41,7 +41,11 @@
 - **Appok az alsó sávon:** *Megjelenés › Navigációs sáv*, alapból ki van kapcsolva. Az appsor a Kezdőlapról az alsó sávra kerül, így app fölött is kéznél van, a Kezdőlapon pedig több hely jut a widgeteknek. A logó és az appok egyetlen közös buborékban állnak, amely be- és kikapcsoláskor a logóból nyílik szét és oda húzódik össze. Koppintásra az app elindul vagy előjön, ha elöl van, lekerül; hosszú nyomásra a menüje jön. A futó app alatt kis vonal van, az elöl lévőé hosszabb. Az appok az ikonjukból nőnek ki, és oda húzódnak vissza. Ami nem fér ki, az az Összes appban van.
 - **Két elrendezés:** *Megjelenés › Navigációs sáv*: Gombok jobbra (ez az alap) vagy Gombok balra. A régi beállításod magától átkerül: a Balból Gombok balra lesz, a Középből és a Jobbból Gombok jobbra.
 - **Kevesebb memória, külön folyamat:** a sáv akkor is a helyén marad, ha a Kezdőlap újraindul. Ha a sávval baj van, magától a régi indul el helyette, akkor is, ha csak lassan, de újra és újra leáll.
-- **Nincs app-bezáró X az alsó sávon:** az appot a fejlécben és az Appváltóban zárhatod be.
+- **Nincs app-bezáró X az alsó sávon:** az appot a fejlécben és az Appváltóban zárhatod be. A nyitott billentyűzet gombja sem X többé, hanem billentyűzet, alatta lefelé mutató nyíllal.
+- **Felhúzás és megállás = Appváltó:** ha az alulról felhúzott ujj félúton megáll, az Appváltó jön elő, és az app képe egyetlen mozgással a saját kártyájába simul. Az app közben fut tovább; mellé koppintva ott folytatod. Megállás nélkül elengedve továbbra is a Kezdőlap jön.
+- **Gombok vagy Gesztusok:** *Megjelenés › Navigációs sáv*. Gesztusoknál a Vissza, a Kezdőlap és az Appváltó gombja eltűnik a sávról, a helyét az appok kapják. Alapból a gombok maradnak, és érintőképernyő nélkül maguktól visszajönnek.
+- **Egérrel is (VNC):** a sávról felfelé húzva Kezdőlap, megállva Appváltó; Gesztusoknál a két szélről befelé húzva Vissza.
+- **A futó app jele mindig a jó ikonon van:** ha egy app neve vagy címe benne van egy másikéban, a jel és a mozgás is a pontosan egyezőé.
 
 ### Gyorsbeállítások
 - **Új elrendezés:** felül a hangerő és a fényerő, alatta hat nagy gomb, legalul a zene a borítójával. A legnagyobb felületméretnél is elfér görgetés nélkül.
@@ -49,7 +53,7 @@
 - **Új csúszka:** egyetlen nagy tömb, bárhol megfogod és húzod, vagy odakoppintasz, ahová szeretnéd. Az ikonjára koppintva a hang elnémul, majd visszajön. Ugyanez a csúszka van a hangerő-panelen és a Beállításokban is.
 
 ### Beállítások
-- **A sáv billentyűzet-gombja nyitott billentyűzetnél nem zárja be a panelt:** ha az Összes appban, a gyorspanel WiFi-jelszó lapján vagy az Otthon ablakban nyitva a billentyűzet, a sáv X gombja (és dupla koppintása is) csak a billentyűzetet csukja be, a panel visszacsúszik a helyére és a beírt szöveg megmarad.
+- **A sáv billentyűzet-gombja nyitott billentyűzetnél nem zárja be a panelt:** ha az Összes appban, a gyorspanel WiFi-jelszó lapján vagy az Otthon ablakban nyitva a billentyűzet, a sáv billentyűzet-gombja (és dupla koppintása is) csak a billentyűzetet csukja be, a panel visszacsúszik a helyére és a beírt szöveg megmarad.
 - **Bezáró X gomb a Beállítások jobb felső sarkában:** kerek, 44 dp-s semleges gomb nagy érintési hellyel a sarokig; aloldalról is egyből a Kezdőlapra visz, a nyitott billentyűzetet bezárja, lapváltáskor nem mozdul, dupla koppintásra sem indít el semmit a Kezdőlapon.
 - **Saját logó a Névjegyben, az első indításnál, a GitHub-oldalon és az „Összes app” gombján:** háztetős π betű ponttal, minden méretben élesen; az alsó sáv gombján zártan `fg` vonallal és kiemelőszínű ponttal, nyitott panelnél `on_fg`-vel, a Kezdőlap „Összes app” csempéjén fehérrel.
 - **Frissítés után magától az új változat fut:** akkor is, ha a frissítést nem a *Frissítés* oldalról indították. Ha épp egy app van elöl, megvárja, amíg újra a Kezdőlap látszik.

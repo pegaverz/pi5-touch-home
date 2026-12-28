@@ -10,7 +10,7 @@ Escape, egyéb ablakok: Alt+Left).
 Ha a saját képernyő-billentyűzet nyitva van, a Vissza csak azt zárja be.
 
 Szélmozdulatok (lisgd): bal és jobb szélről be = Vissza (Chromiumban nem, ott a böngésző saját
-húzása lép), alulról fel = mindig Kezdőlap (edge-bottom), felülről le = csak a teljes képernyőből
+húzása lép), alulról fel = mindig Kezdőlap (edge-bottom; megállva az Appváltó, azt a live_home.py adja), felülről le = csak a teljes képernyőből
 lép ki (edge-top).
 """
 import os
@@ -375,11 +375,18 @@ def _extract_source(args, default="waybar"):
     return default
 
 
-def _gesture_to_frame():
-    """A képkeretet eltüntető első érintés kézmozdulatként se csináljon semmit."""
-    if pth_waybar_nav is None or not pth_waybar_nav.frame_swallows_touch():
+def _gesture_done(touch=True):
+    """A képkeretet eltüntető első érintés kézmozdulatként se csináljon semmit, és az sem, amelyik megállva már előhozta
+    az Appváltót. `touch`: ujj mozdulata, nem az egéré."""
+    if pth_waybar_nav is None:
         return False
-    _log_ev("gesture", "swipe", edge="photo-frame")
+    if pth_waybar_nav.frame_swallows_touch():
+        why = "photo-frame"
+    elif touch and pth_waybar_nav.pth_bar_touch.gesture_spent():
+        why = "spent"
+    else:
+        return False
+    _log_ev("gesture", "swipe", edge=why)
     return True
 
 
@@ -387,7 +394,7 @@ def main(argv):
     if len(argv) >= 2 and argv[1] == "back":
         from_kb = "--from-keybind" in argv[2:]
         src = _extract_source(argv[2:], "keybind" if from_kb else "waybar")
-        if src.startswith("gesture") and _gesture_to_frame():
+        if src.startswith("gesture") and _gesture_done():
             return 0
         return go_back(from_keybind=from_kb, source=src)
     if len(argv) >= 2 and argv[1] == "home":
@@ -401,7 +408,7 @@ def main(argv):
         src = _extract_source(argv[2:], "titlebar")
         return close_active(source=src)
     if len(argv) == 2 and argv[1] in ("edge-top", "edge-bottom", "edge-bar", "edge-mouse"):
-        if _gesture_to_frame():
+        if _gesture_done(touch=argv[1] != "edge-mouse"):
             return 0
         return edge_gesture(argv[1].split("-", 1)[1])
     print("Használat: nav.py back [--from-keybind] [--source S] | home | minimize | close | edge-top | edge-bottom | edge-bar | edge-mouse", file=sys.stderr)

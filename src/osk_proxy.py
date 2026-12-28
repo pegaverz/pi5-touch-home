@@ -2353,7 +2353,7 @@ class BarState:
     """A billentyűzet a sáv és a Vissza gomb szemszögéből (tiszta állapotgép).
 
     Nyitva: a képernyőn van és nem épp csukódik, vagy kiosztásváltás miatt indul újra – ilyenkor
-    az X ikon nem villan vissza, és az appot bezáró gomb sem jön elő egy pillanatra."""
+    a gomb ikonja nem villan vissza egy pillanatra."""
 
     def __init__(self):
         self.open = False

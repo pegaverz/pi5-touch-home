@@ -624,6 +624,11 @@ Minden régi `theme.py` / `.modal-panel` / `.mono` felugró ablak (`TileContextM
     Kezdőlapra. A mozgások célja egy helyen: `LiveHome._tile_rect` → `Dock.rect` (ami nem fért ki, azé a logó); a réteg ilyenkor
     a sáv fölé is leér, de ott csak a repülő kép látszik. A Kezdőlapon az appsor nem épül fel, a rács sorai magasabbak, a látóhatár `0.93`.
     Próba: `tests/dock_probe.py`.
+  - **Gombok vagy Gesztusok (`src/nav_mode.py`, `display.nav_mode`, alapból `buttons`):** Gesztusoknál a `compute(nav=False)` ága fut, a navigációs
+    buborék helyben elhalványul (a nagyítása 1 → 0,86), a többi `OPEN_MS` alatt a mostani helyéről a helyére csúszik (`Bar.set_nav`, `_boxes`). A `bar_layout`
+    ilyenkor az Otthon gomb helye: `right` a bal szélen, `left` az óra előtt; a beállításban „Okosotthon…” néven, Home Assistant nélkül nem látszik.
+    Érintőképernyő nélkül a gombok maradnak: a `NavMode` a `Gdk.Seat` jelzéséből tudja, lekérdezés nincs. A tartalék sávon mindig vannak gombok.
+  - **Nyitott billentyűzet gombja:** `nav_keyboard_hide` (billentyűzet, alatta nyíl), a kiemelőszínnel telve; a tartalék sávon a `wb_close_*` színekkel. X a sávon nincs.
   - **Buborék:** 48 dp magas kapszula, `bubble` színnel (`#25292b` / `#dbdfe2`), 8 dp réssel; az érintési hely a sáv teljes magassága, a rés a
     közelebbi gombé. Nyitott panel gombja a kiemelőszínnel telik meg (170 ms), lenyomva 3,2 dp-vel keskenyebb.
   - **Állapot (`src/bar_status.py`):** a NetworkManager és a BlueZ jelzéseiből, lekérdezés nélkül. Az idő a jobb szélen áll, az ikonok tőle balra
@@ -670,7 +675,14 @@ Minden régi `theme.py` / `.modal-panel` / `.mono` felugró ablak (`TileContextM
     - *Lerakás gomb:* ugyanaz, mint a Kezdőlap gomb, de a kép a koppintáskor készül (kb. 60–85 ms). Ahol az élő kép nem indulhat, a kilépő takarás jön. Az X-é marad a helyben eltűnő takarás: ami a csempébe repül, az fut tovább, ami helyben tűnik el, az bezárult.
     - *Újranyitás a csempéről:* a Kezdőlapra lépéskor megőrzött kép (ablakonként, legfeljebb 4, 30 percig, csak a memóriában) 280 ms alatt a csempéből teljes méretre nő. Az ablak a réteg első képkockája után jön elő, és 100 ms-os áttűnéssel veszi át a helyét; ha 1,2 mp-ig sincs kint, az indítókép vár tovább. Osztott nézet és nyitott billentyűzet képe nem őrződik meg. A sáv bármelyik gombja és a Kezdőlap másik gombja azonnal leállítja.
     - *Nincs élő kép* (marad a régi út): kikapcsolt animáció, processzoros rajzolás, fekete vagy 120 ms-nál később elkészülő kép, Kezdőlap, Beállítások, Appváltó, Gyorsbeállítások, képkeret, takarítási zár, induló vagy épp távozó app.
-  - Tartásos gesztust a `lisgd` nem ismer, ezért az `Appváltó` csak gombbal nyílik.
+  - **Felhúzás és megállás = Appváltó (`switcher_flight.py`):** a `lisgd` tartást nem ismer, ezért a `live_home.py` figyeli ugyanazt az ujjat, 30 ms-onként, csak amíg felfelé elindulva lent van.
+    - *Megállás (`Still`):* a 70 egységes határ fölött 0,3 mp, 9 egységnyi remegéssel; ha az idő két felének átlagos helye 3 egységnél jobban eltér (20 egység/mp fölött), az még húzás.
+    - *Mozgás (`Flight`, 300 ms):* az Appváltó ablaka először ugyanazt a képet mutatja, mint az élő réteg, és csak utána tűnik el a réteg; innen egyetlen ablak mozog. A kép a kártyájába simul, a fejléce közben levágódik (a többi előnézeten sincs), a pár két fele a saját helyére megy. A fátyol az út 55%-ára teljes, a Kezdőlap képe csak utána tűnik el mögüle. A friss előnézet a mozgás után készül, és átúszva veszi át a helyet (`Landed`).
+    - *Egy mozdulat, egy művelet:* a mozdulat elhasználtnak számít (`bar_touch.note_spent`), a `lisgd` elengedéskor indított `nav.py` parancsa az indulási ideje alapján eldobja magát (`gesture_spent`).
+    - *Élő kép nélkül* (kikapcsolt animáció, processzoros rajz, késő kép, Kezdőlap) az Appváltó a szokásos módján nyílik. Nyitott panelnél, képkeretnél, takarítási zárnál, első indításkor és betöltés közben a megállás semmit nem tesz.
+    - *Teljes képernyős app fölött* az Appváltó az alsó sáv helyét is kitölti.
+  - **Egér (VNC):** a sávról húzott egeret a `bar.py` adja át (`pull`), a Kezdőlap ugyanazt teszi vele, mint az ujjal. Gesztusoknál a két szélen `2` képpontos csík (`fullscreen_edge.py`) fogja a befelé húzást; panel nyílásakor újra legfelülre kerül.
+  - **Melyik csempéé az ablak (`running_apps.tile_rank`):** pontos azonosító, azonos app, névminta; ezen belül a hosszabb nyer. A címből lett mintánál a gépnév egésze számít. Próba: `tests/gesture_probe.py`.
 - **Későbbi körök (tervezett sorrend):** 2. Gyorsbeállítások központ + Most szól + rendszer-pirula + takarítási zár; 3. Appváltó kártyás áttekintő + ablakfejléc + osztó + app újraindítás; 4. Egységes kereső, auto-visszatérés a Kezdőlapra, szövegméret, érintési hang + lenyomás-effekt, indítóképernyő.
 
 > Új/finomított tokenek indoklása: `wb_height` (`56 dp`), `wb_btn_h` (`52 dp`), `wb_btn_min_w` (`68 dp`),
@@ -1179,7 +1191,7 @@ bash test-wm.sh                 # 1280x720 + 1920x1080, Világos + Sötét → o
 - **Egy helyen a magasság:** `kb_height()` = a kijelző harmada × felületméret (720p: 216 / 240 / 264 / 288, 1080p: 324 / 360 / 396 / 432 képpont). Ezt használja a squeekboard, a `W-C-A-k` ablakméret és a Beállítások görgetése (nyitott billentyűzetnél a proxy által mért értékkel).
 - **Kiosztás:** a gombok sora a `squeekboard-hu.yaml` sablonban van, a méretüket a `build_keyboard()` írja bele, mindig a panel arányával egyezően (így a betű és a sarok nem torzul). Széles: 26,5 × 16 mm-es gombok a teljes szélességben; Középső: 17 × 16 mm-esek, két oldalt a háttérrel egyszínű sávval. A generált fájlok helye: `~/.config/pi5-touch-home/squeekboard/`.
 - **Stílus:** a squeekboard stíluslapja a programba van fordítva, a GLib `G_RESOURCE_OVERLAYS` változója viszont mappából adja helyette a miénket (`build_css()`, a `design.py` színeivel). A téma a GTK-téma nevéhez tartozó fájllal élőben vált. Korlát: a gomb feliratának színe lenyomva nem változtatható (csak a háttér), a gombok margója csak egész egység, animáció nincs, és a megnyíló nyelvválasztó lista a GTK-témát követi.
-- **Váltás:** Beállítások › Megjelenés › Billentyűzet, vagy a sáv billentyűzet-gombjának 0,6 mp-es nyomva tartása (`hold_action`; nyitott billentyűzetnél, X ikonnal is vált, nem zár). A választást egyetlen fájl (`squeekboard/variant`) tárolja, a Beállítások oldala ezt figyeli, így a két hely nem térhet el. Parancsból: `osk_layout.py [wide | center | toggle]`. A kiosztást a squeekboard csak induláskor olvassa, ezért a proxy ilyenkor újraindítja.
+- **Váltás:** Beállítások › Megjelenés › Billentyűzet, vagy a sáv billentyűzet-gombjának 0,6 mp-es nyomva tartása (`hold_action`; nyitott billentyűzetnél is vált, nem zár). A választást egyetlen fájl (`squeekboard/variant`) tárolja, a Beállítások oldala ezt figyeli, így a két hely nem térhet el. Parancsból: `osk_layout.py [wide | center | toggle]`. A kiosztást a squeekboard csak induláskor olvassa, ezért a proxy ilyenkor újraindítja.
 - **Elrejtő gomb:** utána 0,4 mp-ig a billentyűzet helye elnyeli az érintést (`CLOSE_GUARD`), különben az ujj második, akaratlan koppintása az alatta lévő ablakot tenné aktívvá.
 
 ### 9. A billentyűzet bezárása (`src/osk_proxy.py` `BarState`, `src/waybar_nav.py`, `src/nav.py`, 25. kör)

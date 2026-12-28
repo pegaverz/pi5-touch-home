@@ -12,7 +12,10 @@ Az érintéseket az `osk_proxy.py` egyik szála olvassa (`BarTouch`), helyét cs
 néhány érintésig tartja meg. Az egér (VNC) kattintása nem érintés, arra azonnal jön az igen.
 
 A Kezdőlap ugyanezen a foglalaton feliratkozhat az alulról induló ujjra (`LIVE_HELLO`, lásd `live_home.py`):
-soronként `d|m|u|c x y idő` (le, mozdul, fel, elveszett), csak amíg ilyen ujj lent van."""
+soronként `d|m|u|c x y idő` (le, mozdul, fel, elveszett), csak amíg ilyen ujj lent van.
+
+Ha a felhúzott ujj megállt, és ettől az Appváltó jött elő, a mozdulat el van használva (`note_spent`): a lisgd és a sáv
+fölső csíkja az elengedésekor ugyanebből még egyet csinálna, azt a `nav.py` eldobja (`gesture_spent`)."""
 
 import os
 import select
@@ -28,6 +31,7 @@ WAIT_S = 15.0
 GESTURE_ZONE = 50.0    # a lisgd szélsávja; a sáv ennél magasabb, a fölső csíkjáról induló húzást mi visszük Haza
 GESTURE_MIN = 70.0
 GESTURE_MAX_S = 2.0
+SPENT_S = 0.3          # az elengedés után ennyi idővel még elindulhat az elhasznált mozdulat parancsa
 LIVE_HELLO = b"live\n"
 BAR_HELLO = b"bar\n"
 
@@ -70,6 +74,34 @@ def tapped(timeout=WAIT_S):
         return False
     except (OSError, ValueError, AttributeError):
         return True
+
+
+def spent_path():
+    return os.path.join(os.path.dirname(sock_path()), "gesture-spent")
+
+
+def note_spent(down, end=None):
+    """A `down` időpontban letett ujj mozdulata már megtette a dolgát. `end`: eddig indulhat belőle parancs; amíg az ujj lent
+    van, a lisgd időkorlátjából adódik, így egy elveszett elengedés sem némítja el a későbbi mozdulatokat."""
+    end = down + GESTURE_MAX_S + SPENT_S if end is None else min(end, down + GESTURE_MAX_S + SPENT_S)
+    try:
+        with open(spent_path() + ".new", "w", encoding="ascii") as f:
+            f.write(f"{down:.3f} {end:.3f}")
+        os.replace(spent_path() + ".new", spent_path())
+    except OSError:
+        pass
+    return end
+
+
+def gesture_spent(start=None):
+    """Elhasznált mozdulatból indult-e ez a parancs (`start`: a folyamat indulása)."""
+    try:
+        with open(spent_path(), encoding="ascii") as f:
+            down, end = map(float, f.read().split())
+        start = process_start() if start is None else start
+        return down <= start + START_SLACK_S and start < end
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 class Touch:

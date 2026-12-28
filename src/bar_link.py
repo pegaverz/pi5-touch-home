@@ -6,7 +6,7 @@ foglalat megjelenésére csatlakozik (fájlrendszer-esemény), ezért mindegy, m
 
 - `bar.sock` (a Kezdőlapé, `BarHost`): ide megy a kinézet, a nyitott panelek, az Otthon gomb szövege, a némítás és a
   frissítés, és az appok sora (`dock`, `run`, `busy`; a képük fájlban: `icons_path`); vissza a koppintások
-  (`{"tap": "home"}`, `{"tap": "app:kulcs"}`), egy app hosszú nyomása (`hold`) és a gombok kész helye (`{"layout": …}`).
+  (`{"tap": "home"}`, `{"tap": "app:kulcs"}`), egy app hosszú nyomása (`hold`), az egérrel húzás (`pull`) és a gombok kész helye (`{"layout": …}`).
 - `bar-touch.sock` (a billentyűzeté, bar_touch.py `BAR_HELLO`): nyitva van-e a billentyűzet, és vissza a gombja.
 
 A tartalék sáv (waybar) alatt a `BarHost` a régi számítást adja, így a hívóinak mindegy, melyik van kint."""
@@ -191,6 +191,7 @@ class BarHost:
         self.answer = {}            # a próbák kérdéseire (tests/bar_probe.py)
         self.state, self.conns, self._srv, self._layout = {}, [], None, None
         self.on_hold = self.on_swap = None      # egy app hosszú nyomása a sávon; és hogy a saját sáv vagy a tartalék került ki
+        self.on_pull = None                     # egérrel húzzák a sávról: (jel, x, y)
         self._mode_mon = None
 
     @property
@@ -258,6 +259,8 @@ class BarHost:
             self.on_tap(msg["tap"])
         if "hold" in msg and self.on_hold is not None:
             self.on_hold(str(msg["hold"]))
+        if "pull" in msg and self.on_pull is not None:
+            self.on_pull(*msg["pull"])
         if "strip" in msg:
             try:
                 with open(os.path.join(run_dir(), "bar-strip"), "rb") as f:
@@ -304,7 +307,7 @@ class BarHost:
         import ds as pth_ds
         return pth_layout.compute(w, pth_ds.dp(pth_design.SIZE["wb_height"]), pth_design.dp_factor(pth_ds.current_ui_scale()),
                                   pth_design.bar_layout_mode(self.app.settings_dict()), self.app.home_panel is not None,
-                                  apps=len((self.state.get("dock") or {}).get("keys", ())))
+                                  nav=not self.app.nav_mode.on, apps=len((self.state.get("dock") or {}).get("keys", ())))
 
     def button_at(self, x):
         if self.fallback():
@@ -333,6 +336,7 @@ class BarHost:
         got = self.layout().bubbles.get("ha")
         if got is None:             # a sáv még nem tudja, hogy van Otthon gomb
             got = pth_layout.compute(width, pth_ds.dp(pth_design.SIZE["wb_height"]), pth_design.dp_factor(pth_ds.current_ui_scale()),
-                                     pth_design.bar_layout_mode(self.app.settings_dict()), True).bubbles["ha"]
+                                     pth_design.bar_layout_mode(self.app.settings_dict()), True,
+                                     nav=not self.app.nav_mode.on).bubbles["ha"]
         x, y, w, h = got
         return x, height - pth_ds.dp(pth_design.SIZE["wb_height"]) + y, w, h
