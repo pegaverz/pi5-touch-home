@@ -99,7 +99,7 @@ class TestOskAvoidanceAndKeybinds(unittest.TestCase):
         self.assertEqual(len(sizes), 3, "saját fejlécű, csak keretes és labwc-fejléces ablak")
         for resize in sizes:
             self.assertEqual(resize.get("width"), "1280")
-            self.assertTrue(320 <= int(resize.get("height")) <= 460)
+            self.assertTrue(300 <= int(resize.get("height")) <= 460, resize.get("height"))
 
     def test_window_ends_exactly_above_the_keyboard_at_every_size(self):
         """A billentyűzet tényleges magasságáig ér: se rés, se takarás egyik méretfokozatnál sem."""
@@ -607,7 +607,8 @@ class TestOskTapGate(unittest.TestCase):
         )
         self.assertEqual(osk_proxy.parse_xkb_keysym_evdev_codes(km_other), set())
 
-        # Magyar kiosztás: minden nézetben ott a hide_kb közvetlenül Return után, és az alsó sor minden nézetben 13 gomb széles
+        # Magyar kiosztás: minden nézet 5 soros, nincs földgömb/menü, nincs numbers/eschars,
+        # az alsó sor jobb szélén a hide_kb áll, és minden sor pontosan COLS alapgomb széles.
         yaml_path = os.path.join(_helpers.SRC, "squeekboard-hu.yaml")
         with open(yaml_path, encoding="utf-8") as f:
             txt = f.read()
@@ -620,22 +621,27 @@ class TestOskTapGate(unittest.TestCase):
         buttons = data["buttons"]
         self.assertIn("hide_kb", buttons)
         self.assertEqual(buttons["hide_kb"]["keysym"], "F24")
+        self.assertEqual(buttons["hide_kb"]["icon"], "nav-keyboard-hide-symbolic")
+        self.assertNotIn("preferences", buttons)
+        self.assertNotIn("show_prefs", txt)
+        self.assertEqual(set(data["views"]), {"base", "upper", "symbols", "emoji_1", "emoji_2", "emoji_3"})
         for nm, o in outlines.items():
-            self.assertEqual(o["height"], 27, nm)
+            self.assertEqual(o["height"], 30, nm)
 
         def row_width(row_str):
             total = 0.0
             for k in row_str.split():
                 b = buttons.get(k)
-                oname = b["outline"] if b else "default"
-                total += float(outlines[oname]["width"])
+                oname = b["outline"] if b and "outline" in b else "default"
+                total += float(osk_layout.KEY_WIDTHS[oname])
             return total
 
         for view_name, rows in data["views"].items():
+            self.assertEqual(len(rows), osk_layout.ROWS, view_name)
             last_keys = rows[-1].split()
-            self.assertEqual(last_keys[-2:], ["Return", "hide_kb"], f"{view_name}: {last_keys}")
-            self.assertLessEqual(max(row_width(r) for r in rows), 13 * 44.8 + 0.01, view_name)
-            self.assertAlmostEqual(row_width(rows[-1]), 13 * 44.8, places=1, msg=view_name)
+            self.assertEqual(last_keys[-3:], ["Left", "Right", "hide_kb"], f"{view_name}: {last_keys}")
+            for i, r in enumerate(rows):
+                self.assertAlmostEqual(row_width(r), osk_layout.COLS, places=4, msg=f"{view_name} sor {i}")
 
     def test_hide_key_dropped_by_proxy_never_forwarded(self):
         import tempfile

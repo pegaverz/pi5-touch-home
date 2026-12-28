@@ -1,5 +1,13 @@
 # Változásnapló
 
+## v0.7.1 – tervezett
+
+### Billentyűzet
+- **Új ötsoros magyar kiosztás:** a számok, a magyar ékezetes betűk, a `@ / !`, a `Tab`, a kurzornyilak (`◀ ▶`), egyetlen `#+=` oldal (`Esc`, jelek) és a háromoldalas, saját kinézetű emodzsi-nézet közvetlenül elérhető; a földgömb gomb és a menüje megszűnt, az elrejtő gomb a sávéval azonos ikont kap. A `Ctrl` kimaradt, mert a `squeekboard 1.43.1` nem kapcsolja ki magától a következő gomb után.
+- **Nagyobb, arányos magasság:** Normál méretnél a képernyő 37%-a (Extra nagynál legfeljebb 42%), a Széles és a Középső változat is megmaradt.
+
+---
+
 ## v0.7.0 – 2026-12-28
 
 ### Kezdőlap és óra időjárással

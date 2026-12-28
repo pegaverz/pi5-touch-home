@@ -899,7 +899,8 @@ class SettingsFrame:
         self.kb_choice = ds.Choice(pth_osk_layout.VARIANT_NAMES, pth_osk_layout.variant(), self._kb_set)
         cell.append(self.kb_choice.widget)
         cell.append(ds.text(
-            "Széles: a gombok kitöltik a kijelzőt. Középső: laptopnyi gombok középen. "
+            "Ötsoros magyar kiosztás számokkal, írásjelekkel, Tab, nyilak és beépített "
+            "emodzsival. Széles: kitölti a kijelzőt. Középső: laptopnyi gombok középen. "
             "Az alsó sáv billentyűzet-gombjának hosszú nyomása is ezt váltja.", ("ds-row-sub",)))
         plate.append(cell)
         # A sáv gombjával váltva a nyitott oldal is kövesse

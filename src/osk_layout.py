@@ -26,23 +26,60 @@ import tempfile
 import design as pth_design
 
 SCHEMA = "sm.puri.Squeekboard"
-HEIGHT_SHARE = 1 / 3            # a kijelző ekkora része Normál méretnél
+HEIGHT_SHARE = 0.37             # a kijelző ekkora része Normál méretnél
+MAX_HEIGHT_PCT = 42             # semelyik méretnél ne haladja meg a képernyő 42%-át
 VARIANT_NAMES = (("wide", "Széles"), ("center", "Középső"))
 VARIANTS = tuple(k for k, _n in VARIANT_NAMES)
 DEFAULT_VARIANT = "wide"
 
-# A kiosztás a squeekboard saját egységében: a panel mindig 4 × 30 egység magas, a szélessége a
+# A kiosztás a squeekboard saját egységében: a panel mindig 5 × 30 egység magas, a szélessége a
 # kijelző arányából jön. Így vízszintesen és függőlegesen azonos a nagyítás, a gombok sarka és a
 # betűk nem torzulnak, és minden (betű, ikon, hézag) együtt nő a mérettel.
-ROWS = 4
+ROWS = 5
 ROW_U = 30.0
-COLS = 13                       # a legszélesebb sor gombszélességben
-CENTER_KEY_U = ROW_U * 17 / 16  # 17 × 16 mm-es gomb a 15,6"-os kijelzőn, Normál méretnél
+COLS = 14.5                     # minden sor pontosan ennyi alapgomb széles
+CENTER_KEY_U = ROW_U * 19 / 16  # ~17 mm széles gomb a 15,6"-os kijelzőn, Normál méretnél
 KEY_WIDTHS = {                  # a gombok szélessége alapgombban mérve
-    "default": 1.0, "change-view": 1.5, "change-view-2": 1.5, "placeholder": 1.0,
-    "spaceline": 5.0, "spaceline-2": 3.5, "special": 1.0, "special-2": 1.5, "hide-key": 1.0,
-    "change-view-3": 2.0, "special-3": 2.0,
+    "default": 1.0,
+    "backspace": 1.5,
+    "tab": 2.5,
+    "indent": 0.5,
+    "enter": 2.0,
+    "shift": 1.25,
+    "sym-row": COLS / 14,
+    "change-view": 1.5,
+    "tab-active": 1.5,
+    "emoji-key": 1.3,
+    "emoji-btn": 1.0,
+    "emoji-active": 1.0,
+    "spaceline": 5.75,
+    "arrow": 1.0,
+    "hide-key": 1.25,
 }
+
+# A nav_keyboard_hide.svg tiszta kitöltött útvonalakkal: a GTK3 szimbolikus ikon-átszínezője
+# a stroke="currentColor" + fill="none" téglalapot tömörre töltené.
+HIDE_ICON_NAME = "nav-keyboard-hide-symbolic.svg"
+HIDE_ICON_SVG = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24">\n'
+    '  <g fill="black" stroke="none">\n'
+    '    <path fill-rule="evenodd" d="'
+    'M 4,1.5 H 20 A 3,3 0 0 1 23,4.5 V 13.5 A 3,3 0 0 1 20,16.5 H 4 '
+    'A 3,3 0 0 1 1,13.5 V 4.5 A 3,3 0 0 1 4,1.5 Z '
+    'M 4,3.5 A 1,1 0 0 0 3,4.5 V 13.5 A 1,1 0 0 0 4,14.5 H 20 '
+    'A 1,1 0 0 0 21,13.5 V 4.5 A 1,1 0 0 0 20,3.5 Z"/>\n'
+    '    <circle cx="6" cy="6.5" r="1.1"/>\n'
+    '    <circle cx="10" cy="6.5" r="1.1"/>\n'
+    '    <circle cx="14" cy="6.5" r="1.1"/>\n'
+    '    <circle cx="18" cy="6.5" r="1.1"/>\n'
+    '    <rect x="7" y="10.5" width="10" height="2" rx="1"/>\n'
+    '    <path d="M 8.293,19.707 L 11.293,22.707 A 1,1 0 0 0 12.707,22.707 '
+    'L 15.707,19.707 A 1,1 0 0 0 14.293,18.293 L 12,20.586 L 9.707,18.293 '
+    'A 1,1 0 0 0 8.293,19.707 Z"/>\n'
+    '  </g>\n'
+    '</svg>\n'
+)
 
 CFG_DIR = os.path.join(os.path.expanduser("~"), ".config", "pi5-touch-home")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -72,8 +109,9 @@ def _geometry_path():
 
 # ------------------------------------------------------------------ magasság
 def kb_height(screen_h, factor=1.0):
-    """A billentyűzet magassága képpontban (a kijelző harmada × felületméret)."""
-    return max(120, round(int(screen_h) * HEIGHT_SHARE * float(factor)))
+    """A billentyűzet magassága képpontban (37% × felületméret, legfeljebb 42%)."""
+    cap = int(screen_h) * MAX_HEIGHT_PCT // 100
+    return max(120, min(cap, round(int(screen_h) * HEIGHT_SHARE * float(factor))))
 
 
 def gsettings_values(screen_h, factor=1.0):
@@ -146,10 +184,14 @@ def key_centers(template, name, w, h, bar_h, factor=1.0, view="base"):
     rows = [re.sub(r"\\(.)", r"\1", r).split() for r in re.findall(r'^\s+- "(.*)"$', body, flags=re.M)]
     outline, button = {}, None
     for ln in template.partition("\nbuttons:\n")[2].splitlines():
-        if ln.startswith("    ") and not ln.startswith("     "):
-            button = ln.strip().rstrip(":")
+        if ln.startswith("    ") and not ln.startswith("     ") and ":" in ln:
+            key_part, _, rest = ln.strip().partition(":")
+            button = key_part.strip().strip('"').strip("'")
+            mo = re.search(r'\boutline:\s*["\']?([^"\'\s,}]+)', rest)
+            if mo:
+                outline[button] = mo.group(1)
         elif ln.startswith("        outline:"):
-            outline[button] = ln.split('"')[1]
+            outline[button] = ln.split(":", 1)[1].strip().strip('"').strip("'")
     top = int(h) - int(bar_h) - kb_height(h, factor)
     out = []
     for i, row in enumerate(rows):
@@ -189,17 +231,22 @@ sq_view sq_button, sq_view.wide sq_button {{
     color: {fg};
     box-shadow: none;
 }}
-sq_view sq_button.change-view, sq_view sq_button.change-view-2, sq_view sq_button.change-view-3,
-sq_view sq_button.special, sq_view sq_button.special-2, sq_view sq_button.special-3,
-sq_view sq_button.hide-key, sq_view sq_button.altline, sq_view sq_button.wide {{
+sq_view sq_button.change-view, sq_view sq_button.backspace, sq_view sq_button.tab,
+sq_view sq_button.enter, sq_view sq_button.shift,
+sq_view sq_button.emoji-btn, sq_view sq_button.arrow, sq_view sq_button.hide-key,
+sq_view sq_button.altline, sq_view sq_button.wide {{
     background: {func};
     font-size: 11.5px;
 }}
-sq_view sq_button.placeholder, sq_view sq_button.placeholder-2 {{
+sq_view sq_button.emoji-key {{
+    font-size: 15px;
+}}
+sq_view sq_button.indent, sq_view sq_button.placeholder, sq_view sq_button.placeholder-2 {{
     background: transparent;
     box-shadow: none;
 }}
-sq_view sq_button.latched, sq_view sq_button.locked {{
+sq_view sq_button.latched, sq_view sq_button.locked,
+sq_view sq_button.tab-active, sq_view sq_button.emoji-active {{
     background: {pal["on"]};
     color: {pal["on_fg"]};
 }}
@@ -207,16 +254,17 @@ sq_view sq_button#Return {{
     background: {pal["on"]};
     color: {pal["on_fg"]};
 }}
-sq_view sq_button:active, sq_view sq_button.change-view:active, sq_view sq_button.change-view-2:active,
-sq_view sq_button.change-view-3:active, sq_view sq_button.special:active, sq_view sq_button.special-2:active,
-sq_view sq_button.special-3:active, sq_view sq_button.hide-key:active {{
+sq_view sq_button:active, sq_view sq_button.change-view:active, sq_view sq_button.backspace:active,
+sq_view sq_button.tab:active, sq_view sq_button.enter:active, sq_view sq_button.shift:active,
+sq_view sq_button.emoji-btn:active, sq_view sq_button.arrow:active,
+sq_view sq_button.hide-key:active {{
     background: {press};
     box-shadow: none;
 }}
-sq_view sq_button#Return:active {{
+sq_view sq_button#Return:active, sq_view sq_button.tab-active:active, sq_view sq_button.emoji-active:active {{
     background: {pal["on_press"]};
 }}
-sq_view sq_button.placeholder:active, sq_view sq_button.placeholder-2:active {{
+sq_view sq_button.indent:active, sq_view sq_button.placeholder:active, sq_view sq_button.placeholder-2:active {{
     background: transparent;
 }}
 """
@@ -260,10 +308,16 @@ def _load_geometry():
 
 
 def write_style():
-    """A világos és a sötét stíluslap. True: változott."""
-    # style.css a tartalék, a GTK-téma nevét viselő fájl elsőbbséget élvez (élő témaváltás)
+    """A világos és a sötét stíluslap, valamint a saját elrejtés ikon. True: változott."""
+    # style.css a tartalék, a GTK-téma nevét viselő fájl elsőbbséget élvez (élő témaváltás);
+    # a squeekboard beépített sötét neve kettőspontos (style-Adwaita:dark.css), ezért Linuxon azt is írjuk.
+    dark = build_css("dark")
     changed = _write(os.path.join(style_dir(), "style.css"), build_css("light"))
-    return _write(os.path.join(style_dir(), "style-Adwaita-dark.css"), build_css("dark")) or changed
+    changed |= _write(os.path.join(style_dir(), "style-Adwaita-dark.css"), dark)
+    if os.name != "nt":
+        changed |= _write(os.path.join(style_dir(), "style-Adwaita:dark.css"), dark)
+    changed |= _write(os.path.join(style_dir(), "icons", HIDE_ICON_NAME), HIDE_ICON_SVG)
+    return changed
 
 
 def generate(w, h, factor, name=None):

@@ -1331,8 +1331,8 @@ current=uint32 0
 text-scaling-factor=1.25
 
 [sm/puri/Squeekboard]
-scale-in-horizontal-screen-orientation=1.0
-scale-in-vertical-screen-orientation=0.668
+scale-in-horizontal-screen-orientation=1.11042
+scale-in-vertical-screen-orientation=0.74028
 EOF
 dconf update
 chmod 644 /etc/dconf/db/local 2>/dev/null || true

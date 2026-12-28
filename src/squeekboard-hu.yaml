@@ -1,46 +1,61 @@
-# Magyar billentyűzet (Pi5 Touch Home): minden ékezetes betű az alapnézetben.
-# A squeekboard beépített hu_wide kiosztásából átírva. A gombok méretét (outlines) az
-# osk_layout.py a kijelzőhöz és a változathoz igazítva cseréli le; az itteni csak tartalék.
+# Magyar billentyűzet (Pi5 Touch Home): ötsoros kiosztás számokkal, írásjelekkel és beépített emodzsival.
+# A gombok méretét (outlines) az osk_layout.py a kijelzőhöz és a változathoz igazítva cseréli le;
+# az itteni értékek csak tartalékok.
 ---
 outlines:
-    default:       { width: 44.8,  height: 27 }
-    change-view:   { width: 67.2,  height: 27 }
-    change-view-2: { width: 67.2,  height: 27 }
-    placeholder:   { width: 44.8,  height: 27 }
-    spaceline:     { width: 224.0, height: 27 }
-    spaceline-2:   { width: 156.8, height: 27 }
-    special:       { width: 44.8,  height: 27 }
-    special-2:     { width: 67.2,  height: 27 }
-    change-view-3: { width: 89.6,  height: 27 }
-    special-3:     { width: 89.6,  height: 27 }
-    hide-key:      { width: 44.8,  height: 27 }
+    default:      { width: 40.0,  height: 30 }
+    backspace:    { width: 60.0,  height: 30 }
+    tab:          { width: 100.0, height: 30 }
+    indent:       { width: 20.0,  height: 30 }
+    enter:        { width: 80.0,  height: 30 }
+    shift:        { width: 50.0,  height: 30 }
+    sym-row:      { width: 41.43, height: 30 }
+    change-view:  { width: 60.0,  height: 30 }
+    tab-active:   { width: 60.0,  height: 30 }
+    emoji-key:    { width: 52.0,  height: 30 }
+    emoji-btn:    { width: 40.0,  height: 30 }
+    emoji-active: { width: 40.0,  height: 30 }
+    spaceline:    { width: 230.0, height: 30 }
+    arrow:        { width: 40.0,  height: 30 }
+    hide-key:     { width: 50.0,  height: 30 }
 
 views:
     base:
-        - "q w e r t z u i o p ő ú ö"
-        - "a s d f g h j k l é á ű ü"
-        - "show_upper í y x c v b n m ó BackSpace"
-        - "show_numbers preferences space , . - Return hide_kb"
+        - "0 1 2 3 4 5 6 7 8 9 ö ü ó BackSpace"
+        - "Tab q w e r t z u i o p ő ú"
+        - "indent a s d f g h j k l é á ű Return"
+        - "show_upper í y x c v b n m , . ? - show_upper_r"
+        - "show_symbols show_emoji @ / ! space Left Right hide_kb"
     upper:
-        - "Q W E R T Z U I O P Ő Ú Ö"
-        - "A S D F G H J K L É Á Ű Ü"
-        - "show_upper Í Y X C V B N M Ó BackSpace"
-        - "show_numbers preferences space ? : ! Return hide_kb"
-    numbers:
-        - "-- 1 2 3 4 5 6 7 8 9 0 ²"
-        - "-- @ # € % & - _ + ( ) ³"
-        - "show_symbols ; \" ' : = < > -- BackSpace"
-        - "show_letters show_eschars preferences space_short , . - Return hide_kb"
+        - "§ apos dquot + ! % / = ( ) Ö Ü Ó BackSpace"
+        - "Tab Q W E R T Z U I O P Ő Ú"
+        - "indent A S D F G H J K L É Á Ű Return"
+        - "show_upper Í Y X C V B N M ; : ! _ show_upper_r"
+        - "show_symbols show_emoji @ / ! space Left Right hide_kb"
     symbols:
-        - "-- ~ ` ´ | · √ µ ÷ × ¶ ²"
-        - "-- © ® £ $ ¥ ^ ° * { } ³"
-        - "show_numbers \\ / § π τ [ ] -- BackSpace"
-        - "show_letters show_eschars preferences space_short , . - Return hide_kb"
-    eschars:
-        - "-- -- -- ö ü ó Ö Ü Ó -- -- --"
-        - "-- -- -- í ő ú Í Ő Ú -- -- --"
-        - "show_numbers -- é á ű É Á Ű -- BackSpace"
-        - "show_letters show_eschars preferences space_short , „ “ Return hide_kb"
+        - "0 1 2 3 4 5 6 7 8 9 ² ³ π BackSpace"
+        - "Esc # € $ £ & * % + - = × ÷"
+        - "indent ( ) [ ] { } < > | bslash ~ grave Return"
+        - "s_deg s_caret s_under s_semi s_colon s_dquot s_apos s_ldqu s_rdqu s_ndash s_sect s_copy s_hellip s_bull"
+        - "show_letters show_emoji @ / ! space Left Right hide_kb"
+    emoji_1:
+        - "e001 e002 e003 e004 e005 e006 e007 e008 e009 e010 BackSpace"
+        - "e011 e012 e013 e014 e015 e016 e017 e018 e019 e020 em_p1_cur"
+        - "e021 e022 e023 e024 e025 e026 e027 e028 e029 e030 em_p2"
+        - "e031 e032 e033 e034 e035 e036 e037 e038 e039 e040 em_p3"
+        - "show_letters show_emoji_off @ / ! space Left Right hide_kb"
+    emoji_2:
+        - "e041 e042 e043 e044 e045 e046 e047 e048 e049 e050 BackSpace"
+        - "e051 e052 e053 e054 e055 e056 e057 e058 e059 e060 em_p1"
+        - "e061 e062 e063 e064 e065 e066 e067 e068 e069 e070 em_p2_cur"
+        - "e071 e072 e073 e074 e075 e076 e077 e078 e079 e080 em_p3"
+        - "show_letters show_emoji_off @ / ! space Left Right hide_kb"
+    emoji_3:
+        - "e081 e082 e083 e084 e085 e086 e087 e088 e089 e090 BackSpace"
+        - "e091 e092 e093 e094 e095 e096 e097 e098 e099 e100 em_p1"
+        - "e101 e102 e103 e104 e105 e106 e107 e108 e109 e110 em_p2"
+        - "e111 e112 e113 e114 e115 e116 e117 e118 e119 e120 em_p3_cur"
+        - "show_letters show_emoji_off @ / ! space Left Right hide_kb"
 
 buttons:
     show_upper:
@@ -48,52 +63,234 @@ buttons:
             locking:
                 lock_view: "upper"
                 unlock_view: "base"
-        outline: "change-view-3"
+        outline: "shift"
+        icon: "key-shift"
+    show_upper_r:
+        action:
+            locking:
+                lock_view: "upper"
+                unlock_view: "base"
+        outline: "shift"
         icon: "key-shift"
     BackSpace:
-        outline: "special-3"
+        outline: "backspace"
         icon: "edit-clear-symbolic"
         action: "erase"
-    preferences:
-        action: "show_prefs"
-        outline: "special"
-        icon: "keyboard-mode-symbolic"
-    show_numbers:
+    Tab:
+        outline: "tab"
+        label: "Tab"
+        keysym: "Tab"
+    Esc:
+        outline: "tab"
+        label: "Esc"
+        keysym: "Escape"
+    Return:
+        outline: "enter"
+        icon: "key-enter"
+        keysym: "Return"
+    Left:
+        outline: "arrow"
+        label: "◀"
+        keysym: "Left"
+    Right:
+        outline: "arrow"
+        label: "▶"
+        keysym: "Right"
+    hide_kb:
+        outline: "hide-key"
+        icon: "nav-keyboard-hide-symbolic"
+        keysym: "F24"
+    show_symbols:
         action:
-            set_view: "numbers"
+            set_view: "symbols"
         outline: "change-view"
-        label: "123"
+        label: "#+="
     show_letters:
         action:
             set_view: "base"
         outline: "change-view"
         label: "ABC"
-    show_symbols:
+    show_emoji:
         action:
-            set_view: "symbols"
+            set_view: "emoji_1"
+        outline: "emoji-btn"
+        label: "☺"
+    show_emoji_off:
+        action:
+            set_view: "base"
+        outline: "emoji-active"
+        label: "☺"
+    em_p1:
+        action:
+            set_view: "emoji_1"
         outline: "change-view"
-        label: "*/="
-    show_eschars:
+        label: "😀"
+    em_p1_cur:
         action:
-            locking:
-                lock_view: "eschars"
-                unlock_view: "base"
-        outline: "change-view-2"
-        label: "éá"
+            set_view: "emoji_1"
+        outline: "tab-active"
+        label: "😀"
+    em_p2:
+        action:
+            set_view: "emoji_2"
+        outline: "change-view"
+        label: "👍"
+    em_p2_cur:
+        action:
+            set_view: "emoji_2"
+        outline: "tab-active"
+        label: "👍"
+    em_p3:
+        action:
+            set_view: "emoji_3"
+        outline: "change-view"
+        label: "🍕"
+    em_p3_cur:
+        action:
+            set_view: "emoji_3"
+        outline: "tab-active"
+        label: "🍕"
     space:
         outline: "spaceline"
         text: " "
-    space_short:
-        outline: "spaceline-2"
-        text: " "
-    Return:
-        outline: "special-2"
-        icon: "key-enter"
-        keysym: "Return"
-    hide_kb:
-        outline: "hide-key"
-        icon: "pan-down-symbolic"
-        keysym: "F24"
-    --:
-        outline: "placeholder"
+    indent:
+        outline: "indent"
         text: ""
+    apos:     { outline: "default", text: "'" }
+    dquot:    { outline: "default", text: '"' }
+    bslash:   { outline: "default", text: "\\" }
+    grave:    { outline: "default", text: "`" }
+    s_deg:    { outline: "sym-row", text: "°" }
+    s_caret:  { outline: "sym-row", text: "^" }
+    s_under:  { outline: "sym-row", text: "_" }
+    s_semi:   { outline: "sym-row", text: ";" }
+    s_colon:  { outline: "sym-row", text: ":" }
+    s_dquot:  { outline: "sym-row", text: '"' }
+    s_apos:   { outline: "sym-row", text: "'" }
+    s_ldqu:   { outline: "sym-row", text: "„" }
+    s_rdqu:   { outline: "sym-row", text: "”" }
+    s_ndash:  { outline: "sym-row", text: "–" }
+    s_sect:   { outline: "sym-row", text: "§" }
+    s_copy:   { outline: "sym-row", text: "©" }
+    s_hellip: { outline: "sym-row", text: "…" }
+    s_bull:   { outline: "sym-row", text: "•" }
+    e001: { outline: "emoji-key", label: "😀", text: "😀" }
+    e002: { outline: "emoji-key", label: "😃", text: "😃" }
+    e003: { outline: "emoji-key", label: "😄", text: "😄" }
+    e004: { outline: "emoji-key", label: "😁", text: "😁" }
+    e005: { outline: "emoji-key", label: "😆", text: "😆" }
+    e006: { outline: "emoji-key", label: "😅", text: "😅" }
+    e007: { outline: "emoji-key", label: "😂", text: "😂" }
+    e008: { outline: "emoji-key", label: "🤣", text: "🤣" }
+    e009: { outline: "emoji-key", label: "😊", text: "😊" }
+    e010: { outline: "emoji-key", label: "😉", text: "😉" }
+    e011: { outline: "emoji-key", label: "😍", text: "😍" }
+    e012: { outline: "emoji-key", label: "🥰", text: "🥰" }
+    e013: { outline: "emoji-key", label: "😘", text: "😘" }
+    e014: { outline: "emoji-key", label: "😋", text: "😋" }
+    e015: { outline: "emoji-key", label: "😛", text: "😛" }
+    e016: { outline: "emoji-key", label: "😜", text: "😜" }
+    e017: { outline: "emoji-key", label: "🤪", text: "🤪" }
+    e018: { outline: "emoji-key", label: "😎", text: "😎" }
+    e019: { outline: "emoji-key", label: "🤩", text: "🤩" }
+    e020: { outline: "emoji-key", label: "🥳", text: "🥳" }
+    e021: { outline: "emoji-key", label: "🤔", text: "🤔" }
+    e022: { outline: "emoji-key", label: "🤨", text: "🤨" }
+    e023: { outline: "emoji-key", label: "😐", text: "😐" }
+    e024: { outline: "emoji-key", label: "😶", text: "😶" }
+    e025: { outline: "emoji-key", label: "🙄", text: "🙄" }
+    e026: { outline: "emoji-key", label: "😏", text: "😏" }
+    e027: { outline: "emoji-key", label: "😮", text: "😮" }
+    e028: { outline: "emoji-key", label: "😲", text: "😲" }
+    e029: { outline: "emoji-key", label: "😳", text: "😳" }
+    e030: { outline: "emoji-key", label: "🥺", text: "🥺" }
+    e031: { outline: "emoji-key", label: "😢", text: "😢" }
+    e032: { outline: "emoji-key", label: "😭", text: "😭" }
+    e033: { outline: "emoji-key", label: "😤", text: "😤" }
+    e034: { outline: "emoji-key", label: "😠", text: "😠" }
+    e035: { outline: "emoji-key", label: "😡", text: "😡" }
+    e036: { outline: "emoji-key", label: "😱", text: "😱" }
+    e037: { outline: "emoji-key", label: "😴", text: "😴" }
+    e038: { outline: "emoji-key", label: "🤒", text: "🤒" }
+    e039: { outline: "emoji-key", label: "🤢", text: "🤢" }
+    e040: { outline: "emoji-key", label: "😈", text: "😈" }
+    e041: { outline: "emoji-key", label: "👍", text: "👍" }
+    e042: { outline: "emoji-key", label: "👎", text: "👎" }
+    e043: { outline: "emoji-key", label: "👏", text: "👏" }
+    e044: { outline: "emoji-key", label: "🙌", text: "🙌" }
+    e045: { outline: "emoji-key", label: "🤝", text: "🤝" }
+    e046: { outline: "emoji-key", label: "🙏", text: "🙏" }
+    e047: { outline: "emoji-key", label: "👋", text: "👋" }
+    e048: { outline: "emoji-key", label: "🤞", text: "🤞" }
+    e049: { outline: "emoji-key", label: "👌", text: "👌" }
+    e050: { outline: "emoji-key", label: "💪", text: "💪" }
+    e051: { outline: "emoji-key", label: "💗", text: "💗" }
+    e052: { outline: "emoji-key", label: "🧡", text: "🧡" }
+    e053: { outline: "emoji-key", label: "💛", text: "💛" }
+    e054: { outline: "emoji-key", label: "💚", text: "💚" }
+    e055: { outline: "emoji-key", label: "💙", text: "💙" }
+    e056: { outline: "emoji-key", label: "💜", text: "💜" }
+    e057: { outline: "emoji-key", label: "🖤", text: "🖤" }
+    e058: { outline: "emoji-key", label: "💔", text: "💔" }
+    e059: { outline: "emoji-key", label: "💕", text: "💕" }
+    e060: { outline: "emoji-key", label: "💖", text: "💖" }
+    e061: { outline: "emoji-key", label: "🎉", text: "🎉" }
+    e062: { outline: "emoji-key", label: "🎊", text: "🎊" }
+    e063: { outline: "emoji-key", label: "🎈", text: "🎈" }
+    e064: { outline: "emoji-key", label: "🎁", text: "🎁" }
+    e065: { outline: "emoji-key", label: "🎂", text: "🎂" }
+    e066: { outline: "emoji-key", label: "🎄", text: "🎄" }
+    e067: { outline: "emoji-key", label: "🎃", text: "🎃" }
+    e068: { outline: "emoji-key", label: "🎆", text: "🎆" }
+    e069: { outline: "emoji-key", label: "✨", text: "✨" }
+    e070: { outline: "emoji-key", label: "🌟", text: "🌟" }
+    e071: { outline: "emoji-key", label: "🔥", text: "🔥" }
+    e072: { outline: "emoji-key", label: "💯", text: "💯" }
+    e073: { outline: "emoji-key", label: "✅", text: "✅" }
+    e074: { outline: "emoji-key", label: "❌", text: "❌" }
+    e075: { outline: "emoji-key", label: "🚨", text: "🚨" }
+    e076: { outline: "emoji-key", label: "❓", text: "❓" }
+    e077: { outline: "emoji-key", label: "❗", text: "❗" }
+    e078: { outline: "emoji-key", label: "💡", text: "💡" }
+    e079: { outline: "emoji-key", label: "🎵", text: "🎵" }
+    e080: { outline: "emoji-key", label: "🏠", text: "🏠" }
+    e081: { outline: "emoji-key", label: "🍎", text: "🍎" }
+    e082: { outline: "emoji-key", label: "🍐", text: "🍐" }
+    e083: { outline: "emoji-key", label: "🍊", text: "🍊" }
+    e084: { outline: "emoji-key", label: "🍋", text: "🍋" }
+    e085: { outline: "emoji-key", label: "🍌", text: "🍌" }
+    e086: { outline: "emoji-key", label: "🍓", text: "🍓" }
+    e087: { outline: "emoji-key", label: "🍇", text: "🍇" }
+    e088: { outline: "emoji-key", label: "🍒", text: "🍒" }
+    e089: { outline: "emoji-key", label: "🍑", text: "🍑" }
+    e090: { outline: "emoji-key", label: "🍅", text: "🍅" }
+    e091: { outline: "emoji-key", label: "🍞", text: "🍞" }
+    e092: { outline: "emoji-key", label: "🧀", text: "🧀" }
+    e093: { outline: "emoji-key", label: "🥚", text: "🥚" }
+    e094: { outline: "emoji-key", label: "🍗", text: "🍗" }
+    e095: { outline: "emoji-key", label: "🍕", text: "🍕" }
+    e096: { outline: "emoji-key", label: "🍔", text: "🍔" }
+    e097: { outline: "emoji-key", label: "🍝", text: "🍝" }
+    e098: { outline: "emoji-key", label: "🍲", text: "🍲" }
+    e099: { outline: "emoji-key", label: "🥗", text: "🥗" }
+    e100: { outline: "emoji-key", label: "🍰", text: "🍰" }
+    e101: { outline: "emoji-key", label: "☕", text: "☕" }
+    e102: { outline: "emoji-key", label: "🍵", text: "🍵" }
+    e103: { outline: "emoji-key", label: "🍺", text: "🍺" }
+    e104: { outline: "emoji-key", label: "🍷", text: "🍷" }
+    e105: { outline: "emoji-key", label: "🐶", text: "🐶" }
+    e106: { outline: "emoji-key", label: "🐱", text: "🐱" }
+    e107: { outline: "emoji-key", label: "🐰", text: "🐰" }
+    e108: { outline: "emoji-key", label: "🐻", text: "🐻" }
+    e109: { outline: "emoji-key", label: "🦊", text: "🦊" }
+    e110: { outline: "emoji-key", label: "🐼", text: "🐼" }
+    e111: { outline: "emoji-key", label: "🐦", text: "🐦" }
+    e112: { outline: "emoji-key", label: "🐟", text: "🐟" }
+    e113: { outline: "emoji-key", label: "🦋", text: "🦋" }
+    e114: { outline: "emoji-key", label: "🌸", text: "🌸" }
+    e115: { outline: "emoji-key", label: "🍀", text: "🍀" }
+    e116: { outline: "emoji-key", label: "🌞", text: "🌞" }
+    e117: { outline: "emoji-key", label: "⛅", text: "⛅" }
+    e118: { outline: "emoji-key", label: "🌧", text: "🌧" }
+    e119: { outline: "emoji-key", label: "⚡", text: "⚡" }
+    e120: { outline: "emoji-key", label: "🌈", text: "🌈" }
