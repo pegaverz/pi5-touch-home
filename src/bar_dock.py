@@ -133,9 +133,8 @@ def _android_pkg_of(app_id, active_pkg=""):
 
 
 def _hidden_android_pkgs():
-    if pth_android is not None and hasattr(pth_android, "HIDDEN_INTERNAL_PACKAGES"):
-        return set(pth_android.HIDDEN_INTERNAL_PACKAGES)
-    return set(_FALLBACK_HIDDEN_ANDROID)
+    extra = getattr(pth_android, "HIDDEN_INTERNAL_PACKAGES", ()) if pth_android is not None else ()
+    return set(_FALLBACK_HIDDEN_ANDROID) | set(extra)
 
 
 def unpinned_running(tiles, cfg, wins, front, android_pkg="", open_pkgs=None):
@@ -401,7 +400,7 @@ class Dock:
         """Hány kitűzetlen futó app fér ki a mostani kijelző- és sávbeállítással."""
         mon_fn = getattr(self.app, "_current_monitor_size", None)
         w, h = mon_fn() if callable(mon_fn) else (1280, 720)
-        if pth_design is not None and pth_ds is not None:
+        if pth_design is not None and hasattr(pth_ds, "current_ui_scale"):
             factor = pth_design.dp_factor(pth_ds.current_ui_scale())
             bar_h = pth_ds.dp(pth_design.SIZE["wb_height"])
         else:
