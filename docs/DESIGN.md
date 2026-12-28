@@ -681,6 +681,7 @@ Minden régi `theme.py` / `.modal-panel` / `.mono` felugró ablak (`TileContextM
     - *Egy mozdulat, egy művelet:* a mozdulat elhasználtnak számít (`bar_touch.note_spent`), a `lisgd` elengedéskor indított `nav.py` parancsa az indulási ideje alapján eldobja magát (`gesture_spent`).
     - *Élő kép nélkül* (kikapcsolt animáció, processzoros rajz, késő kép, Kezdőlap) az Appváltó a szokásos módján nyílik. Nyitott panelnél, képkeretnél, takarítási zárnál, első indításkor és betöltés közben a megállás semmit nem tesz.
     - *Teljes képernyős app fölött* az Appváltó az alsó sáv helyét is kitölti.
+    - *Az Appváltóban* a szélsávból befelé húzott ujj a Visszáé, nem a kártyasoré (`is_edge_pull`): a görgetése közben a Vissza nem lépne.
   - **Egér (VNC):** a sávról húzott egeret a `bar.py` adja át (`pull`), a Kezdőlap ugyanazt teszi vele, mint az ujjal. Gesztusoknál a két szélen `2` képpontos csík (`fullscreen_edge.py`) fogja a befelé húzást; panel nyílásakor újra legfelülre kerül.
   - **Melyik csempéé az ablak (`running_apps.tile_rank`):** pontos azonosító, azonos app, névminta; ezen belül a hosszabb nyer. A címből lett mintánál a gépnév egésze számít. Próba: `tests/gesture_probe.py`.
 - **Későbbi körök (tervezett sorrend):** 2. Gyorsbeállítások központ + Most szól + rendszer-pirula + takarítási zár; 3. Appváltó kártyás áttekintő + ablakfejléc + osztó + app újraindítás; 4. Egységes kereső, auto-visszatérés a Kezdőlapra, szövegméret, érintési hang + lenyomás-effekt, indítóképernyő.

@@ -13,6 +13,7 @@ import threading
 import time
 
 import android as pth_android
+import bar_touch as pth_bar_touch
 import close_question as pth_close
 import event_log as pth_event_log
 import running_apps as pth_running
@@ -28,7 +29,6 @@ try:
     gi.require_version("Gdk", "4.0")
     from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
     import app_icons as pth_app_icons  # noqa: E402
-    import bar_touch as pth_bar_touch  # noqa: E402
     import design as pth_design  # noqa: E402
     import ds as pth_ds  # noqa: E402
     import waybar_nav as pth_waybar_nav  # noqa: E402
@@ -470,6 +470,13 @@ def build_window_entries(windows, cfg=None, android_active_pkg=None, android_ope
     return out
 
 
+def is_edge_pull(x, dx, dy, width, k=1.0):
+    """A bal vagy jobb szélsávból (`bar_touch.GESTURE_ZONE`) befelé, inkább vízszintesen indult húzás. `k`: egy egység képpontban."""
+    zone = pth_bar_touch.GESTURE_ZONE * k
+    inward = dx if x <= zone else -dx if x >= width - zone else 0
+    return inward > 3 and inward > abs(dy)
+
+
 def entry_kind_label(entry):
     """Kis platform-címke a kártya fejlécébe: 'Android' | 'Web' | 'Linux'."""
     if (entry or {}).get("app_kind") == "android":
@@ -721,6 +728,11 @@ class AppSwitcher:
         )
         self.scroll.set_kinetic_scrolling(True)
         self.scroll.get_hadjustment().connect("value-changed", lambda *_a: pth_ds.note_h_drag())
+        # A szélről befelé húzott ujj a Visszáé, a kártyasor ne vegye át (a görgetése közben a Vissza nem lép)
+        edge = Gtk.GestureDrag()
+        edge.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        edge.connect("drag-update", self._on_edge_drag)
+        self.panel.add_controller(edge)
 
         # Belső központosító keret: 1–2 kártyánál középre igazít, 3+-nál balról indul és görgethető
         self.row_wrap = Gtk.Box(
@@ -819,6 +831,11 @@ class AppSwitcher:
                     return
             ch = ch.get_next_sibling()
         self.close()
+
+    def _on_edge_drag(self, gesture, dx, dy):
+        _ok, x, _y = gesture.get_start_point()
+        if is_edge_pull(x, dx, dy, self.panel.get_width(), self.app._current_monitor_size()[1] / 720.0):
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
 
     def _paint_colors(self):
         theme = self.app.current_ds_theme()

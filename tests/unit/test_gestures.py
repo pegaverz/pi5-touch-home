@@ -461,6 +461,18 @@ class MouseEdgeTest(unittest.TestCase):
         self.assertFalse(back("left", 100, 0, 1.5), "nagyobb kijelzőn arányosan több kell")
 
 
+class SwitcherEdgeTest(unittest.TestCase):
+    """A kártyasor fölött is Vissza a szélről húzás: különben gombok nélkül nem lehetne kilépni."""
+
+    def test_edge_belongs_to_back(self):
+        pull = app_switcher.is_edge_pull
+        for x, dx in ((4, 10), (50, 5), (1276, -10), (1231, -5)):
+            self.assertTrue(pull(x, dx, 1, 1280), (x, dx))
+        for x, dx, dy in ((4, -10, 0), (4, 2, 0), (4, 6, 20), (300, 40, 0), (640, -40, 0), (1276, 10, 0)):
+            self.assertFalse(pull(x, dx, dy, 1280), (x, dx, dy))
+        self.assertTrue(pull(74, 10, 0, 1920, 1.5))
+
+
 class NoCloseButtonTest(unittest.TestCase):
     """A sávon nincs X: a billentyűzet nyitott gombja sem az."""
 
