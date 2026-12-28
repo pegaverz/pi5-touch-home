@@ -571,7 +571,7 @@ class AppsPage:
     def _sync_running(self):
         """A futó appok jele az ablakfigyelő mostani listájából, külön folyamat nélkül."""
         wins = getattr(self.app, "_toplevel_monitor_wins", None)
-        if isinstance(wins, list) and wins:
+        if isinstance(wins, list):
             self.app._toplevels = [(str(w.get("app_id") or ""), str(w.get("title") or "")) for w in wins]
             self.app._android_active_pkg = (pth_android.get_runtime_state() or {}).get("package")
         self.app.apply_running_states(animate=False)

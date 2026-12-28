@@ -1,153 +1,46 @@
 # Változásnapló
 
-## v0.7.0 – tervezett
+## v0.7.0 – 2026-12-28
 
-### Új kinézet
-- **Nyugodt, semleges alap:** a Kezdőlap gombjai, az alsó sáv, az ablakok fejléce, a panelek, a Beállítások és a billentyűzet ugyanazokat a szürkéket kapta, nappal világosat, este majdnem feketét. A felületek síkok: nincs derengés, színes fény és színátmenet.
-- **Öt kiemelőszín:** *Megjelenés › Kiemelés*. Fekete-fehér (ez az alap), bordó, kobalt, petrol és szilva. Ami be van kapcsolva vagy ki van választva, teljesen kitöltődik vele. Koppintásra minden azonnal átvált, az alsó sáv, az ablakok fejléce és a billentyűzet is.
-- **A veszélyes gombokon ikon is van**, így a piros a bordó mellett sem keverhető össze. A figyelmeztetés citromsárga.
-- **Égbolt háttér:** az óra ege és dombjai az egész Kezdőlapon. Napkeltekor kivilágosodik, este vörösödik, éjjel csillagos, mindig a valódi napállás szerint. Ez az új alapértelmezett; a többi beépített és a saját képed megmarad a *Megjelenés* lapon.
-- **Appok a dombon:** az alsó doboz eltűnt, az ikonok nagyobbak, és a tájon állnak. A futó app alatt rövid fehér vonal áll. Saját képnél a kép alja lágyan sötétedik, így a nevek szinte fehér fotón is olvashatók.
+### Kezdőlap és óra időjárással
+- **Widgetes Kezdőlap:** az óra, az időjárás és az időzítő helyén egy 8 × 4 kockás rács van, amelyet ujjal rendezhetsz be (hosszú nyomás: mozgatás, átméretezés, eltávolítás, tálca, több oldal).
+- **Óra a tájon, időjárással:** az idő és a dátum a dombok fölött áll; a nap és a valódi fázisú hold az égen jár, este csillagokkal. Home Assistanttal a kinti időjárás (felhő, eső, hó, köd, villámlás) és a hőfok is megjelenik rajta. Rákoppintva kinyílik a 12 órás görbe és az 5 napos előrejelzés (*Szolgáltatások › Home Assistant › Időjárás*).
+- **Égbolt háttér és appsor a dombon:** a napszakot követő égbolt és dombok az egész Kezdőlapon (új alapértelmezett; a többi háttérkép és a saját fotók megmaradnak). Az ikonok doboz nélkül, nagyobb méretben állnak a tájon, a futó app alatt rövid fehér vonallal.
+- **Élő és takarékos háttér:** a Kezdőlap él, amikor látszik belőle valami (felhúzásnál, panelek mögött), de app mögött, képkeretnél és alvó kijelzőnél teljesen pihen.
 
-### Kezdőlap
-- **Widgetek a Kezdőlapon:** a nagy óra, az időjárás és az időzítő helyén mostantól egy 8 × 4 kockás rács van, amelyet te rendezel be. Az első widget az óra, a többi sorban követi.
-- **Óra:** az idő és a dátum egy tájon áll: a szám a dombokon, fölötte szabad az ég. A nap a valódi helyén jár, reggel a dombok mögül jön fel, este vörösen lemegy, éjjel csillagok vannak. A hold alakja a valódi holdfázis, a déli féltekén tükrözve. A nap és a hold sosem kerül a szám vagy a dátum mögé, akármekkora az óra: 2 × 1 kockától a teljes rácsig bármilyen lehet.
-- **Időjárás az órában, a Home Assistantból:** az óra ege azt mutatja, ami kint van: felhő, eső, hó, köd vagy villámlás, és kiírja az időjárást a hőfokkal. A csapadék és a köd mozog, amíg az óra látszik. Ha nincs Home Assistant, vagy nincs benne időjárás, az óra ugyanolyan marad, mint nélküle.
-- **Az időjárás részletei:** az órára koppintva kinő belőle egy ablak a következő 12 óra görbéjével és öt nappal, alatta szél, pára, csapadék esélye, napkelte, napnyugta és a hold állapota. Csak az látszik benne, amit a forrás megad.
-- **Honnan jöjjön:** *Szolgáltatások › Home Assistant › Időjárás*. A forrás alapból az otthonod időjárása, de választhatsz másikat, vagy kikapcsolhatod. Ha megadod a kinti hőmérőt (ez ugyanaz, mint a Hőmérséklet lapon), az óra annak a hőfokát írja ki.
-- **Rendezés ujjal:** tartsd rajta az ujjad fél másodpercig. A widgetet húzva viszed, a többi félrecsúszik előle; a jobb alsó fogantyúval átméretezed, az X-szel leveszed. Alul a tálcából újat tehetsz fel, az „Alaphelyzet” visszaadja az eredetit.
-- **Több oldal:** legfeljebb öt, oldalra húzva lapozhatsz. Az üres oldal magától eltűnik, a Kezdőlap gomb az elsőre visz.
-- **Folyamatos nyitás:** az időjárás ablaka egyetlen mozdulattal nő ki az órából, és húzódik vissza bele. Semmi nem nyúlik meg és nem élesedik ki utólag; a köd, az eső és a hó már az első képkockától rajta van (ha késik, 0,1 mp után nélküle indul, és 0,3 mp alatt úszik be), a kártyán pedig időjárás-váltáskor az éggel együtt úszik át. Mozgás közben koppintva onnan fordul vissza, ahol tart.
-- **Élő háttér:** a Kezdőlap mindig él, amikor látszik belőle valami: az app felhúzása és lerakása közben, a Gyorsbeállítások, a hangerő vagy az Appváltó mögött, és lapozás közben is. App mögött, képkeretnél és alvó kijelzőnél teljesen áll, így nem fogyaszt.
-- **Az első lapozás sem akad:** a szomszéd oldalak előre elkészülnek.
-- **Az időzítő kártyája** csak akkor látszik, ha fut vagy épp lejárt. Új időzítőt a Gyorsbeállítások *Időzítő* csempéjéről indíthatsz; a képkeret időjárása megmaradt.
-- **Az időzítő pontos marad, ha a gép órája átáll:** bekapcsolás után az óra a hálózatról áll be; egy korán indított időzítő ettől eddig azonnal megszólalhatott vagy órákat csúszhatott. A „kész” időpont az új órához igazodik.
+### Otthon ablak (Home Assistant)
+- **Közvetlen kapcsolat a lakás eszközeivel:** a *Szolgáltatások › Home Assistant* lapon megadott címmel és védett kulccsal minden eszköz magától betöltődik és élőben frissül. Az alsó sáv Otthon gombján riasztás (víz, füst, gáz), nyitott ajtó/ablak vagy az égő lámpák száma látszik.
+- **Otthon ablak bármelyik app fölött:** balra a Kedvencek és a szobák, jobbra az eszközök nagy csempéken. Egy koppintás kapcsol, a redőny megáll, a zár és a kapu (és bármely megjelölt eszköz) megerősítést kér; a lámpák egy gombbal lekapcsolhatók.
+- **Valódi színek és részletablak:** a lámpa a saját fényszínével és fényerejével világít, a klíma az üzemmódjáéval (hűtés, fűtés, szárítás, szellőzés), minden más a kiemelőszínnel. A részletablakban fényerő, fényszín, redőny, klíma, porszívó, ventilátor és érzékelők érhetők el; a csoportok tagjai külön is kapcsolhatók.
+- **Hőmérséklet-oldal és napi görbe:** minden szoba a saját hőfokán áll, alul 6, 12 vagy 24 órás lejátszható idősávval és kinti hőfokkal. Egy szobára koppintva kinyílik a napi hőmérséklet- és páratartalom-görbe (*Szolgáltatások › Home Assistant › Hőmérséklet*).
+- **Kedvencek, rendezés és kizárás:** a *Szolgáltatások › Home Assistant › Eszközök* lapon csillagozhatsz, elrejthetsz és szobát zárhatsz ki; az Otthon ablakban a csempék ujjal rendezhetők, és megadható a kijelző saját szobája is.
 
-### Ablakok
-- **Működik a kisebb ablak gombja:** a fejléc harmadik gombja a képernyő kétharmadára teszi az ablakot, középre, újabb koppintásra vissza teljes méretre. Ha elhúzod vagy átméretezed, legközelebb azt a méretet és helyet kapod vissza. A fejléc közepét lehúzva ugyanígy kisebb lesz.
-- **A kis ablak megtartja a méretét** lerakás, billentyűzet és osztott nézet után is, és lerakáskor azonnal eltűnik.
-- **Folyamatos méretváltás:** a kisebb ablak és a teljes méret között az ablak négy oldala egyszerre, simán mozog, a fejléce közben nem nyúlik. Ha mozgás közben újra megnyomod a gombot, onnan fordul vissza, ahol tart.
-- **Folyamatos osztott nézet:** az ablak összehúzódik a saját felére, a párja a mostani helyéről átmegy a másikra, vagy ha takarva volt, halványból előjön. Ugyanígy mozog a két ablak cseréje, a 30, 50 és 70 százalékos arány, és az is, amikor az egyik ablak bezárul vagy lekerül, és a másik teljes méretre nő. Az újranyitott pár a helyén, halványból jön elő.
-- **Folyamatos teljes képernyő:** a linuxos ablak a helyéről nő a teljes képernyőre, a fejléce és az alsó sáv közben kiúszik; visszafelé ugyanígy.
-- **A teljes képernyőről a Kezdőlapra lépve** az osztott pár lerakva marad, nem jön vissza magától.
-- **A kis ablak is a csempéjébe repül:** lerakáskor a saját helyéről és méretéből indul, felhúzáskor követi az ujjad, újranyitáskor pedig a csempéből a saját helyére nő ki. Bezáráskor helyben tűnik el.
-- **Nincs színes csík az Android-appok fejlécén**, és kilépéskor a fejléc egy képpontot sem ugrik.
+### Új gyorspanel, időzítő és felső sáv
+- **Új gyorspanel:** felül a zene a borítójával (ha szól), alatta 6 nagy csempe, majd a teljes szélességben húzható hangerő- és fényerő-csúszka (némítás és sötét mód gombbal), legalul a kikapcsoló menü, a dátum és a Beállítások gomb.
+- **WiFi, Bluetooth, Hang és Megjelenés a gyorspanelen:** a csempékre koppintva a panelen belül nyílnak a listák, egy koppintással csatlakozhatsz, és új WiFi jelszavát is itt adhatod meg.
+- **Időzítő bármelyik appból:** a Gyorsbeállítások új csempéje két tekerhető dobos időzítőt nyit (gyorsgombokkal, kattogással, +1/+5 perc gombbal). Az időzítő kártyája a Kezdőlapon csak futás vagy lejárat közben látszik, és pontos marad óraátállításkor is.
+- **Beszédes felső sáv:** a WiFi, a csatlakozott Bluetooth és a hangerő kapszulákban látszik; a *Kezdőlap › Felső sáv* lapon opcionális processzor-grafikon kapcsolható be. A Beállítások és a Kikapcsolás gomb átkerült a gyorspanelbe.
 
-### Alsó sáv
-- **Új alsó sáv:** a gombok kerek buborékokban ülnek, koppintásra azonnal benyomódnak, és a panelek érezhetően gyorsabban nyílnak. A nyitott panel gombja a kiemelőszínnel telik meg.
-- **Idő és kapcsolatok a sávon:** a jobb szélén mindig látszik az idő, a WiFi ereje vagy a kábel, a csatlakozott Bluetooth, a némítás, és egy pötty, ha van frissítés. Ide koppintva nyílik a gyorspanel.
-- **Összes app panel:** a sáv középső gombja a futó app fölött nyitja ki az appjaidat, az app közben a helyén marad. Kereső és szűrő van benne, hosszú nyomásra a Kezdőlapra tűzheted az appot. A Kezdőlapon felfelé húzva az ujjadat követve jön elő. A régi, teljes képernyős oldal megszűnt. Az ikonok alatt világosban alig látszó árnyék van, sötétben semmi, a futó app vonala olyan, mint az alsó sávon.
-- **App indítása bárhonnan:** a panelről indítva egyik appból a másikba nem villan be a Kezdőlap; a lerakott app a csempéjéből vagy a panelen lévő ikonjából nő ki.
-- **Appok az alsó sávon:** *Megjelenés › Navigációs sáv*, alapból ki van kapcsolva. Az appsor a Kezdőlapról az alsó sávra kerül, így app fölött is kéznél van, a Kezdőlapon pedig több hely jut a widgeteknek. A logó és az appok egyetlen közös buborékban állnak, amely be- és kikapcsoláskor a logóból nyílik szét és oda húzódik össze. Koppintásra az app elindul vagy előjön, ha elöl van, lekerül; hosszú nyomásra a menüje jön. A futó app alatt kis vonal van, az elöl lévőé hosszabb. Az appok az ikonjukból nőnek ki, és oda húzódnak vissza. Ami nem fér ki, az az Összes appban van.
-- **Két elrendezés:** *Megjelenés › Navigációs sáv*: Gombok jobbra (ez az alap) vagy Gombok balra. A régi beállításod magától átkerül: a Balból Gombok balra lesz, a Középből és a Jobbból Gombok jobbra.
-- **Kevesebb memória, külön folyamat:** a sáv akkor is a helyén marad, ha a Kezdőlap újraindul. Ha a sávval baj van, magától a régi indul el helyette, akkor is, ha csak lassan, de újra és újra leáll.
-- **Nincs app-bezáró X az alsó sávon:** az appot a fejlécben és az Appváltóban zárhatod be. A nyitott billentyűzet gombja sem X többé, hanem billentyűzet, alatta lefelé mutató nyíllal.
-- **Felhúzás és megállás = Appváltó:** ha az alulról felhúzott ujj félúton megáll, az Appváltó jön elő, és az app képe egyetlen mozgással a saját kártyájába simul. Az app közben fut tovább; mellé koppintva ott folytatod. Megállás nélkül elengedve továbbra is a Kezdőlap jön.
-- **Gombok vagy Gesztusok:** *Megjelenés › Navigációs sáv*. Gesztusoknál a Vissza, a Kezdőlap és az Appváltó gombja eltűnik a sávról, a helyét az appok kapják. Alapból a gombok maradnak, és érintőképernyő nélkül maguktól visszajönnek.
-- **Egérrel is (VNC):** a sávról felfelé húzva Kezdőlap, megállva Appváltó; Gesztusoknál a két szélről befelé húzva Vissza.
-- **Az óra a sávon percre pontos:** a percfordulón néha az előző percet rajzolta ki, és az a következő percig kint maradt.
-- **Az Appváltóban minden Android-app a saját képével látszik:** a háttérben lévő app kártyájára az épp elöl lévő képe kerülhetett. Amíg egy appról nincs saját kép, az ikonja látszik.
-- **A futó app jele mindig a jó ikonon van:** ha egy app neve vagy címe benne van egy másikéban, a jel és a mozgás is a pontosan egyezőé.
+### Saját alsó sáv, Összes app panel és gesztusok
+- **Új, külön folyamatban futó alsó sáv:** kerek buborékos gombok, gyorsabb panelnyitás, jobb szélen az órával és a kapcsolati ikonokkal. Baj esetén magától a régi sáv indul el tartaléknak. A bezáró X kikerült a sávról (az appot a fejlécben és az Appváltóban zárhatod be); nyitott billentyűzetnél a billentyűzet-gomb lefelé nyilat mutat.
+- **Összes app panel:** a középső gombra vagy a Kezdőlapon felfelé húzva az app fölött nyílik ki, keresővel, szűrővel és kitűzéssel; a régi teljes képernyős oldal megszűnt.
+- **Appok az alsó sávon:** *Megjelenés › Navigációs sáv* (alapból kikapcsolva). Az appsor a Kezdőlapról a sávra költözik, egy közös buborékba a logóval, így minden app fölött kéznél van.
+- **Gombok vagy Gesztusok, két elrendezés:** *Megjelenés › Navigációs sáv* (Gombok jobbra / Gombok balra). Gesztusoknál a navigációs gombok eltűnnek, és alulról felhúzva Kezdőlap, felhúzva-megállva Appváltó, a szélekről befelé húzva Vissza működik – egérrel (VNC) is.
 
-### Gyorsbeállítások
-- **Új elrendezés:** felül a hangerő és a fényerő, alatta hat nagy gomb, legalul a zene a borítójával. A legnagyobb felületméretnél is elfér görgetés nélkül.
-- **Biztonságosabb borítókép:** a letöltés átirányítása nem vezethet a helyi hálózatra, a túl nagy vagy sérült kép egyszerűen kimarad.
-- **Új csúszka:** egyetlen nagy tömb, bárhol megfogod és húzod, vagy odakoppintasz, ahová szeretnéd. Az ikonjára koppintva a hang elnémul, majd visszajön. Ugyanez a csúszka van a hangerő-panelen és a Beállításokban is.
+### Mozgó ablakok
+- **Kisebb ablak gomb:** a fejléc harmadik gombja (vagy a fejléc közepének lehúzása) a képernyő kétharmadára teszi az ablakot, és megjegyzi a méretét és a helyét.
+- **Folyamatos ablakmozgások:** a kisebb és teljes méret váltása, az osztott nézet (30/50/70%, csere, kilépés), a teljes képernyő és a lerakás is simán, a helyéről a helyére mozog. A Lerakás gomb és a kis ablak is élő képpel a saját csempéjébe repül.
 
-### Beállítások
-- **A sáv billentyűzet-gombja nyitott billentyűzetnél nem zárja be a panelt:** ha az Összes appban, a gyorspanel WiFi-jelszó lapján vagy az Otthon ablakban nyitva a billentyűzet, a sáv billentyűzet-gombja (és dupla koppintása is) csak a billentyűzetet csukja be, a panel visszacsúszik a helyére és a beírt szöveg megmarad.
-- **Bezáró X gomb a Beállítások jobb felső sarkában:** kerek, 44 dp-s semleges gomb nagy érintési hellyel a sarokig; aloldalról is egyből a Kezdőlapra visz, a nyitott billentyűzetet bezárja, lapváltáskor nem mozdul, dupla koppintásra sem indít el semmit a Kezdőlapon.
-- **Saját logó a Névjegyben, az első indításnál, a GitHub-oldalon és az „Összes app” gombján:** háztetős π betű ponttal, minden méretben élesen; az alsó sáv gombján zártan `fg` vonallal és kiemelőszínű ponttal, nyitott panelnél `on_fg`-vel, a Kezdőlap „Összes app” csempéjén fehérrel.
-- **Frissítés után magától az új változat fut:** akkor is, ha a frissítést nem a *Frissítés* oldalról indították. Ha épp egy app van elöl, megvárja, amíg újra a Kezdőlap látszik.
-- **A billentyűzet nem ugrik elő színváltáskor:** sem a kiemelés, sem más megjelenési beállítás, sem frissítés nem nyitja ki magától, és a nyitottat sem csukja be. Csak a szövegmezőre koppintás és a billentyűzet gombja nyitja.
-- **Kevesebb memória hosszú használat után:** az Otthon ablak, a részletablakok és az óra ablaka minden nyitáskor, a gyorspanel és a Beállítások minden lapváltáskor bent hagyott egy keveset, ez megszűnt. A Beállítások lapjai is egymás mellett csúsznak.
-- **App mögött a Kezdőlap teljesen pihen:** az órája és a lekérdezései csak addig járnak, amíg látszik; visszatéréskor azonnal friss.
-- **Visszalépéskor friss az előző lap:** ha egy aloldalon változtatsz valamit, a sor értéke az előző lapon rögtön a helyes, minden kategóriában. A görgetés és a félbehagyott szöveg megmarad.
-- **Színváltás mindenhol:** az Otthon ablak még meg nem nyitott szobáiban is azonnal az új kiemelőszín áll, és automatikus témaváltáskor a nyitott *Eszközök* lap csillagai is átszíneződnek.
-- **Első indításkor a jelszó rögtön írható:** jelszavas WiFi kiválasztásakor a mezőben ott a kurzor, és feljön a billentyűzet.
-- **Hangosabb bemondás, jobb háttérzene:** a bemondás automatikusan a zene hangosságára erősödik (kb. −12 LUFS, csúcskorlátozóval, érezhető késés és felirat-csúszás nélkül), a próbahang ugyanazon az úton szól. „Lehalkul” módban a csúszka 20–80% között jár (alap: 50%; a régi 10%-os alap 50%-ra áll, a 20% alatti saját érték 20% lesz); „Szünetel” módban a nem megállítható lejátszó teljesen elhalkul, akkor is, ha mellette másik lejátszó megállítható.
-- **Új gyorspanel, tisztább Kezdőlap-tető:** a Gyorsbeállítások tetején szól a zene (ha aktív), alatta a 6 csempe, majd a hangerő és a fényerő (nem állítható kijelzőnél „Megjelenés” sor) kerek mellékgombokkal (némítás, sötét mód) és a panelen belül csúszó **Hang** és **Megjelenés** lapokkal; a százalék csak állítás közben látszik. Alul a kikapcsolás (fölötte kis menüvel, közös logikával), a dátum és a Beállítások gomb (frissítés pöttyel). A Kezdőlap tetejéről eltűnt a Beállítások és a Kikapcsolás gomb; a CPU-grafikon a jobb szélre került.
-- **WiFi és Bluetooth a gyorspanelen:** a két csempe lapot nyit. Ott látod a hálózatokat és az eszközöket, egy koppintással csatlakozol, és a fejlécben kapcsolod ki vagy be. Új hálózatnál a jelszót is itt írod be: a panel a billentyűzet fölé csúszik. A listák megnyitáskor azonnal ott vannak, és frissüléskor nem ugrálnak a sorok.
-- **A Bluetooth lapja nem kapcsolja be a kikapcsolt Bluetoothot**, a Beállításokban sem. A Beállítások WiFi és Bluetooth lapjának tetejére is került kapcsoló. Ha épp Bluetooth-hangszórón szól valami, csak a „Keresés” gombra keres, hogy a hang ne akadozzon.
-- **A bemondás az mpv lejátszó mellett is hallható:** eddig átvette a lehalkított zene hangerejét, „Szünetel” módban teljesen néma maradt.
-- **Időzítő bármelyik appból:** a Gyorsbeállítások új csempéje két tekerhető dobot nyit, perccel és másodperccel. Az ujjaddal pörgeted, a lendületével megy tovább, és minden értéknél halkan kattan (a Billentyűhang kapcsolója és hangereje szerint). Gyorsgombok 3 és 30 perc között; a legutóbb indított idő legközelebb is ott áll. Futás közben a csempén is látszik a hátralévő idő, a lapon +1 perc, +5 perc és Leállítás. A némítás a hangerő melletti kerek gombon maradt.
-- **A billentyűzet gombja mindig az egész panelt zárja**, a Vissza mozdulat viszont egy lapot lép vissza. A panel fogaskereke a Beállításokat nyitja.
-- **A billentyűhang nem némul el egy bemondás után:** a közben lehalkított hangerő eddig megragadhatott.
-- **Nem vész el a billentyűzet jelzése**, ha a felület egyszerre kettőt küld (például panel nyitása közben színt váltasz).
-- **Beszédes felső sáv:** a WiFi neve, a csatlakozott Bluetooth-eszköz és a hangerő százaléka egy-egy kapszulában látszik, a színes kör mutatja, hogy él. Kikapcsolva vagy eszköz nélkül halvány kerek gomb marad; ha megszakadt a kapcsolat, sárga kör és „Nincs kapcsolat” jelzi. Változáskor a kapszula simán kinyílik, összehúzódik vagy nevet vált. Szűk helyen a nevek rövidülnek, semmi nem ér össze.
-- **Nyugodt „Alacsony táp” jelzés:** két egymás utáni alacsony mérés után jelenik meg, és kb. egy perc rendes feszültség után tűnik el. Ha a gép maga jelez, azonnal látszik.
-- **Processzor grafikonja:** *Beállítások › Kezdőlap › Felső sáv*. Bekapcsolva az elmúlt 30 másodperc terhelése látszik a Beállítások gombja mellett. Alapból ki van kapcsolva, és olyankor semmit nem fogyaszt.
-- **Halkabban indul a kézi ventilátor:** kézire kapcsoláskor a mostani fordulathoz legközelebbi fokozatról indul, nem ugrik fel.
-- **Kézi ventilátor-szabályozás a Pi 5 kernelével is:** a kézi mód külön kernel-szabályozó nélkül is működik, visszaváltáskor, leálláskor és összeomláskor a hőfokhoz illő fokozatra áll vissza, a csúszka pedig automatikus módban a valódi százalékot mutatja halványan.
+### Új kinézet és öt szín
+- **Semleges szürke alap és öt kiemelőszín:** minden felület sík, egységes szürkéket kapott (nappal világos, este majdnem fekete). *Megjelenés › Kiemelés*: fekete-fehér (alapértelmezett), bordó, kobalt, petrol és szilva. A veszélyes gombokon ikon is van.
+- **Saját logó és Beállítások X gomb:** új Pi5 Touch Home logó a Névjegyben, az első indításnál és az Összes app gombon; a Beállítások jobb felső sarkában közvetlen bezáró gomb.
 
-### Home Assistant
-- **Csoportok és lámpák színválasztója:** csoportnál a színek csak akkor jelennek meg, ha minden ismert végső lámpatag tud színt (átmenetileg elérhetetlen tag nem kapcsolgatja). Ha egy lámpa színt jelent, a részletablakban helyi „Színválasztó” kapcsolóval kikapcsolható (a csoport döntése ezt is figyelembe veszi). A fehér árnyalatok sora a két végén „Meleg” és „Hideg” feliratot kapott.
-- **Valódi piros a lámpáknál:** a lámpának küldött tiszta, telített színek (piros 0°, narancs 28°, zöld 120°, kék 230°, lila 275°, rózsaszín 325°) és a képernyőn látszó visszafogott pöttyök különváltak; a piros pötty, a piros csempe és a csúszka is valódi piros lett, olvasható fehér felirattal. A kiválasztott pötty 0°/360° körül és kissé eltérő visszajelzett értéknél is pontosan egyet jelöl. A piros–narancs és piros–rózsaszín átmenet ugrásmentes, minden köztes színen legalább 4,5:1 feliratkontraszttal.
-- **A csempe annyira világít, amennyire a lámpa:** a bekapcsolt eszköz csempéje meleg színű. Gyenge lámpánál mélyebb, erősnél világosabb a színe, és húzás közben folyamatosan követi.
-- **A csempék a valódi színüket mutatják:** a bekapcsolt lámpa olyan színű, amilyen fénnyel ég, a meleg narancstól a hideg kékesig, a színes fény pedig a saját színében. Ha a Home Assistant napközben állítja a fényt, a csempe magától, simán követi. A csoport az égő lámpái közös színét kapja.
-- **A klíma és a fűtés az üzemmódja színét kapja:** hűtés kék, fűtés narancs, szárítás türkiz, szellőzés szürke. Automatánál azt mutatja, amit épp csinál; ha csak vár, halványabb, és a felirat végén ott áll, hogy „vár”.
-- **Minden más bekapcsolt eszköz a kiemelőszínnel telik meg**, mint a kiválasztott szoba. A részletablak és a csúszka ugyanazt a színt használja, mint a csempe.
-- **Új forma az Otthon ablaknak:** egy anyagból van, kerekebb, vékony, nagy számokkal. A részletablak a csempéből nő ki, és oda húzódik vissza.
-- **Kedvencek teljes névvel:** fent az eszköz neve, alatta a szoba és az állapot, így a név nem vágódik le.
-- **Hőmérséklet esti színekkel:** sötétben mélyebbek a sávok, a szobák száma nagyobb.
-- **Nincs téves hibaüzenet kapcsolatváltás után:** a már lecserélt kapcsolat sikertelen műveletét nem írja ki.
-- **Egyféle kinti hőfok:** az Otthon ablak ugyanazt írja ki, mint az óra.
-- **6, 12 vagy 24 óra a Hőmérséklet-oldalon:** a fejlécben választható, és a koppintás rögtön le is játssza az elejétől mostanáig. A rövidebb időszakhoz a fokskála is igazodik, így a kisebb változás is jól látszik. Egy szoba napi ablakában is megvan a 6 óra.
-
-### Bemondások
-- **A `/status` válasz nem árulja el, ki küldte az utolsó bemondást**; a cím csak a *Beállítások › Szolgáltatások › Bemondások* lapon látszik, a fájlját más felhasználó nem olvashatja.
-
-### Android
-- **Óvatosabb hálózat-helyreállítás:** üres vagy egyszeri sikertelen hálózat-lekérdezésre az Android nem indul újra; csak több egymást követő azonos hiba után, és akkor sem, ha app van elöl vagy médialejátszás folyik (vagy a lejátszás állapota bizonytalan), egyetlen közös jelző alapján munkamenetenként legfeljebb egyszer, kézi leállítás–indítás után új eséllyel. Váratlanul bezáródó Android-appnál az ok bekerül az eseménynaplóba.
-
-## v0.6.3 – tervezett
-
-### Home Assistant
-- **Otthon gomb az alsó sávon:** a Home Assistant ikonja mellett mindig látszik, ami a legfontosabb: víz-, füst- vagy gázriasztás, nyitott ajtó vagy ablak, vagy hogy hány lámpa ég. Mindhárom sávelrendezésben ott van, a többi gomb nem mozdul el miatta. Csak akkor jelenik meg, ha van beállított kulcs.
-- **Otthon ablak:** a gombból nő ki, bármelyik app fölött. Balra a Kedvencek és a szobák hőfokkal és az égő lámpák számával, jobbra az eszközök nagy csempéken. Egy koppintás kapcsol, a redőny mozgás közben megáll, a zár és a kapu megerősítést kér. A „Lámpák lekapcsolása” csak akkor látszik, ha ég lámpa, és a ház összes látható lámpáját lekapcsolja.
-- **Jól látszik, ami be van kapcsolva:** világos témában az aktív csempe, a kiválasztott szoba, a részletablak kiválasztott gombja és a „Kész” gomb a Beállításokban választott kiemelőszínt kapja, és a színváltást azonnal követi.
-- **Részletablak minden eszközhöz:** hosszú nyomásra vagy a csempe jelére nő ki. Fényerő és redőny nagy csúszkával, fényszín, célhőmérséklet és üzemmód, porszívó, párásító, ventilátor, fogyasztás, érzékelők értéke és eleme. Mindig csak az látszik benne, amit az eszköz tud. Az érzékelő és a fűtés sima koppintásra is ezt nyitja.
-- **Hőmérséklet-oldal:** az Otthon ablakban a Kedvencek alatt. Egy óriás hőmérőn minden szoba a saját hőfokának magasságában áll, a színsávok fokonként követik egymást. Lent az elmúlt nap idősávja: húzva megnézheted, mikor mennyi volt, a lejátszás gomb pedig végigpörgeti az egész napot. A fejlécben a kinti hőfok áll.
-- **Egy szoba napja:** a szobára vagy a hőmérő csempéjére koppintva kinyílik az elmúlt nap görbéje, a legmelegebb és a leghidegebb pillanattal. Ujjal végighúzva az akkori értéket mutatja, és páratartalomra, illetve 12 órára is átváltható.
-- **Te döntöd el, melyik hőmérő látszik:** *Szolgáltatások › Home Assistant › Hőmérséklet*. Alapból szobánként egy, a gépek saját hőmérője kimarad. Itt adható meg a kinti hőmérő is.
-- **Az adat a Home Assistanté:** az elmúlt nap onnan jön, csak akkor, amikor az oldal nyitva van; a Pi nem gyűjt semmit. Ha ott nincs előzmény, az oldal a mostani hőfokokkal működik.
-- **A részletablak a csempe mostani színére csukódik be**, akkor is, ha közben kapcsoltad az eszközt.
-- **Home Assistant csoportok:** a lámpák, kapcsolók, redőnyök és ventilátorok csoportja magától megjelenik, ha legalább két tagja van, és van szobája. A csempéje kiírja, ha csak a tagok egy része megy („1 / 3 ég”), egy koppintás az egészet kapcsolja, a részletablakában pedig minden tagnak saját kapcsolója van. A Kedvencekben a csoport áll a tagjai helyett, és az égő lámpák számában semmi nem számít kétszer.
-- **Kiszámítható sorrend:** a Kedvencek szobánként, azon belül fajtánként állnak: csoportok, lámpák, konnektorok és kapcsolók, a többi eszköz, végül az érzékelők. A sorrend magától nem változik, és az elérhetetlen eszköz is a helyén marad.
-- **A kijelző szobája:** a *Szolgáltatások › Home Assistant* lapon megadható, melyik szobában van a kijelző. Annak az eszközei kerülnek előre a Kedvencekben.
-- **Rendezés:** az Otthon ablak felső sorában lévő gombbal a csempék ujjal a helyükre húzhatók, a Kedvencekben és a szobákban is. Az „Alaphelyzet” visszaadja az eredeti sorrendet.
-- **Megerősítés kapcsolás előtt:** bármelyik eszköznél bekapcsolható. Ilyenkor a csempe rákérdez, és a közös lámpalekapcsolás kihagyja.
-- **Egész szoba kizárása:** az *Eszközök* lapon a szoba címsorában lévő kapcsolóval. A kizárt szoba eltűnik és nem számít bele semmibe, de a csillagozott eszközei a Kedvencekben maradnak, és a víz-, füst- és gázriasztás onnan is jelez.
-- **Egyetlen közös cím:** a kapcsolat, az Otthon csempe és a hely lekérdezése ugyanazt a címet használja, a *Szolgáltatások › Home Assistant* lapon adható meg. A meglévő beállítás magától átkerül.
-- **Közvetlen kapcsolat a lakás eszközeivel:** *Szolgáltatások › Home Assistant*. Add meg a címet, és illeszd be a Home Assistantban létrehozott kulcsot. Utána minden magától betöltődik, és ha ott új eszköz jön, átnevezel vagy törölsz egyet, az itt is azonnal látszik.
-- **Értelmesen szűrt lista:** egy eszköz egy sor, szobánként. A lámpák, konnektorok, fűtés, redőnyök, hőmérők, ajtók, ablakok és a víz-, füst- és gázérzékelők látszanak; a beállítások, frissítések és automatizmusok nem.
-- **Kedvencek és elrejtés:** az *Eszközök* lapon csillagozhatsz, és eldöntheted, mi látsszon. A Kedvencekbe magától nem kerül elérhetetlen eszköz és más gép (például nyomtató) lámpája; a név mellett ott a szoba is, hacsak nem ismételné a nevet. Az alapból rejtett, de kapcsolható eszközök a lista végén vannak.
-- **A kulcs csak ezen a gépen marad:** külön, védett fájlban van, a képernyőn és a naplókban nem jelenik meg, beillesztés után a vágólapról is lekerül.
-
-### Beállítások
-- **A csempék ↑ ↓ gombja újra mozgat:** a *Beállítások › Kezdőlap* lapon koppintásra eddig a szerkesztő nyílt meg helyette.
-
-### Alsó sáv
-- **Nem marad kiemelve gomb:** koppintás után a kiemelés magától elmúlik, a felugró ablakok bezárása után is.
-
-### Bemondások
-- **A bemondás feliratként a képernyőn:** ha a küldő a szöveget is mellékeli, az app elsötétül, és a szöveg nagy betűkkel, mondatonként jelenik meg. A már kimondott szavak fehérek, a hátralévők halványak, így a felirat a hanggal együtt halad. Minden app, teljes képernyős videó és a képkeret fölött is látszik, az alsó sáv közben használható.
-- **A végén egyben is elolvasható:** a hang után a teljes szöveg 5 mp-ig kint marad (ha túl hosszú, az utolsó mondat). Koppintásra bárhol azonnal eltűnik, a hang tovább szól. Ha a hang nem játszható le, a szöveg akkor is megjelenik.
-- **A kritikus üzenet piros, és addig marad, amíg rá nem koppintasz.** Ha közben másik bemondás jön, a végén visszatér.
-- **Kikapcsolható:** *Szolgáltatások › Bemondások › Szöveg a képernyőn*.
-- **Bemondás után minden hang visszaáll:** az Android hangja eddig halk maradhatott, ha a bemondás alatt megállt vagy új videó indult benne, és ez újraindítás után sem múlt el. Most minden app az eredeti hangerejét kapja vissza, akkor is, ha a bemondás félbeszakad. A már halkan ragadt Android magától helyreáll. Kikapcsolt bemondásnál is működik, és ha bemondás közben kapcsolod ki, akkor is minden visszaáll.
-- **A bemondás közben induló hang is lehalkul**, és a végén visszaáll.
-
-### Navigáció
-- **A Lerakás gomb is élő képpel megy:** az app képe összehúzódik, és a saját csempéjébe repül, mögötte a Kezdőlap, ugyanúgy, mint a Kezdőlap gombnál. A csempéjére koppintva onnan nő ki, indítókép nélkül. Az X változatlan: ami a csempébe repül, az fut tovább, ami helyben tűnik el, az bezárult.
-
-### Android
-- **Alvó Androidnál is bezáródik az app:** eddig az X, az Appváltó és a „Mind bezárása” ilyenkor nem zárt be semmit. Most az app azonnal eltűnik, az Android a háttérben felébred, bezárja, és a beállított idő után magától visszaalszik. Ha közben újra megnyitod, nyitva marad.
-- **Az Android rendszerfelülete nem omlik össze magától:** sok frissítés után az Android felső sávja egy pillanatra eltűnt és újraindult. Az ok megszűnt.
-
-### Frissítés
-- **Nem vágja félbe a bemondást:** ha frissítéskor épp bemondás szól, a hangszóró megvárja a végét (legfeljebb 1 percig), és utána vált az új változatra.
-- **A félbemaradt frissítés is befejeződik:** ha az újratöltés közben megszakad, a következő induláskor magától pótolja.
+### Bemondások, Android és rendszer
+- **Bemondás feliratként a képernyőn:** a kimondott szavakkal haladó nagy felirat minden app és a képkeret fölött is látszik; a kritikus üzenet piros, és koppintásig marad (*Szolgáltatások › Bemondások*).
+- **Hangosabb bemondás, biztos hang-visszaállítás:** a bemondás automatikusan a zene hangosságára erősödik; utána minden app (az Android és az mpv is) biztosan visszakapja az eredeti hangerejét, és frissítés sem vágja félbe. A `/status` végpont nem árulja el a küldő címét.
+- **Android:** alvó Androidnál is bezáródik az app (a háttérben felébred, bezárja, majd visszaalszik); óvatosabb hálózat-helyreállítás, stabilabb rendszerfelület és tiszta fejléc.
+- **Kézi ventilátor-szabályozás a Pi 5 kernelével is:** külön kernel-szabályozó nélkül is működik, leálláskor biztonságosan visszaáll automatikusra.
+- **Frissítés és takarékosság:** frissítés után a felület magától átvált az új változatra, a félbemaradt frissítés következő induláskor befejeződik; csökkent a memóriahasználat hosszú futás után.
 
 ---
 
