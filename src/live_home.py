@@ -1337,7 +1337,7 @@ class LiveHome:
         else:
             front = pth_toplevels.front_window(self.app.nav._current_windows())[0]
             dock = self.app.dock
-            seen = dock.shown(self._tile_index()) if dock.on else front is None      # a sávon app fölött is látszik
+            seen = dock.shown_for(*self._app_info, pinned_idx=self._tile_index()) if dock.on else front is None      # a sávon app fölött is látszik
             self._target = start_rect(self._tile_rect() if seen else None, *origin)
         if self._target is None or origin is None and self._home is None:
             self._reset()
@@ -1438,10 +1438,10 @@ class LiveHome:
 
     def _tile_rect(self):
         """Az app csempéjének ikonja a rétegen, képpontban; None, ha nincs látható csempéje. Ha az appok az alsó sávon vannak,
-        ott az ikonja, vagy ha nem fért ki, az Összes app gomb."""
+        ott az ikonja (kitűzött vagy kitűzetlen futó), vagy ha nem fért ki, az Összes app gomb."""
         i, dock = self._tile_index(), self.app.dock
         if dock.on:
-            return dock.rect(i)
+            return dock.rect_for(*self._app_info, pinned_idx=i)
         btns = getattr(self.app, "dock_buttons", [])
         if i is None or i >= len(btns):
             return None

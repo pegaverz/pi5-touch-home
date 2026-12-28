@@ -1719,6 +1719,9 @@ class AppSwitcher:
             pkg = str(entry.get("android_pkg") or "").strip()
             if pkg:
                 pth_android.close_app(pkg, keep_hidden=True, wait=False)
+                dock = getattr(self.app, "dock", None)
+                if dock is not None and GLib is not None:
+                    GLib.idle_add(lambda d=dock: (d.tell_running(), False)[1])
             elif entry.get("id") is not None or not entry.get("synthetic_loading"):
                 pth_toplevels.close_window(entry)
             rem_s = min_wait_s - (time.monotonic() - t0)

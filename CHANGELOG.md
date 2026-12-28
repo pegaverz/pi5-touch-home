@@ -7,6 +7,9 @@
 - **Nagyobb, arányos magasság:** Normál méretnél a képernyő 37%-a (Extra nagynál legfeljebb 42%), a Széles és a Középső változat is megmaradt.
 - **Számbillentyűzet szám- és PIN-mezőkhöz:** négysoros, nagy gombos számlap (Szélesnél 60%, Középsőnél 45% szélességben, azonos magassággal), PIN-nél írásjelek nélkül; az `ABC` gomb a teljes magyar kiosztásra vált, onnan a `123` vissza.
 
+### Alsó sáv
+- **Futó appok az alsó sávon:** ha az „Appok az alsó sávon” be van kapcsolva, a kitűzöttek után halvány függőleges elválasztóval a kitűzetlen futó appok is megjelennek (a kitűzöttek előnyben, a többi buborék nem mozdul, stabil sorrend, koppintásra előhozás/lerakás, hosszú nyomásra Kitűzés és Bezárás).
+
 ### Hibajavítások és takarékosság
 - **Sáv, gyorspanel és Android megbízhatósága:** javult az állapotikonok és üres appsor frissítése, a kapcsolók és hangkimenetek hibakezelése, az Android háttérzene védelme, a félbehagyott appindítás és bezárás kezelése, valamint az Appváltó és az Összes app lista pontossága.
 - **Kézi ventilátor és ablakkezelés:** a ventilátor-parancsok sorrendje biztosított, az automatikus visszaállás minden helyzetben érvényesül, az ablakparancsok nem tévesztenek célt, a szélső csíkok és a belső kapcsolatok hibából is helyreállnak, a billentyűzet zárása pedig nem akadhat be.

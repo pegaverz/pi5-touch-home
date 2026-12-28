@@ -2280,6 +2280,8 @@ class Launcher(Gtk.Application):
         self.bar.tell(look={
             "theme": ds_theme or self.current_ds_theme(), "accent": pth_design.accent(), "layout": self.current_bar_layout(),
             "nav": not self.nav_mode.on, "ha": pth_settings.has_ha_token(), "anim": bool((SETTINGS.get("display") or {}).get("animations", True)), "tz": os.environ.get("TZ")})
+        if getattr(self, "dock", None) is not None:
+            self.dock.on_layout_changed()
 
     def _labwc_theme_changed(self):
         self._labwc_stale = True
@@ -3668,6 +3670,8 @@ class Launcher(Gtk.Application):
             self.home_panel.bar_moved()
         if getattr(self, "quick_settings", None) is not None:
             self.quick_settings.apply_nav_align()
+        if getattr(self, "dock", None) is not None:
+            self.dock.on_layout_changed()
         self._schedule_layout_check("bar", 350)
 
     def _on_bar_strip(self, width, height, stride, data):
