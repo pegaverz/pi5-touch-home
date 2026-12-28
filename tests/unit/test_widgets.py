@@ -643,6 +643,172 @@ class MotionTest(unittest.TestCase):
         self.motion.draw(snap, None)
         self.assertEqual((self.studio.request.call_count, 3900 < self.timers[-1][0] <= 4000), (1, True))
 
+    def test_pulse_layer_does_not_block_ready_or_fade_in(self):
+        bolt = widget_motion.Layer(widget_clock_scene.BOLT, fps=20, pulse=lambda t: (0.7, 0.0))
+        self.motion.set([bolt], (1.0,), (100, 50), 1.0)
+        self.assertTrue(self.motion.ready())
+        snap = mock.Mock()
+        self.motion.draw(snap, None)
+        self.studio.request.call_args.args[2]("villám")
+        self.motion.draw(snap, None)
+        snap.push_opacity.assert_called_once_with(0.7)
+
+    def test_late_continuous_layer_fades_in_instead_of_popping(self):
+        frames = SimpleNamespace(now=10.0, fns=[], add=lambda fn: frames.fns.append(fn),
+                                 drop=lambda fn: frames.fns.remove(fn) if fn in frames.fns else None)
+        motion = widget_motion.Motion(self.host, ("a", "motion"), lambda make=True: self.studio, lambda: True, self.failed, frames)
+        fog = widget_motion.Layer(widget_clock_scene.FOG, fps=10, scale=0.5)
+        motion.set([fog], (1.0,), (100, 50), 1.0)
+        motion.prime(widget_scene.SEEN, missing=True)
+        done = self.studio.request.call_args.args[2]
+        self.assertEqual(self.studio.request.call_args.args[3], widget_scene.SEEN)
+        snap = mock.Mock()
+        motion.draw(snap, None)                                  # még hiányzó réteggel rajzoltunk
+        snap.append_texture.assert_not_called()
+        done("köd")
+        self.assertIn(motion._on_fade, frames.fns)
+        motion.draw(snap, None)                                  # az első kockán még 0, nem ugrik rá
+        snap.append_texture.assert_not_called()
+        motion._on_fade(10.0)                                    # indul az átúszás
+        frames.now = 10.0 + widget_motion.FADE_S / 2
+        motion.draw(snap, None)
+        self.assertAlmostEqual(snap.push_opacity.call_args.args[0], 0.875, places=3)
+        snap.append_texture.assert_called_once()
+        self.assertFalse(motion._on_fade(10.0 + widget_motion.FADE_S))
+        snap.reset_mock()
+        motion.draw(snap, None)
+        snap.push_opacity.assert_not_called()                    # kész: teljes erővel rajzolódik
+        snap.append_texture.assert_called_once()
+
+
+@needs_gtk
+class LayerSyncTest(unittest.TestCase):
+    """Hiányzó, késő és hibás rétegek; kártya-átúszás és részletablak-nyitás időkorláttal."""
+
+    def make_board(self):
+        studio = mock.Mock(gpu=True)
+        studio.hurry.return_value = False
+        frames = SimpleNamespace(now=1.0, fns=[], add=lambda fn: frames.fns.append(fn) if fn not in frames.fns else None,
+                                 drop=lambda fn: frames.fns.remove(fn) if fn in frames.fns else None)
+        return SimpleNamespace(studio=lambda make=True: studio, frames=frames, animated=lambda: True,
+                               later=mock.Mock(), k=1.0, space=lambda: (1280, 664), now=lambda: None,
+                               version=1, home=lambda: {"ok": 1}, widget_failed=mock.Mock(),
+                               close_window=mock.Mock(), touch=mock.Mock(), pace=lambda front=False: 1.0,
+                               _studio=studio)
+
+    def test_card_weather_switch_holds_new_layer_and_fades_with_sky(self):
+        board, owner = self.make_board(), mock.Mock()
+        pic = widget_base.Picture(owner, ("c", False), board, lambda: 1.0, mock.Mock(), mock.Mock())
+        fog = widget_motion.Layer(widget_clock_scene.FOG, fps=10, scale=0.5)
+        pic.request(widget_clock_scene.SCENE, (200, 100), 1.0, (0.0,) * 19, rank=widget_scene.SEEN)
+        board._studio.request.call_args.args[2]("derült")
+        board._studio.request.reset_mock()
+        # Átvált ködösre: a réteg is SEEN elsőbbséggel készül, de nem ugrik rá a régi derült képre
+        pic.request(widget_clock_scene.SCENE, (200, 100), 1.0, (0.0,) * 19, blend=1.5, layers=[fog], rank=widget_scene.SEEN)
+        calls = {c.args[0]: (c.args[2], c.args[3] if len(c.args) > 3 else widget_scene.SEEN) for c in board._studio.request.call_args_list}
+        self.assertEqual(calls[("c", False, "motion", "clock-fog")][1], widget_scene.SEEN)
+        self.assertEqual(calls[("c", False)][1], widget_scene.SEEN)
+        calls[("c", False, "motion", "clock-fog")][0]("köd")
+        self.assertFalse(pic.layers_ready())
+        snap = mock.Mock()
+        pic.draw(snap, None)
+        self.assertEqual([c.args[0] for c in snap.append_texture.call_args_list], ["derült"])
+        # Megérkezik az új alapkép: együtt úszik át a köddel
+        calls[("c", False)][0]("köd-alap")
+        self.assertTrue(pic.layers_ready())
+        pic._on_fade(1.0)
+        board.frames.now = 1.75
+        snap.reset_mock()
+        pic.draw(snap, None)
+        self.assertAlmostEqual(snap.push_opacity.call_args.args[0], pic.light(), places=4)
+        self.assertEqual(snap.append_texture.call_args_list[-1].args[0], "köd")
+        # Ha már látszó ködnél jön egy új alapkép átúszással (pl. élesítés), a köd nem tűnik el
+        pic._on_fade(3.0)
+        board._studio.request.reset_mock()
+        pic.request(widget_clock_scene.SCENE, (200, 100), 1.0, (0.0,) * 19, blend=0.25, layers=[fog], rank=widget_scene.SEEN)
+        board._studio.request.call_args.args[2]("köd-alap-2")
+        pic._on_fade(3.0)
+        board.frames.now = 3.0
+        snap.reset_mock()
+        pic.draw(snap, None)
+        snap.push_opacity.assert_not_called()
+        self.assertEqual(snap.append_texture.call_args_list[-1].args[0], "köd")
+
+    def test_sheet_waits_for_layers_and_hurry_keeps_inflight_work(self):
+        board = self.make_board()
+        card = SimpleNamespace(key=("clock", False), board=board, item=SimpleNamespace(kind="clock"),
+                               create_pango_layout=lambda _t: None)
+        fog = widget_motion.Layer(widget_clock_scene.FOG, fps=10, scale=0.5)
+        view = SimpleNamespace(WIDTH=1000, height=lambda: 560, scene=widget_clock_scene.SCENE,
+                               update=lambda _s, _n: True,
+                               paint=lambda _w, _k, _n, mv: ((0.0,) * 19, (), [fog] if mv else (), 0.0, lambda _s: None))
+        sheet = widget_window.Sheet(card, view)
+        sheet.hurry()
+        calls = {c.args[0]: (c.args[2], c.args[3] if len(c.args) > 3 else widget_scene.SEEN) for c in board._studio.request.call_args_list}
+        self.assertIn(("clock", False, "window", "coarse"), calls)
+        self.assertEqual(calls[("clock", False, "window", "motion", "clock-fog")][1], widget_scene.SEEN)
+        # Második hurry (ujj felengedése) nem dobja el a készülő képeket
+        board._studio.cancel.reset_mock()
+        sheet.hurry()
+        board._studio.cancel.assert_not_called()
+        # A durva alapkép kész, de a köd még hiányzik -> még nem nyitható
+        calls[("clock", False, "window", "coarse")][0]("durva")
+        self.assertTrue(sheet.has_picture())
+        self.assertFalse(sheet.ready())
+        # Megérkezik a köd -> nyitható
+        calls[("clock", False, "window", "motion", "clock-fog")][0]("köd")
+        self.assertTrue(sheet.ready())
+
+    def test_broken_layer_falls_back_to_static_before_open(self):
+        board = self.make_board()
+        card = SimpleNamespace(key=("clock", False), board=board, item=SimpleNamespace(kind="clock"),
+                               create_pango_layout=lambda _t: None)
+        fog = widget_motion.Layer(widget_clock_scene.FOG, fps=10, scale=0.5)
+        seen_moving = []
+        view = SimpleNamespace(WIDTH=1000, height=lambda: 560, scene=widget_clock_scene.SCENE,
+                               update=lambda _s, _n: True,
+                               paint=lambda _w, _k, _n, mv: (seen_moving.append(mv) or (0.0,) * 19, (), [fog] if mv else (), 0.0, lambda _s: None))
+        sheet = widget_window.Sheet(card, view)
+        sheet.window = SimpleNamespace(start=None, written=False, busy=lambda: True, redraw=mock.Mock(), queue_allocate=mock.Mock())
+        sheet.hurry()
+        calls = {c.args[0]: c.args[2] for c in board._studio.request.call_args_list}
+        calls[("clock", False, "window", "coarse")]("durva-mozgo")
+        board._studio.request.reset_mock()
+        # A köd réteg elromlik: eldobja a köd nélküli durva képet, és álló képet kér
+        calls[("clock", False, "window", "motion", "clock-fog")](None)
+        self.assertEqual(seen_moving, [True, False])
+        self.assertIsNone(sheet.image.texture)
+        self.assertFalse(sheet.image.moving())
+        fallback = {c.args[0]: c.args[2] for c in board._studio.request.call_args_list}
+        fallback[("clock", False, "window", "coarse")]("allo-kodos")
+        self.assertTrue(sheet.ready())
+
+    def test_window_starts_without_layer_after_timeout(self):
+        timers, removed = [], []
+        sheet = SimpleNamespace(
+            has_picture=lambda: True,
+            image=SimpleNamespace(layers_ready=lambda: False),
+            place=(100, 50, 1000, 560), k=1.0,
+        )
+        win = widget_window.Window.__new__(widget_window.Window)
+        win.sheet, win.start, win._waited, win._wait_src = sheet, None, False, 0
+        win.queue_allocate = mock.Mock()
+        with mock.patch.object(widget_window.GLib, "timeout_add",
+                               side_effect=lambda ms, fn: timers.append((ms, fn)) or len(timers)), \
+             mock.patch.object(widget_window.GLib, "source_remove", side_effect=removed.append):
+            self.assertFalse(win._can_start())
+            win._arm_wait()
+            self.assertEqual(len(timers), 1)
+            self.assertEqual(timers[0][0], round(widget_window.LAYER_WAIT_S * 1000))
+            timers[0][1]()                                       # lejárt a 0,1 mp
+            self.assertTrue(win._can_start())
+            win.queue_allocate.assert_called_once()
+            # Ha idő előtt megjön a réteg, a várakozás időzítője törlődik
+            win._waited, win._wait_src = False, 0
+            win._arm_wait()
+            win._drop_wait()
+            self.assertEqual((win._wait_src, removed), (0, [2]))
+
 
 @needs_gtk
 class DetailTest(unittest.TestCase):

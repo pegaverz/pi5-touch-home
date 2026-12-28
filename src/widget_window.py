@@ -27,6 +27,7 @@ from widget_pose import ease, fit, pose, seconds  # noqa: E402
 from widget_scene import RADIUS, SEEN  # noqa: E402
 
 BLEND_S = 0.25                  # nyitott ablakban az új tartalom és kép ennyi idő alatt úszik át
+LAYER_WAIT_S = 0.1              # legfeljebb ennyit vár a nyitás a mozgó rétegekre; utána nélkülük indul, és beúsznak
 X_SIZE, X_EDGE = 56, 16         # a bezáró gomb és a helye a sarokban, dp
 
 
@@ -46,8 +47,9 @@ class Sheet:
         self.window = None                       # amíg nyitva van
         self.version = -1
         self.place, self.k = None, self.board.k  # a kész kép helye és léptéke
+        self._hurrying = None                    # ehhez a mérethez már sietve készül az első kép
         self.node = self.old_node = None         # a kész tartalom, és amiből épp átúszik
-        self.image = Picture(self, (*card.key, "window"), self.board, self._pace, lambda: self.update(True), self._failed)
+        self.image = Picture(self, (*card.key, "window"), self.board, self._pace, self._again, self._failed)
 
     def _pace(self):
         """Az ablak kinövése közben a csapadék áll, utána onnan megy tovább."""
@@ -57,9 +59,13 @@ class Sheet:
         if self.window is not None:
             self.window.redraw()
 
-    def ready(self):
-        """Nyitható-e most: a kép a mostani ablakhoz való."""
+    def has_picture(self):
+        """Van-e már a mostani ablakmérethez való alapkép."""
         return self.image.texture is not None and self.place is not None and self.place == self._fit()[0]
+
+    def ready(self):
+        """Nyitható-e most: az alapkép és a mozgó rétegei is készek a mostani ablakhoz."""
+        return self.has_picture() and self.image.layers_ready()
 
     def due(self):
         return self.version != self.board.version or (self.place not in (None, self._fit()[0]) and not self.image.waiting)
@@ -82,6 +88,15 @@ class Sheet:
                 GLib.idle_add(lambda: self.board.close_window(animate=False) and False)
             return None
 
+    def _again(self):
+        """Hibás réteg: álló kép készül; ha az ablak még nem indult el, a régi kép helyett rögtön az új."""
+        if self.window is not None and self.window.start is None:
+            self.image.stop()
+            self.place = self._hurrying = None
+            self.update(True, coarse=True)
+        else:
+            self.update(True)
+
     def _failed(self):
         self.guard(self._raise)
 
@@ -99,12 +114,14 @@ class Sheet:
         return True
 
     def hurry(self):
-        """Az ujj letételekor: ha kell, előbb kisebb felbontásban, de rögtön."""
-        if self.ready():
-            self.image.hurry()
+        """Az ujj letételekor: a kép és a rétegei is azonnal készüljenek, előbb kisebb felbontásban."""
+        shown = self.window is not None and self.window.start is not None
+        if self.has_picture() or (self._hurrying == self._fit()[0] and self.image.waiting):
+            self.image.hurry(settle=shown)
         else:
             self.image.stop()
             self.place = None
+            self._hurrying = self._fit()[0]
             self.update(True, coarse=True)
 
     def _paint(self, rank, coarse):
@@ -113,11 +130,13 @@ class Sheet:
         snap = Gtk.Snapshot()                               # egyszer épül fel: a mozgó réteg képkockái csak újra kiteszik
         content(snap)
         node = snap.to_node()
+        shown = self.window is not None and self.window.start is not None
         self.image.request(self.view.scene, place[2:], k, values, shades, lambda: self._show(node, place, k),
-                           max(blend, BLEND_S) if self.window is not None else 0.0, layers, rank=rank, coarse=coarse)
+                           max(blend, BLEND_S) if shown else 0.0, layers, rank=rank, coarse=coarse)
 
     def _show(self, node, place, k):
         """Az új kép kész: a tartalma és a helye vele együtt vált."""
+        self._hurrying = None
         if self.node is not node:
             quiet = self.window is not None and not self.window.busy() and place == self.place
             self.old_node, self.node = self.node if quiet else None, node
@@ -141,7 +160,7 @@ class Sheet:
 
     def stop(self):
         self.image.stop()
-        self.node = self.old_node = self.place = None
+        self.node = self.old_node = self.place = self._hurrying = None
         self.version = -1
 
 
@@ -156,6 +175,7 @@ class Window(Gtk.Widget):
         self._face = self._text = None           # a kártya felirata és az ablak tartalma képként, amíg mozog
         self.written = False                     # a `_text` a mostani tartalom
         self._later = None                       # a mozgás végén frissíteni kell; igaz: akkor is, ha az adat ugyanaz
+        self._waited, self._wait_src = False, 0  # a mozgó rétegekre való várakozás időkorlátja
         sheet.window = self
         icon = pth_ds.Icon("nav_close", size_dp=28)
         icon.set_color("#ffffff")
@@ -167,17 +187,42 @@ class Window(Gtk.Widget):
         tap.connect("released", self._on_tap)
         self.add_controller(tap)
         sheet.guard(lambda: sheet.view.open(self._ha()))
+        if not self._can_start():
+            self._arm_wait()
 
     def _ha(self):
         return getattr(self.board.app, "ha", None)
+
+    def _can_start(self):
+        """Indulhat-e a kinövés: az alapkép kész, és a rétegei is (vagy lejárt rájuk az időkorlát)."""
+        return self.sheet.has_picture() and (self.sheet.image.layers_ready() or self._waited)
+
+    def _arm_wait(self):
+        if not self._waited and not self._wait_src:
+            self._wait_src = GLib.timeout_add(round(LAYER_WAIT_S * 1000), self._wait_over)
+
+    def _drop_wait(self):
+        if self._wait_src:
+            GLib.source_remove(self._wait_src)
+            self._wait_src = 0
+
+    def _wait_over(self):
+        self._wait_src = 0
+        self._waited = True
+        if self.start is None and self._can_start():
+            self.queue_allocate()
+        return False
 
     def busy(self):
         """Mozog-e, vagy épp indulna."""
         return self.e != self.to or self.start is None
 
     def redraw(self):
-        if self.start is None and self.sheet.ready():
-            self.queue_allocate()                # a késve elkészült kép: most indulhat
+        if self.start is None:
+            if self._can_start():
+                self.queue_allocate()            # a késve elkészült kép vagy réteg: most indulhat
+            else:
+                self._arm_wait()
         self.queue_draw()
         self.board.touch(self)
 
@@ -204,6 +249,9 @@ class Window(Gtk.Widget):
 
     # -------------------------------------------------------------- mozgás
     def _go(self, to):
+        self._drop_wait()
+        if to == 1.0 and self.start is None and self.sheet.image._hold:
+            self.sheet.image._blend = max(self.sheet.image._blend, BLEND_S)
         ok, r = self.card.compute_bounds(self)   # a kártya mostani helye
         if ok:
             self.start = r.get_x(), r.get_y(), r.get_width(), r.get_height()
@@ -267,6 +315,7 @@ class Window(Gtk.Widget):
             self._gone()
 
     def _gone(self):
+        self._drop_wait()
         self.board.frames.drop(self._step)
         self.board.frames.drop(self._catch_up)
         self.sheet.window = None
@@ -283,8 +332,11 @@ class Window(Gtk.Widget):
         (x, y, pw, _ph), k = self.sheet.place or (0, 0, 0, 0), self.sheet.k
         side = max(self.x.measure(Gtk.Orientation.HORIZONTAL, -1)[0], round(X_SIZE * k))
         self.x.allocate(side, side, -1, moved(x + pw - side - X_EDGE * k, y + X_EDGE * k))
-        if self.start is None and self.sheet.image.texture is not None:
-            self._go(1.0)
+        if self.start is None:
+            if self._can_start():
+                self._go(1.0)
+            else:
+                self._arm_wait()
 
     def do_snapshot(self, snap):
         self.board.sight.got()

@@ -12,10 +12,11 @@ from dataclasses import dataclass
 
 from gi.repository import GLib
 
-from widget_scene import MOVING, Job, Scene
+from widget_scene import MOVING, SEEN, Job, Scene
 
 EARLY_S = 0.002                  # ennyivel előbb is szólhat az időzítő
 T_WRAP = 3600.0                  # az árnyaló ideje ennyinél újraindul, hogy a lebegőpontos szám pontos maradjon
+FADE_S = 0.3                     # a késve elkészülő réteg ennyi idő alatt úszik be (ne ugorjon rá)
 
 
 @dataclass(frozen=True)
@@ -38,10 +39,12 @@ class Motion:
     """`owner.redraw()`: új képkocka kell. `studio()`: a képkészítő, `pace()`: milyen gyorsan léphet most (1: a saját
     ütemében, 0: áll), `failed()`: egy réteg nem rajzolható ki."""
 
-    def __init__(self, owner, key, studio, pace, failed):
+    def __init__(self, owner, key, studio, pace, failed, frames=None):
         self.owner, self.key, self.studio, self.pace, self.failed = owner, key, studio, pace, failed
+        self.frames = frames
         self.layers, self.job = [], None
         self._tex, self._due, self._busy = {}, {}, set()
+        self._missed, self._fade = set(), {}    # amelyik nélkül már rajzoltunk, és az átúszása (kezdőidő vagy None)
         self._src = 0
         self._lag, self._stood = 0.0, None      # ennyivel jár a rétegek ideje a valódi mögött, és mióta állnak
 
@@ -58,11 +61,23 @@ class Motion:
                 self._ask(layer, now, rank)
         self.owner.redraw()
 
-    def prime(self, rank):
-        """Minden réteg egy képe, kirajzolás nélkül is: mire a kép előkerül, a csapadék is rajta legyen."""
+    def prime(self, rank, missing=False):
+        """Minden (vagy csak a még hiányzó) folyamatos réteg egy képe, kirajzolás nélkül is."""
         now = time.monotonic()
         for layer in self.layers:
-            if layer.pulse is None:
+            if layer.pulse is None and (not missing or layer.scene.name not in self._tex):
+                self._ask(layer, now, rank)
+
+    def hurry(self, rank=SEEN):
+        """A hiányzó vagy már úton lévő folyamatos rétegek sürgetése."""
+        now, studio = time.monotonic(), self.studio(make=False)
+        for layer in self.layers:
+            if layer.pulse is not None:
+                continue
+            name = layer.scene.name
+            if name in self._busy and studio is not None and studio.hurry((*self.key, name), rank):
+                continue
+            if name not in self._tex:
                 self._ask(layer, now, rank)
 
     def rest(self):
@@ -76,6 +91,10 @@ class Motion:
     def _forget(self, name):
         self._tex.pop(name, None)
         self._due.pop(name, None)
+        self._missed.discard(name)
+        self._fade.pop(name, None)
+        if not self._fade and self.frames is not None:
+            self.frames.drop(self._on_fade)
         self._cancel(name)
 
     def _cancel(self, name):
@@ -91,6 +110,10 @@ class Motion:
         if self._src:
             GLib.source_remove(self._src)
             self._src = 0
+        if self._fade:
+            self._fade.clear()
+            if self.frames is not None:
+                self.frames.drop(self._on_fade)
 
     def stop(self):
         self.pause()
@@ -102,8 +125,8 @@ class Motion:
         return tuple(layer.scene.name for layer in self.layers)
 
     def ready(self):
-        """Minden rétegnek van már képe."""
-        return all(name in self._tex for name in self.names())
+        """Minden folyamatos rétegnek van már képe."""
+        return all(layer.scene.name in self._tex for layer in self.layers if layer.pulse is None)
 
     def bytes(self):
         return sum(t.get_width() * t.get_height() * 4 for t in self._tex.values())
@@ -118,16 +141,44 @@ class Motion:
         return now - self._lag
 
     # -------------------------------------------------------------- rajz
-    def draw(self, snap, place, alpha=1.0):
-        """A rétegek a `place` téglalapba; innen indul a következő képük is."""
+    def _on_fade(self, now):
+        for name, t0 in list(self._fade.items()):
+            if t0 is None:
+                self._fade[name] = now
+            elif now - t0 >= FADE_S:
+                del self._fade[name]
+        self.owner.redraw()
+        return bool(self._fade)
+
+    def _fade_of(self, name):
+        if name not in self._fade:
+            return 1.0
+        t0 = self._fade[name]
+        if t0 is None:
+            return 0.0
+        now = self.frames.now if self.frames is not None else time.monotonic()
+        t = max(0.0, min(1.0, (now - t0) / FADE_S))
+        return 1.0 - (1.0 - t) ** 3
+
+    def draw(self, snap, place, alpha=1.0, hold=(), fade=None):
+        """A rétegek a `place` téglalapba; innen indul a következő képük is. `hold`: még az új alapképre váró rétegek;
+        `fade`: ezek veszik át az `alpha`-t (None: mind)."""
         now = time.monotonic()
         if self.pace() <= 0.0:
             self.rest()
         t = self._time(now)
         for layer in self.layers:
-            tex = self._tex.get(layer.scene.name)
-            power = alpha * (layer.pulse(t)[0] if layer.pulse is not None else 1.0)
-            if tex is None or power <= 0.0:
+            name = layer.scene.name
+            if name in hold:
+                continue
+            tex = self._tex.get(name)
+            if tex is None:
+                if layer.pulse is None:
+                    self._missed.add(name)
+                continue
+            base = alpha if fade is None or name in fade else 1.0
+            power = base * (layer.pulse(t)[0] if layer.pulse is not None else self._fade_of(name))
+            if power <= 0.0:
                 continue
             if power < 1.0:
                 snap.push_opacity(power)
@@ -182,5 +233,13 @@ class Motion:
         if tex is None:
             self.failed()
             return
+        late = name not in self._tex and name in self._missed
+        self._missed.discard(name)
         self._tex[name] = tex
+        if late:
+            if self.frames is not None:
+                self._fade[name] = None
+                self.frames.add(self._on_fade)
+            else:
+                self._fade[name] = time.monotonic()
         self.owner.redraw()

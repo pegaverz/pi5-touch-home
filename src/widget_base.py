@@ -221,9 +221,10 @@ class Picture:
         self.waiting = False                    # úton van egy új kép
         self._old = None                        # amiből épp átúszik: az előző, vagy az induló, fény nélküli
         self._fade_t0, self._fade_s, self._blend = None, 0.0, 0.0
+        self._hold, self._fade_layers = set(), None     # az új alapképre váró, illetve azzal együtt átúszó rétegek
         self._stuck = False                     # hibás a rétege: marad az álló kép
         self._then = None                       # a képpel együtt kitett szövegváltás
-        self.motion = Motion(owner, (*key, "motion"), board.studio, pace, self._stick)
+        self.motion = Motion(owner, (*key, "motion"), board.studio, pace, self._stick, board.frames)
 
     def moving(self):
         """Lehet-e a kép fölött mozgó réteg: van videokártya, és az animáció nincs kikapcsolva."""
@@ -231,16 +232,25 @@ class Picture:
 
     def _stick(self):
         self._stuck = True
+        self._hold.clear()
         self.motion.stop()
         self.again()
+
+    def layers_ready(self):
+        """Minden folyamatos réteg megvan és rajzolható is (nem vár még az új alapképre)."""
+        return not self._hold and self.motion.ready()
 
     def request(self, scene, size, k, values, shades=(), then=None, blend=0.0, layers=(), dawn=False, rank=SEEN, coarse=False):
         """`size`: képpont; `dawn`: az első kép a fény nélküliből erősödjön fel; `rank`: elsőbbség; `coarse`: sietős, ezért
         előbb egy kisebb felbontású kép készül."""
         w, h = size
         values = tuple(float(v) for v in values) + (0.0,) * (VALUES - len(values))
+        had = {layer.scene.name for layer in self.motion.layers if layer.pulse is None}
+        want = {layer.scene.name for layer in layers if layer.pulse is None}
+        new = want - had
         self._then, self._blend = then, max(blend, self._blend) if self.board.animated() else 0.0
         self.motion.set(layers, values, size, k, max(rank, MOVING))
+        self._hold = (self._hold & want) | (new if self.texture is not None else set())
         studio, shades, focus = self.board.studio(), tuple(shades), scene.focus(values)
         if rank != SEEN:                        # nem rajzolódik ki, de mire előkerül, a rétegei is meglegyenek
             self._blend = 0.0
@@ -251,14 +261,18 @@ class Picture:
         if self.texture is None and coarse:
             small = max(1, round(w * COARSE)), max(1, round(h * COARSE))
             studio.request((*self.key, "coarse"), Job(scene, *small, k * COARSE, values, 1.0, shades), lambda t: self._coarse_ready(t, focus))
+        if rank == SEEN:
+            self.motion.prime(SEEN, missing=True)
         self.waiting = True
         studio.request(self.key, Job(scene, w, h, k, values, 1.0, shades), lambda t: self._ready(t, focus), rank)
 
-    def hurry(self):
+    def hurry(self, settle=True):
         """Mindjárt látszik: ami még készül, az előre, és a szövege rögtön a mostani; a késő kép puhán úszik rá."""
         if self.waiting:
             self.board.studio().hurry(self.key)
-            self.settle()
+            if settle:
+                self.settle()
+        self.motion.hurry(SEEN)
 
     def settle(self):
         """A kép még készül, de a szövege már nem lehet régi."""
@@ -274,6 +288,7 @@ class Picture:
         self._end_fade()
         stale, self.waiting = self.waiting, False
         if stale:
+            self._hold.clear()
             self._cancel()
         return stale
 
@@ -286,6 +301,7 @@ class Picture:
     def stop(self):
         self._cancel()
         self._end_fade()
+        self._hold.clear()
         self.motion.stop()
         self.texture = self._then = None
         self.waiting = False
@@ -304,6 +320,7 @@ class Picture:
     def _ready(self, texture, focus):
         self.waiting = False
         if texture is None:
+            self._hold.clear()
             self.failed()
             return
         self._show(texture, focus)
@@ -311,19 +328,20 @@ class Picture:
     def _show(self, texture, focus):
         old, self.texture, self.focus = self.texture, texture, focus
         blend, self._blend = self._blend, 0.0
+        hold, self._hold = self._hold, set()
         then, self._then = self._then, None
         if then is not None:
             then()
         if old is None and self._old is not None:
             self._start_fade(self._old, LIGHT_UP_S)
         elif old is not None and blend:
-            self._start_fade(old, blend)
+            self._start_fade(old, blend, hold)
         self.owner.redraw()
         self.board.later()                      # jöhet, ami erre a képre várt
 
     # -------------------------------------------------------------- átúszás
-    def _start_fade(self, texture, seconds):
-        self._old, self._fade_s, self._fade_t0 = texture, seconds, None
+    def _start_fade(self, texture, seconds, layers=None):
+        self._old, self._fade_s, self._fade_t0, self._fade_layers = texture, seconds, None, layers
         self.board.frames.add(self._on_fade)
 
     def _on_fade(self, now):
@@ -332,12 +350,12 @@ class Picture:
         self.owner.redraw()
         if now - self._fade_t0 < self._fade_s:
             return True
-        self._old = None
+        self._old = self._fade_layers = None
         return False
 
     def _end_fade(self):
         self.board.frames.drop(self._on_fade)
-        self._old = None
+        self._old = self._fade_layers = None
 
     def light(self):
         """Hol tart a felerősödő fény vagy az átúszás (0–1)."""
@@ -355,7 +373,7 @@ class Picture:
             faded(snap, self._old, self.texture, place, light)
         else:
             snap.append_texture(self.texture, place)
-        self.motion.draw(snap, place, light)
+        self.motion.draw(snap, place, light, self._hold, self._fade_layers)
 
 
 # ------------------------------------------------------------------ kártya
@@ -535,6 +553,8 @@ class Card(Gtk.Widget):
     def home_changed(self):
         """Új adat jöhetett: a látszó kártya most frissül, a többi képe elavult, és a táblától kap újat."""
         if self._take():
+            if self.sheet is not None and self.sheet.window is None:
+                self.sheet.version = -1
             if self.active:
                 self.refresh()
             else:

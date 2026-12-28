@@ -17,7 +17,7 @@
 - **Honnan jöjjön:** *Szolgáltatások › Home Assistant › Időjárás*. A forrás alapból az otthonod időjárása, de választhatsz másikat, vagy kikapcsolhatod. Ha megadod a kinti hőmérőt (ez ugyanaz, mint a Hőmérséklet lapon), az óra annak a hőfokát írja ki.
 - **Rendezés ujjal:** tartsd rajta az ujjad fél másodpercig. A widgetet húzva viszed, a többi félrecsúszik előle; a jobb alsó fogantyúval átméretezed, az X-szel leveszed. Alul a tálcából újat tehetsz fel, az „Alaphelyzet” visszaadja az eredetit.
 - **Több oldal:** legfeljebb öt, oldalra húzva lapozhatsz. Az üres oldal magától eltűnik, a Kezdőlap gomb az elsőre visz.
-- **Folyamatos nyitás:** az időjárás ablaka egyetlen mozdulattal nő ki az órából, és húzódik vissza bele. Semmi nem nyúlik meg és nem élesedik ki utólag, az eső és a hó közben is látszik. Mozgás közben koppintva onnan fordul vissza, ahol tart.
+- **Folyamatos nyitás:** az időjárás ablaka egyetlen mozdulattal nő ki az órából, és húzódik vissza bele. Semmi nem nyúlik meg és nem élesedik ki utólag; a köd, az eső és a hó már az első képkockától rajta van (ha késik, 0,1 mp után nélküle indul, és 0,3 mp alatt úszik be), a kártyán pedig időjárás-váltáskor az éggel együtt úszik át. Mozgás közben koppintva onnan fordul vissza, ahol tart.
 - **Élő háttér:** a Kezdőlap mindig él, amikor látszik belőle valami: az app felhúzása és lerakása közben, a Gyorsbeállítások, a hangerő vagy az Appváltó mögött, és lapozás közben is. App mögött, képkeretnél és alvó kijelzőnél teljesen áll, így nem fogyaszt.
 - **Az első lapozás sem akad:** a szomszéd oldalak előre elkészülnek.
 - **Az időzítő kártyája** csak akkor látszik, ha fut vagy épp lejárt. Új időzítőt a Gyorsbeállítások *Időzítő* csempéjéről indíthatsz; a képkeret időjárása megmaradt.
