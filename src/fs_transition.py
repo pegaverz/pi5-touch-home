@@ -309,16 +309,15 @@ def region_texture(parsed):
         return None
 
 
+BAR_FALLBACK = "#131516"     # a sötét sáv színe (design.palette), ha a kapott szín hiányzik vagy hibás
+
+
 def _hex_to_rgba(hex_color, alpha=1.0):
-    s = str(hex_color or "#121c28").strip().lstrip("#")
-    if len(s) != 6:
-        s = "121c28"
+    s = str(hex_color or "").strip().lstrip("#")
     try:
-        r = int(s[0:2], 16) / 255.0
-        g = int(s[2:4], 16) / 255.0
-        b = int(s[4:6], 16) / 255.0
+        r, g, b = (v / 255.0 for v in bytes.fromhex(s))
     except ValueError:
-        r, g, b = 0.07, 0.11, 0.16
+        r, g, b = (v / 255.0 for v in bytes.fromhex(BAR_FALLBACK[1:]))
     if Gdk is None:
         return (r, g, b, float(alpha))
     c = Gdk.RGBA()
@@ -393,8 +392,7 @@ class FullscreenTransition:
         self._cache_app_key = ""
         self._cached_hdr_tex = None
         self._cached_dock_tex = None
-        self._hdr_hex = "#1a3330"
-        self._bar_hex = "#121c28"
+        self._bar_hex = pth_design.palette("dark")["bar"] if pth_design is not None else BAR_FALLBACK
         self._move_start_us = 0
         self._last_tick_us = 0
         self._frame_intervals_ms = []
@@ -525,18 +523,15 @@ class FullscreenTransition:
             except Exception:
                 self._bar_h, self._dock_h = 44, 56
         theme = self.app.current_ds_theme() if hasattr(self.app, "current_ds_theme") else "dark"
-        accent = None
         align = "left"
         if hasattr(self.app, "settings_dict"):
             disp = self.app.settings_dict().get("display") or {}
-            accent = disp.get("accent")
             self.animations = bool(disp.get("animations", True))
-            align = str(disp.get("nav_align") or "left") + ("+x" if disp.get("bar_close") is True else "")
+            align = f"{disp.get('bar_layout') or 'right'} {disp.get('nav_mode') or 'buttons'}"
         if pth_design is not None:
-            pal = pth_design.palette(theme, accent)
-            self._hdr_hex = pal.get("wm_active_bg", "#1a3330")
-            self._bar_hex = pal.get("wb_bg", pal.get("rail", "#121c28"))
-        return (mw, mh, self._bar_h, self._dock_h, theme, str(accent or ""), align)
+            pal = pth_design.palette(theme)
+            self._bar_hex = pal["bar"]
+        return (mw, mh, self._bar_h, self._dock_h, theme, align)
 
     def _run_commit(self, then=None):
         """Az átmenet saját lépése (ablak be/ki + fejléc), legfeljebb egyszer; utána `then()`.
@@ -662,6 +657,13 @@ class FullscreenTransition:
             self.state = "preparing"
             self._capture_strips(cur_gen, key)
         return cur_gen
+
+    def set_dock(self, width, height, stride, data):
+        """A takart alsó sáv friss képe a sávtól (bar.py): visszacsúszáskor a mostani idő látszik rajta."""
+        key = self._refresh_metrics()
+        if key != self._cache_key:              # a fejléc képe még a régi színekkel készült
+            self._cache_key, self._cached_hdr_tex = key, None
+        self._cached_dock_tex = Gdk.MemoryTexture.new(width, height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(data), stride)
 
     def _use_cached_strips(self, key, same_app):
         same_style = (self._cache_key == key)
@@ -903,6 +905,6 @@ class FullscreenTransition:
             "dock_y": off["dock_y"],
             "hdr_tex": self._hdr_tex,
             "dock_tex": self._dock_tex,
-            "hdr_hex": self._hdr_hex,
+            "hdr_hex": self._bar_hex,
             "bar_hex": self._bar_hex,
         }

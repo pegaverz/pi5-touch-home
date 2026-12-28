@@ -1,12 +1,14 @@
 #!/bin/bash
 # Érintéses listák: koppintás / görgetés / oldalváltás és visszalépés után nem marad kiemelt
 # (sötétkék, :active / :hover) sor. Fej nélküli labwc-ben fut (run-headless.sh), root nélkül.
+# Nincs a CI-ben: fej nélküli labwc és valódi GTK-ablakok kellenek hozzá, a Pi-n futtatandó.
 #   1. szimulált: a GTK érintés után bent hagyott :active/:hover állapota két soron, majd
 #      oldalváltás + visszalépés, görgetés, elengedés → stuck=0, a .on (kiválasztott) változatlan
 #   2. valódi kattintás (wlrctl virtuális egér) a Beállítások egy során, visszalépés → stuck=0
 # A WiFi / Bluetooth oldal hamis nmcli / bluetoothctl-lel fut (az éles gépen nem keres).
 # Utolsó sor: „Eredmény: N OK, M HIBA”.
 set -uo pipefail
+[ -n "${PTH_PROBE:-}" ] || exec python3 "$(dirname "$0")/probe.py" -- bash "$0" "$@"
 T=$HOME/.cache/pi5-touch-home-test
 cd "$T" || exit 1
 PASS=0; FAIL=0
@@ -31,7 +33,7 @@ exit 0
 EOF
 chmod +x "$FB/nmcli" "$FB/bluetoothctl"
 
-PAGES="settings,settings:halozat/wifi,settings:halozat/bluetooth,settings:android/alkalmazasok,settings:szolgaltatasok,settings:szolgaltatasok/ssh,settings:hely_ido/hely,settings:rendszer,settings:rendszer/orajel,apps"
+PAGES="settings,settings:halozat/wifi,settings:halozat/bluetooth,settings:android/alkalmazasok,settings:szolgaltatasok,settings:szolgaltatasok/ssh,settings:hely_ido/hely,settings:rendszer,settings:rendszer/orajel"
 echo "== 1. szimulált bent maradt állapot ($PAGES)"
 PRE="export PATH=$FB:\$PATH" WAIT=42 bash run-headless.sh 1920x1080 press-sim.png \
     PTH_TEST_PRESS="$PAGES" > press-sim.out 2>&1

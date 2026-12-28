@@ -15,6 +15,7 @@ Feladatai:
 """
 import array
 import collections
+import contextlib
 import glob
 import json
 import mmap
@@ -29,6 +30,11 @@ import sys
 import tempfile
 import threading
 import time
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows unit tesztek
+    fcntl = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -114,6 +120,7 @@ ANCHOR_BOTTOM_LR = 14  # BOTTOM(2) | LEFT(4) | RIGHT(8)
 ANCHOR_TOP_LEFT = 5     # TOP(1) | LEFT(4)
 ANCHOR_TOP_RIGHT = 9    # TOP(1) | RIGHT(8)
 LAYER_TOP = 2
+LAYER_OVERLAY = 3       # a gyorspanel rétege: az ő mezőjéhez a billentyűzet is ide, fölé kerül
 
 # zwp_virtual_keyboard_v1 opkódok (elrejtő gomb szűréséhez)
 VKM_CREATE_VIRTUAL_KEYBOARD = 0
@@ -436,8 +443,66 @@ def read_osk_height():
         return 0
 
 
+REOPEN_S = 15.0         # az újrainduló közvetítő (frissítés) legfeljebb ennyi idő után hozza vissza a nyitott billentyűzetet
+
+
+def _reopen_path():
+    return os.path.join(_rt_dir(), "osk-reopen")
+
+
+def _leave_reopen():
+    """A nyitott billentyűzettel leálló közvetítő üzenete az utódjának."""
+    try:
+        with open(_reopen_path(), "w", encoding="utf-8"):
+            pass
+    except OSError:
+        pass
+
+
+def _take_reopen():
+    try:
+        age = time.time() - os.stat(_reopen_path()).st_mtime
+        os.unlink(_reopen_path())
+        return 0 <= age <= REOPEN_S
+    except OSError:
+        return False
+
+
 def osk_ctl_path():
     return os.path.join(_rt_dir(), "osk-ctl.json")
+
+
+@contextlib.contextmanager
+def _ctl_file(flags):
+    """A parancsok közös fájlja zárolva. Helyben ürül, nem cserélődik: így két küldő és az olvasó is ugyanazt látja."""
+    with os.fdopen(os.open(osk_ctl_path(), flags, 0o600), "r+b", buffering=0) as f:
+        if fcntl is not None:
+            fcntl.flock(f, fcntl.LOCK_EX)
+        yield f
+
+
+def _queue_ctl(msg):
+    with _ctl_file(os.O_RDWR | os.O_CREAT | os.O_APPEND) as f:
+        f.write(json.dumps(msg).encode() + b"\n")
+
+
+def take_osk_ctl():
+    """A beérkezett parancsok, küldési sorrendben; mindegyik csak egyszer."""
+    try:
+        with _ctl_file(os.O_RDWR) as f:
+            rows = f.read().splitlines()
+            f.truncate(0)
+    except OSError:
+        return []
+    out = []
+    for row in rows:
+        try:
+            msg = json.loads(row)
+        except ValueError:
+            continue
+        if isinstance(msg, dict):
+            out.append(msg)
+    return out
 
 
 def _overlay_open():
@@ -458,7 +523,8 @@ def _question_open(win):
 
 def send_osk_ctl(cmd, **data):
     """Könnyű jelzés küldése a futó `osk_proxy.py`-nak (`toggle` a gomb lenyomásának `at` idejével | `show`: csak nyit | `hide`: csak zár |
-    `panel`: kinyílt a Gyorsbeállítások | `launcher_allow` | `launcher_hide` | `reload`: új kiosztás betöltése | `reload_show`: ugyanez, és a billentyűzet előjön)."""
+    `panel`: kinyílt a Gyorsbeállítások | `panel_field`: a gyorspanel egy mezője kéri | `launcher_allow` | `launcher_hide` | `reload`: új kiosztás betöltése |
+    `reload_show`: ugyanez, és a billentyűzet előjön | `restyle`: új színek, a nyitott billentyűzet előbb becsukódhat)."""
     try:
         with open(osk_pid_path(), encoding="utf-8") as f:
             pid = int(f.read().strip())
@@ -466,13 +532,7 @@ def send_osk_ctl(cmd, **data):
     except (OSError, ValueError):
         return False
     try:
-        d = _rt_dir()
-        os.makedirs(d, mode=0o700, exist_ok=True)
-        tmp = osk_ctl_path() + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"cmd": str(cmd), **data}, f)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, osk_ctl_path())
+        _queue_ctl({"cmd": str(cmd), **data})
         os.kill(pid, signal.SIGUSR1)
         return True
     except OSError:
@@ -482,10 +542,16 @@ def send_osk_ctl(cmd, **data):
 PANEL_GONE_S = 0.25     # ennyi idő alatt csúszik le a Gyorsbeállítások, és kapja vissza az app a fókuszt
 
 
+def panel_is_open():
+    """Igaz, ha nyitva van egy felületi panel (gyorspanel, Otthon ablak, Összes app)."""
+    st = pth_waybar_nav.read_launcher_state() if pth_waybar_nav is not None else {}
+    return bool(st.get("qs_open") or st.get("panel_open"))
+
+
 def close_panel(then_show=False):
-    """A sáv billentyűzet-gombja a nyitott Gyorsbeállításokat is bezárja; `then_show`: a billentyűzet csak
+    """A sáv billentyűzet-gombja a nyitott panelt (gyorspanel, Otthon, Összes app) is bezárja; `then_show`: a billentyűzet csak
     utána jön, hogy ne a panel mögött nyíljon ki. Hamis, ha nincs nyitott panel."""
-    if pth_waybar_nav is None or not pth_waybar_nav.read_launcher_state()["qs_open"]:
+    if not panel_is_open():
         return False
 
     def _run():
@@ -563,6 +629,14 @@ class OskTapGate:
         self.suppressed_pending = False
         self.overlay_touch = False    # az utolsó érintés a felület egy lebegő paneljére ment
         self.overlay_return = False   # a billentyűzet nyitva volt, csak a panel vette el a fókuszt
+        self.panel_field = False      # a gyorspanel saját mezője kéri a billentyűzetet
+        self.for_panel = False        # a kint lévő billentyűzet a panel mezőjéé
+
+    def on_panel_field(self):
+        """A gyorspanel mezője kéri: a panel nem ablak, ezért az aktív app szabályai itt nem számítanak."""
+        self.panel_field = True
+        self.manual_closed = False
+        self.manual_closed_at = -10.0
 
     def on_window_changed(self, win_key, now=None):
         wk = str(win_key or "").strip()
@@ -607,6 +681,7 @@ class OskTapGate:
         self._allow_active_touch = False
 
     def on_launcher_allow(self, on):
+        self.panel_field = False
         self.launcher_allow = bool(on)
         if on:
             self.manual_closed = False
@@ -621,6 +696,7 @@ class OskTapGate:
         self.manual_closed_at = t
         self.manual_open = False
         self.launcher_allow = False
+        self.panel_field = False
         self.last_tap_at = -10.0
         self._last_tap_bypassed_grace = False
         self.suppressed_pending = True
@@ -630,12 +706,21 @@ class OskTapGate:
         vissza. A következő, már nem a panelre tett koppintás a szokásos módon nyitja."""
         self.overlay_touch = True
         self.overlay_return = False
+        self.panel_field = False
         self.manual_open = False
         self.manual_closed = False
         self.manual_closed_at = -10.0
         self.launcher_allow = False
         self.last_tap_at = -10.0
         self._last_tap_bypassed_grace = False
+        self.user_tapped_this_window = False
+        self.was_open_in_this_window = False
+
+    def on_reload(self):
+        """A csukott billentyűzet újraindul (új szín, kiosztás): a korábbi koppintás nem ennek szólt."""
+        self.last_tap_at = -10.0
+        self._last_tap_bypassed_grace = False
+        self.overlay_return = False
         self.user_tapped_this_window = False
         self.was_open_in_this_window = False
 
@@ -666,8 +751,17 @@ class OskTapGate:
             return "reveal_suppressed"
         return "armed"
 
-    def decide_open(self, now=None, is_android=False, is_launcher=False, is_calculator=False):
+    def decide_open(self, now=None, is_android=False, is_launcher=False, is_calculator=False, has_field=True):
+        """has_field: van-e fókuszban szövegmező. Enélkül a billentyűzet csak kérésre jöhet: a squeekboard induláskor
+        magától is megmutatja magát egy pillanatra."""
         t = time.monotonic() if now is None else float(now)
+        self.for_panel = self.panel_field
+        if self.panel_field:
+            self.suppressed_pending = False
+            return True, "panel_field"
+        if not has_field and not self.manual_open and not (self.launcher_allow and is_launcher):
+            self.suppressed_pending = True
+            return False, "no_field"
         if not self.gate_enabled:
             self.suppressed_pending = False
             return True, "fail_open"
@@ -723,7 +817,8 @@ class OskTapGate:
     def on_osk_closed(self, by_focus_loss=True, overlay_open=False):
         """overlay_open: a most kint lévő panel vette el a fókuszt; utána a nyitott billentyűzet
         visszajön, hogy a panel bezárása után minden úgy legyen, mint előtte."""
-        self.overlay_return = bool(by_focus_loss and overlay_open)
+        self.overlay_return = bool(by_focus_loss and overlay_open and not self.for_panel)
+        self.for_panel = self.panel_field = False
         self.suppressed_pending = False
         self.manual_open = False
         self.launcher_allow = False
@@ -787,6 +882,11 @@ def patch_exclusive_zone(pkt, zone=0):
     if len(pkt) != 12:
         return pkt
     return pkt[:8] + struct.pack("<i", int(zone))
+
+
+def patch_layer(pkt, layer):
+    """Egy zwlr_layer_shell_v1.get_layer_surface kérés rétegének cseréje."""
+    return pkt[:20] + struct.pack("<I", int(layer)) + pkt[24:] if len(pkt) >= 24 else pkt
 
 
 def parse_registry_global(pkt):
@@ -968,6 +1068,7 @@ class AnimClient:
         self.ls_id = None
         self.configured = False
         self.swallow = False
+        self.layer = LAYER_TOP
         self.guard_size = None   # a két szél érintéselnyelő csíkja: (szélesség, magasság, felső hely)
         self.guard_ids = None    # (pool, buffer, ((surface, layer_surface) balra, jobbra))
         self.pending_vis_h = None
@@ -1090,7 +1191,7 @@ class AnimClient:
                 self.ls_id = self._alloc()
                 pkt = (wl_msg(self.compositor_id, WL_COMPOSITOR_CREATE_SURFACE, struct.pack("<I", self.surf_id))
                        + wl_msg(self.layer_shell_id, LAYER_SHELL_GET_LAYER_SURFACE,
-                                struct.pack("<IIII", self.ls_id, self.surf_id, 0, LAYER_TOP) + wl_str("pth-osk-anim"))
+                                struct.pack("<IIII", self.ls_id, self.surf_id, 0, self.layer) + wl_str("pth-osk-anim"))
                        + wl_msg(self.ls_id, LAYER_SURFACE_SET_SIZE, struct.pack("<II", 0, h))
                        + wl_msg(self.ls_id, LAYER_SURFACE_SET_ANCHOR, struct.pack("<I", ANCHOR_BOTTOM_LR))
                        + wl_msg(self.ls_id, LAYER_SURFACE_SET_EXCLUSIVE_ZONE, struct.pack("<i", 0))
@@ -1519,6 +1620,7 @@ class SqueekboardProxySession:
         self.imm_ids = set()
         self.im_ids = set()
         self._im_pending = None      # a következő „done” által érvényesített fókuszállapot
+        self.has_field = False       # van-e most fókuszban lévő szövegmező
         self._focus_lost_at = 0.0    # 0: van fókuszban lévő mező (vagy már kezeltük)
         self._pre_restored = False   # az ablak visszaállítása már a bezárási kérés előtt elindult
         self._pre_at = 0.0           # mikor kezeltük a fókuszvesztést (0: nincs függőben)
@@ -1637,7 +1739,7 @@ class SqueekboardProxySession:
             self.held_open.clear()
 
     def reveal_suppressed(self, reason="user_tap"):
-        if self.state != "SUPPRESSED":
+        if self.state != "SUPPRESSED" or (reason == "user_tap" and not self.has_field):
             return False
         self._log_gate("reveal", reason)
         self._begin_open_anim()
@@ -1652,7 +1754,7 @@ class SqueekboardProxySession:
             self._flush_held_open()
             self.state = "OPEN"
             self.last_vis_h = self.kb_h
-            self.avoider.on_osk_opened()
+            self._avoid()
             return
         self.state = "HOLD_OPEN"
         self.last_vis_h = max(1, visible_slide_height(self.kb_h, 0.02, opening=True))
@@ -1793,6 +1895,9 @@ class SqueekboardProxySession:
                 ls_id, surf_id = struct.unpack_from("<II", pkt, 8)
                 self.active_ls_id = ls_id
                 self.active_surf_id = surf_id
+                self.anim.layer = LAYER_OVERLAY if self.tap_gate.panel_field else LAYER_TOP
+                if self.tap_gate.panel_field:
+                    pkt = patch_layer(pkt, LAYER_OVERLAY)
                 self.pending_attach_buf = 0
                 self.state = "WAIT_CFG"
                 direct_out.append(pkt)
@@ -1915,7 +2020,7 @@ class SqueekboardProxySession:
                     if op == WL_SURFACE_COMMIT and self.state == "WAIT_CFG":
                         is_andr, is_launch, is_calc = self._active_flags()
                         allowed, reason = self.tap_gate.decide_open(
-                            is_android=is_andr, is_launcher=is_launch, is_calculator=is_calc,
+                            is_android=is_andr, is_launcher=is_launch, is_calculator=is_calc, has_field=self.has_field,
                         )
                         self._log_gate("allow" if allowed else "block", reason)
                         if allowed:
@@ -1975,6 +2080,7 @@ class SqueekboardProxySession:
             self._im_pending = False
         elif op == IM_EV_DONE and self._im_pending is not None:
             active, self._im_pending = self._im_pending, None
+            self.has_field = active
             if not active:
                 self._focus_lost_at = time.monotonic() if now is None else float(now)
                 return
@@ -1982,10 +2088,15 @@ class SqueekboardProxySession:
             # Késve mégis új mező kapott fókuszt: a billentyűzet marad, az ablak újra fölé kerül
             self._undo_pre_restore()
 
+    def _avoid(self):
+        """Az aktív app kitér a billentyűzet elől; a gyorspanel mezőjénél a panel alatt marad, ahol volt."""
+        if not self.tap_gate.for_panel:
+            self.avoider.on_osk_opened()
+
     def _undo_pre_restore(self):
         pending, self._pre_at, self._pre_restored = self._pre_at, 0.0, False
         if pending and self.state in ("OPEN", "OPEN_SWAP"):
-            self.avoider.on_osk_opened()
+            self._avoid()
 
     def _focus_lost_restore(self, now):
         """Fókuszvesztés után, még a nyitott billentyűzet takarásában visszaállítja az ablakot."""
@@ -2017,7 +2128,7 @@ class SqueekboardProxySession:
             if now >= self.swap_at:
                 self.anim.hide()
                 self.state = "OPEN"
-                self.avoider.on_osk_opened()
+                self._avoid()
         elif self.state == "CLOSE_AVOID":
             if self.avoider.restore_ready():
                 self._start_close_cover()
@@ -2057,9 +2168,7 @@ class SqueekboardProxySession:
 
 def _query_abs_info(fd, axis_codes):
     """Lekéri az első elérhető `(min, max, code)` EV_ABS tartományt a kernel `EVIOCGABS` ioctl-lel."""
-    try:
-        import fcntl
-    except ImportError:
+    if fcntl is None:
         return None
     for code in axis_codes:
         buf = bytearray(24)
@@ -2081,11 +2190,7 @@ def _query_abs_range(fd, axis_codes):
 
 def _query_abs_value(fd, code):
     """Lekéri egy EV_ABS tengely aktuális értékét a kerneltől (csak memóriában, nem naplózva)."""
-    if code is None:
-        return None
-    try:
-        import fcntl
-    except ImportError:
+    if code is None or fcntl is None:
         return None
     buf = bytearray(24)
     try:
@@ -2248,7 +2353,7 @@ class BarState:
     """A billentyűzet a sáv és a Vissza gomb szemszögéből (tiszta állapotgép).
 
     Nyitva: a képernyőn van és nem épp csukódik, vagy kiosztásváltás miatt indul újra – ilyenkor
-    az X ikon nem villan vissza, és az appot bezáró gomb sem jön elő egy pillanatra."""
+    a gomb ikonja nem villan vissza egy pillanatra."""
 
     def __init__(self):
         self.open = False
@@ -2284,6 +2389,16 @@ class BarState:
         if self.is_open(shown, now):
             return "hide"
         return "ignore" if now < self._no_reopen_until else "show"
+
+
+def kb_button_action(bar, shown, now, panel_open):
+    """A sáv billentyűzet-gombjának döntése: `hide`, `ignore`, `close_panel_then_show` vagy `show`.
+
+    Nyitott billentyűzetnél és a zárás utáni dupla koppintásnál a panel nyitva marad."""
+    act = bar.button(shown, now)
+    if act in ("hide", "ignore"):
+        return act
+    return "close_panel_then_show" if panel_open else "show"
 
 
 def hold_action(touch, now):
@@ -2337,6 +2452,7 @@ def run_proxy():
             pass
 
     os.makedirs(_rt_dir(), mode=0o700, exist_ok=True)
+    take_osk_ctl()                      # ami az előző közvetítőnek szólt, az már nem érvényes
     try:
         with open(osk_pid_path(), "w", encoding="utf-8") as f:
             f.write(str(os.getpid()))
@@ -2452,6 +2568,7 @@ def run_proxy():
     os.set_blocking(sig_w, False)
     signal.set_wakeup_fd(sig_w, warn_on_full_buffer=False)
     ctl_pending = {"flag": False}
+    ctl_queue = collections.deque()     # körönként egy: a gomb nyomása és a többi parancs így nem írja felül egymást
 
     def on_usr1(*_):
         ctl_pending["flag"] = True
@@ -2468,6 +2585,11 @@ def run_proxy():
         threading.Thread(target=subprocess.run, args=([sys.executable, os.path.join(HERE, "nav.py"), "edge-bar"],),
                          kwargs={"check": False}, daemon=True).start()
 
+    def _from_bar(cmd):
+        """A saját sáv gombja; az érintésolvasó szálából."""
+        ctl_queue.append({"cmd": "bar_" + cmd})
+        _wake()
+
     bar = BarState()
 
     def _glow_kind():
@@ -2482,7 +2604,7 @@ def run_proxy():
         glow = pth_edge_glow.EdgeGlow(real_disp, geom, _glow_kind)
         glow.start()
     bar_touch = pth_bar_touch.BarTouch(geom, on_settled=_wake, on_home=_swipe_home,
-                                       on_frame=glow.feed if glow is not None else None)
+                                       on_frame=glow.feed if glow is not None else None, on_bar=_from_bar)
     try:
         bar_touch.start()
     except OSError as e:
@@ -2503,6 +2625,7 @@ def run_proxy():
     running = True
     last_shown_state = None
     show_cancel = None       # a kiosztásváltás utáni megjelenítés leállítója
+    restyle = False          # új színek várnak a billentyűzet becsukódására
 
     def _sync_osk_state():
         nonlocal last_shown_state
@@ -2515,6 +2638,7 @@ def run_proxy():
             last_shown_state = key
             write_osk_state(shown, kb_h if shown else 0, is_open=bar.open, closed_at=bar.closed_at)
             if bar_changed or first:
+                bar_touch.tell_bar(bar.open)
                 _notify_bar()
         if not bar.open:
             anim.set_edge_guard(None)
@@ -2527,9 +2651,18 @@ def run_proxy():
 
     _sync_osk_state()
 
+    def _show_fresh():
+        """A most induló squeekboard kézi nyitása."""
+        nonlocal show_cancel
+        tap_gate.on_manual_toggle(is_shown=False, is_suppressed=False)
+        if show_cancel is not None:
+            show_cancel.set()
+        show_cancel = _dbus_show_when_ready()
+
     def _reload_sq(show=False):
-        """Új kiosztás betöltése: a squeekboard csak induláskor olvassa be."""
-        nonlocal sq, show_cancel
+        """Új kiosztás vagy szín betöltése: a squeekboard csak induláskor olvassa be."""
+        nonlocal sq, restyle
+        restyle = False
         now = time.monotonic()
         show = show or bar.is_open(_is_shown(), now)
         bar.on_reload(_is_shown(), now)
@@ -2540,10 +2673,12 @@ def run_proxy():
         _stop_child(sq)
         sq = _spawn_sq()
         if show:
-            tap_gate.on_manual_toggle(is_shown=False, is_suppressed=False)
-            if show_cancel is not None:
-                show_cancel.set()
-            show_cancel = _dbus_show_when_ready()
+            _show_fresh()
+        else:
+            tap_gate.on_reload()
+
+    if _take_reopen():
+        _show_fresh()
 
     def _hide_osk(reason):
         if show_cancel is not None:
@@ -2561,15 +2696,7 @@ def run_proxy():
         if pth_event_log is not None:
             pth_event_log.log_event("bar", "click", "waybar", btn="kb")
 
-    def _toggle_osk():
-        act_b = bar.button(_is_shown(), time.monotonic())
-        if act_b == "hide":
-            _hide_osk("manual_btn")
-            return
-        if act_b == "ignore":
-            if pth_event_log is not None:
-                pth_event_log.log_event("osk", "gate", "osk_proxy", action="block", reason="double_tap")
-            return
+    def _show_osk():
         is_supp = any(s.state == "SUPPRESSED" for s in sessions)
         act_t = tap_gate.on_manual_toggle(is_shown=False, is_suppressed=is_supp)
         if act_t == "reveal_suppressed":
@@ -2580,11 +2707,37 @@ def run_proxy():
                 pth_event_log.log_event("osk", "gate", "osk_proxy", action="allow", reason="manual_btn")
             _dbus_set_osk_async(True)
 
+    def _toggle_osk():
+        act_b = bar.button(_is_shown(), time.monotonic())
+        if act_b == "hide":
+            _hide_osk("manual_btn")
+            return
+        if act_b == "ignore":
+            if pth_event_log is not None:
+                pth_event_log.log_event("osk", "gate", "osk_proxy", action="block", reason="double_tap")
+            return
+        _show_osk()
+
+    def _switch_variant():
+        """A gomb hosszú nyomása: a másik kiosztás, nyitva."""
+        close_panel()
+        try:
+            pth_osk_layout.switch_variant()
+            _reload_sq(show=True)
+        except (OSError, ValueError) as e:
+            sys.stderr.write(f"billentyűzet-változat: {e}\n")
+
     def _kb_button():
-        _log_kb_click()
-        is_open = bar.is_open(_is_shown(), time.monotonic())
-        if not close_panel(then_show=not is_open) or is_open:
-            _toggle_osk()
+        act = kb_button_action(bar, _is_shown(), time.monotonic(), panel_is_open())
+        if act == "hide":
+            _hide_osk("manual_btn")
+        elif act == "ignore":
+            if pth_event_log is not None:
+                pth_event_log.log_event("osk", "gate", "osk_proxy", action="block", reason="double_tap")
+        elif act == "close_panel_then_show":
+            close_panel(then_show=True)
+        else:
+            _show_osk()
 
     def stop_sig(*_):
         nonlocal running
@@ -2630,6 +2783,8 @@ def run_proxy():
             if bar.reload_until:
                 rem_rl = max(0.01, bar.reload_until - time.monotonic())
                 tmo = rem_rl if tmo is None else min(tmo, rem_rl)
+            if ctl_queue:
+                tmo = 0
             try:
                 rd, _, _ = select.select(rlist, [], [], tmo)
             except (InterruptedError, OSError):
@@ -2642,17 +2797,16 @@ def run_proxy():
                     pass
             if ctl_pending["flag"]:
                 ctl_pending["flag"] = False
-                try:
-                    with open(osk_ctl_path(), encoding="utf-8") as f:
-                        ctl = json.load(f)
-                    os.unlink(osk_ctl_path())
-                except (OSError, ValueError):
-                    ctl = {}
+                ctl_queue.extend(take_osk_ctl())
+            if ctl_queue:
+                ctl = ctl_queue.popleft()
                 cmd = str(ctl.get("cmd") or "")
                 if cmd == "launcher_allow":
                     tap_gate.on_launcher_allow(True)
                     for s in sessions:
                         s.reveal_suppressed(reason="launcher_tap")
+                elif cmd == "panel_field":
+                    tap_gate.on_panel_field()
                 elif cmd == "launcher_hide":
                     tap_gate.on_launcher_allow(False)
                 elif cmd == "toggle":
@@ -2660,7 +2814,12 @@ def run_proxy():
                     at = ctl.get("at")
                     pressed = bar_touch.lookup(at) if isinstance(at, float) else None
                     if pressed is None:
+                        _log_kb_click()
                         _kb_button()
+                elif cmd == "bar_kb":
+                    _kb_button()
+                elif cmd == "bar_hold":
+                    _switch_variant()
                 elif cmd == "show":
                     if not bar.is_open(_is_shown(), time.monotonic()):
                         _toggle_osk()
@@ -2673,6 +2832,8 @@ def run_proxy():
                     tap_gate.on_panel_open()
                 elif cmd in ("reload", "reload_show"):
                     _reload_sq(show=cmd == "reload_show")
+                elif cmd == "restyle":
+                    restyle = True
 
             if wl_mon is not None and (getattr(wl_mon, "finished", False) or wl_mon.sock in rd):
                 changed, disconnected = pump_wl_mon_or_disconnect(wl_mon)
@@ -2776,15 +2937,11 @@ def run_proxy():
             if held is not None:
                 pressed = None
             if held == "toggle":
+                _log_kb_click()
                 _kb_button()
             elif held == "switch":
                 _log_kb_click()
-                close_panel()
-                try:
-                    pth_osk_layout.switch_variant()
-                    _reload_sq(show=True)
-                except (OSError, ValueError) as e:
-                    sys.stderr.write(f"billentyűzet-változat: {e}\n")
+                _switch_variant()
 
             if srv in rd:
                 cs = None
@@ -2831,7 +2988,13 @@ def run_proxy():
                     sessions.remove(s)
 
             _sync_osk_state()
+            if restyle and not bar.open and all(s.state in ("IDLE", "SUPPRESSED") for s in sessions):
+                _reload_sq()
     finally:
+        if bar.open:
+            _leave_reopen()
+            if avoider.start_restore():          # az utód már nem tudná, hogy mi kicsinyítettük le az appot
+                avoider.restore_done_ev.wait(AVOID_RESTORE_TIMEOUT_S)
         for s in sessions:
             s.close()
         for dev in input_devs:

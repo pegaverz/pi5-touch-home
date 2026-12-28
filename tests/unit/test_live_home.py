@@ -110,7 +110,7 @@ class RefusalTest(unittest.TestCase):
         self.assertIsNone(lh.refusal({"app": True}))
         self.assertEqual(lh.refusal({}), "home", "Kezdőlap, Beállítások: nincs elöl app")
         for key in ("no_layer", "no_anim", "cpu", "first_run", "switcher", "quick_settings", "photo_frame", "clean",
-                    "loading", "leaving", "power_menu"):
+                    "loading", "leaving"):
             self.assertEqual(lh.refusal({"app": True, key: True}), key)
 
 
@@ -191,7 +191,7 @@ class FlowTest(unittest.TestCase):
             self.live = lh.LiveHome(mock.Mock())
         for name in ("_ask_grab", "_fly", "_go_back", "_dock_strip"):
             setattr(self.live, name, mock.Mock())
-        self.live._home_texture = mock.Mock(return_value="kép")
+        self.live._home_texture = mock.Mock(return_value=mock.Mock())
         self.live._show = lambda: (setattr(self.live, "state", "drag"), setattr(self.live, "_far", False))
         self.live._refusal = lambda: None
         self.live.app._current_monitor_size.return_value = (1280, 720)
@@ -261,13 +261,47 @@ class NavigationTest(unittest.TestCase):
     def test_leaves_under_the_live_picture(self):
         ctl = navigation.NavigationController.__new__(navigation.NavigationController)
         calls, done = [], threading.Event()
+        ctl.app = mock.Mock()
+        ctl.app.live_home.scenes.wait_placed = lambda: calls.append("helyén")
         ctl._capture_fg_thumb = lambda **kw: calls.append(("kép", kw["allow_screen"]))
         ctl._focus_launcher_window = lambda: calls.append("fókusz")
         with mock.patch.object(navigation.GLib, "idle_add", side_effect=lambda fn: (fn(), done.set())):
             ctl._leave_under_live([], None, lambda: calls.append("takar"), lambda: calls.append("lerak"),
                                   lambda: calls.append("kész"))
             self.assertTrue(done.wait(3.0))
-        self.assertEqual(calls, ["takar", ("kép", False), "lerak", "fókusz", "kész"])
+        self.assertEqual(calls, ["takar", ("kép", False), "helyén", "lerak", "fókusz", "kész"])
+
+    def _minimizer(self, **live):
+        ctl = navigation.NavigationController.__new__(navigation.NavigationController)
+        ctl.app = mock.Mock()
+        for name, val in {"busy": False, "opening": False, "press": True, **live}.items():
+            getattr(ctl.app.live_home, name).return_value = val
+        ctl.app.android_splash.is_bare_loading.return_value = False
+        ctl.go_home = mock.Mock()
+        ctl._cancel_android_splash = mock.Mock(side_effect=InterruptedError("a régi kilépés"))
+        return ctl
+
+    def test_minimize_moves_like_the_home_button(self):
+        ctl = self._minimizer()
+        ctl.minimize_active(source="titlebar")
+        ctl.app.live_home.press.assert_called_once()
+        with self.assertRaises(InterruptedError):       # késő kép: a mostani kilépés, második próba nélkül
+            ctl.app.live_home.press.call_args[0][0]()
+        ctl.app.live_home.press.assert_called_once()
+
+    def test_minimize_without_live_picture_is_the_old_one(self):
+        with self.assertRaises(InterruptedError):
+            self._minimizer(press=False).minimize_active()
+
+    def test_minimize_during_other_motion(self):
+        ctl = self._minimizer(busy=True)
+        ctl.minimize_active()
+        ctl.app.live_home.press.assert_not_called()
+        ctl.go_home.assert_not_called()
+        ctl = self._minimizer(opening=True)
+        ctl.minimize_active()
+        ctl.app.live_home.press.assert_not_called()
+        ctl.go_home.assert_called_once()
 
     def test_every_new_view_removes_the_layer(self):
         self.assertIn("self._cancel_live_home()", inspect.getsource(navigation.NavigationController._cancel_exit_cover))

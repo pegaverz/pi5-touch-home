@@ -2,8 +2,8 @@
 """Pi5 Touch Home – kezdőlapi 1–12 csempés rács, hosszú nyomás menük és a csempék mentése.
 
 Funkciók:
-  - Kezdőlapi csempék kirajzolása: 1–6 csempe egy sorban, 7–12 két sorban kisebb mérettel;
-    az „Összes” gomb mindig ott van, nem számít bele a 12-be.
+  - Az appsor csempéi: 1–12 app egy sorban (dock_layout.py), az ikonok a háttér dombjain állnak (dock.py);
+    az „Összes app” mindig ott van, nem számít bele a 12-be.
   - Telefonos hosszú nyomás gesztusok (Gtk.GestureLongPress):
       * Kezdőlapi csempén → launcheren belüli menü: „Szerkesztés” / „Eltávolítás”
         (a Szerkesztés a Beállítások › Kezdőlap csempeszerkesztőjét nyitja: settings_home.py)
@@ -28,6 +28,8 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
 import android as pth_android  # noqa: E402
 import app_icons as pth_app_icons  # noqa: E402
 import design as pth_design  # noqa: E402
+import dock as pth_dock  # noqa: E402
+import dock_layout as pth_dock_layout  # noqa: E402
 import ds as pth_ds  # noqa: E402
 import event_log as pth_event_log  # noqa: E402
 import navigation as pth_navigation  # noqa: E402
@@ -188,7 +190,7 @@ def sync_system_tiles(m, done=None, snap=None):
 
 
 class TileContextMenu:
-    """Launcheren belüli felugró menü hosszú nyomáshoz (kezdőlap és Összes app)."""
+    """Felugró menü hosszú nyomáshoz: egy a Kezdőlapon, egy az Összes app paneljén."""
 
     def __init__(self, launcher, px):
         self.app = launcher
@@ -254,9 +256,8 @@ def wrap_badge_state(frame, icon_sz, icon_dp, extra_css=()):
     )
     ov.set_child(frame)
 
-    st_css = ["ds-icon-state"] + [c for c in extra_css if c == "is-lg"]
     state_box = Gtk.Box(
-        css_classes=st_css,
+        css_classes=["ds-icon-state"],
         can_target=False,
         halign=Gtk.Align.FILL,
         valign=Gtk.Align.FILL,
@@ -351,6 +352,8 @@ class TilesManager:
         prev = getattr(btn, "_android_status", None)
         btn._android_status = av_state
         pth_ds.set_class(btn, "is-dimmed", av_state != "ready")
+        btn._stand.dim = av_state != "ready"
+        btn._stand.queue_draw()
         sub_lbl = getattr(btn, "_sub_lbl", None)
         if sub_lbl is not None:
             if av_sub:
@@ -361,18 +364,23 @@ class TilesManager:
                 sub_lbl.set_visible(False)
         # Ha közben települt az app, töltsük be az igazi ikont újraindítás nélkül
         if prev != "ready" and av_state == "ready" and hasattr(btn, "_badge"):
-            box = btn.get_child()
-            if isinstance(box, Gtk.Box):
-                icon_dp = getattr(btn, "_icon_dp", pth_design.SIZE["home_dock_icon"])
-                new_badge = self.build_tile_badge(getattr(btn, "_tile_cfg", None) or {}, icon_dp)
-                old_badge = btn._badge
-                box.remove(old_badge)
-                box.prepend(new_badge)
-                btn._badge = new_badge
-                btn._frame = getattr(new_badge, "_frame", new_badge)
+            btn._badge = self.build_tile_badge(getattr(btn, "_tile_cfg", None) or {}, btn._icon_dp)
+            self._light_top(btn._badge)
+            btn._stand.put(btn._badge)
+            btn._frame = btn._badge._frame
+
+    @staticmethod
+    def _light_top(badge):
+        """Az ikon felső éle megcsillan; a lenyomás és a billentyűzetes kijelölés is ezen látszik."""
+        lip = Gtk.Box(css_classes=["ds-icon-lip"], can_target=False)
+        badge.add_overlay(lip)
+        badge.set_measure_overlay(lip, False)
 
     def refresh_android_tile_states(self):
         """Minden Android-csempe állapotának élő frissítése újraindítás nélkül."""
+        if self.app.dock.on:
+            self.app.dock.later()
+            return
         for btn in getattr(self.app, "dock_buttons", ()) or ():
             if getattr(btn, "_android_pkg", ""):
                 self._apply_android_tile_state(btn)
@@ -405,7 +413,7 @@ class TilesManager:
         meta = pth_app_icons.BUILTIN_MAP.get(key) or pth_app_icons.BUILTIN_MAP["fallback"]
         frame.add_css_class(meta["css"])
         pal = pth_design.palette(theme_name or self.app.current_ds_theme())
-        fg = meta["fg"] or pal["glass_fg"]
+        fg = meta["fg"] or pal["fg"]
         ic = pth_ds.Icon(meta["svg"], size_dp=max(18, round(icon_dp * 0.88)))
         ic.set_color(fg)
         pth_ds.center_in_frame(frame, ic.widget)
@@ -433,7 +441,7 @@ class TilesManager:
         frame.add_css_class("is-neutral")
         pal = pth_design.palette(theme_name or self.app.current_ds_theme())
         ic = pth_ds.Icon(svg_name, size_dp=max(18, round(icon_dp * 0.72)))
-        ic.set_color(pal["glass_fg"])
+        ic.set_color(pal["fg"])
         pth_ds.center_in_frame(frame, ic.widget)
         if hasattr(self.app, "dock_fallback_icons"):
             self.app.dock_fallback_icons.append(ic)
@@ -475,8 +483,9 @@ class TilesManager:
             return self._set_frame_picture(frame, icon_sz, rendered)
         return False
 
-    def build_tile_badge(self, tile_cfg, icon_dp, extra_css=(), theme_name=None, async_fetch=True):
-        """Egységes lekerekített app-ikon keret (kezdőlapi dokkhoz és a Beállítások választóhoz)."""
+    def build_tile_badge(self, tile_cfg, icon_dp, extra_css=(), theme_name=None, async_fetch=True, fetched=None):
+        """Egységes lekerekített app-ikon keret (kezdőlapi dokkhoz és a Beállítások választóhoz). `fetched()`: a letöltött
+        ikon a keret helyett ide szól: a sávnak (bar_dock.py) új kép kell róla."""
         icon_sz = pth_ds.dp(icon_dp)
         frame = pth_ds.dock_frame_box(icon_sz, extra_css=extra_css)
         tcfg = tile_cfg or {}
@@ -562,7 +571,9 @@ class TilesManager:
                     if not path:
                         return
                     def apply_it():
-                        if fr.get_parent() is not None:
+                        if fetched is not None:
+                            fetched()
+                        elif fr.get_parent() is not None:
                             self._prepare_source_to_frame(fr, sz, path, allow_white_badge=aw)
                         return False
                     GLib.idle_add(apply_it)
@@ -573,11 +584,8 @@ class TilesManager:
         return wrap_badge_state(frame, icon_sz, icon_dp, extra_css=extra_css)
 
     def populate_home_grid(self, container):
-        dp = pth_ds.dp
-        S = pth_design.SIZE
         self.m.clear(container)
         self.app.dock_buttons = []
-        self.app.all_tile_icon = None
         self.app.dock_fallback_icons = []
         cfg = self.m.SETTINGS
         apps = self.m.APPS[:pth_settings.MAX_TILES]
@@ -589,105 +597,51 @@ class TilesManager:
             if t.get("enabled", True)
         ][:pth_settings.MAX_TILES]
 
-        # Egységes iPad-stílusú keret: 64 dp (1–6), 56 dp (7–9), 48 dp (10–12)
-        if n <= 6:
-            icon_dp = S["home_dock_icon"]
-            mode_cls = None
-            gap = dp(8)
-        elif n <= 9:
-            icon_dp = S["home_dock_icon_mid"]
-            mode_cls = "is-compact"
-            gap = dp(4)
-        else:
-            icon_dp = S["home_dock_icon_sm"]
-            mode_cls = "is-dense"
-            gap = dp(3)
-        if getattr(self.app, "home_tight", False):
-            # Szűk kezdőlap: mindig a kis ikon, 10 csempétől keskenyebb gombokkal
-            icon_dp = S["home_dock_icon_sm"]
-            mode_cls = "is-dense" if n <= 9 else ("is-dense is-narrow" if n == 10 else "is-dense is-narrow is-tiny")
-            gap = dp(6 if n <= 9 else 2)
-
-        row = Gtk.Box(spacing=gap, homogeneous=True)
+        k = pth_design.dp_factor(pth_ds.current_ui_scale())
+        m = pth_dock_layout.row(n, self.app._home_size()[0] / k, getattr(self.app, "home_tight", False))
+        container.set_spacing(round(m.gap * k))
+        container.set_size_request(-1, round(m.height * k))
         for pos in range(n):
-            name, sub, _cmd, state, _match = apps[pos]
+            name, _sub, _cmd, state, _match = apps[pos]
             raw_idx = raw_indices[pos] if pos < len(raw_indices) else None
             tcfg = enabled_cfgs[pos] if pos < len(enabled_cfgs) else {}
-            row.append(self._home_tile_button(name, sub, pos, state, raw_idx,
-                                              tcfg, icon_dp, mode_cls, stagger=min(pos, 5)))
-        row.append(self._home_tile_button("Összes app", "", None, "drawer", None,
-                                          None, icon_dp, mode_cls, stagger=min(n, 5)))
-        container.append(row)
+            container.append(self._home_tile_button(name, pos, state, raw_idx, tcfg, m, k))
+        container.append(self._home_tile_button("Összes app", None, "drawer", None, None, m, k))
 
-    def _home_tile_button(self, name, _sub, index, state, raw_idx, tile_cfg, icon_dp, mode_cls, stagger=0):
-        dp = pth_ds.dp
-        S = pth_design.SIZE
-        icon_sz = dp(icon_dp)
-        css = ["ds-dock-btn", f"is-stagger-{min(5, max(0, int(stagger)))}"]
-        if mode_cls:
-            css.extend(mode_cls.split())
-        if index is None:
-            css.append("is-all")
-        b = Gtk.Button(css_classes=css)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(2),
-                      halign=Gtk.Align.CENTER, valign=Gtk.Align.START)
+    def _home_tile_button(self, name, index, state, raw_idx, tile_cfg, m, k):
+        """`m`: a sor méretei (dock_layout.Row), `k`: egy dp képpontban."""
+        icon_dp, icon_sz = m.icon, pth_ds.dp(m.icon)
+        order = min(len(self.app.dock_buttons), 5)
+        b = Gtk.Button(css_classes=["ds-dock-btn", f"is-icon-{m.icon}", f"is-stagger-{order}"],
+                       width_request=int(m.cell * k))
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=round(pth_dock_layout.ICON_GAP * k),
+                      margin_top=round(m.top * k), valign=Gtk.Align.START)
 
         if index is None:
             frame = pth_ds.dock_frame_box(icon_sz, extra_css=("is-all",))
-            icon = pth_ds.Icon("app_dots", size_dp=max(20, round(icon_dp * 0.90)))
-            preset = (self.m.SETTINGS.get("display") or {}).get("accent")
-            pal = pth_design.palette(self.app.current_ds_theme(), preset)
-            icon.set_color(pal["accent_fg"])
-            self.app.all_tile_icon = icon
+            icon = pth_ds.Logo(round(icon_dp * 0.68), "#ffffff", "#ffffff")
             pth_ds.center_in_frame(frame, icon.widget)
             badge = wrap_badge_state(frame, icon_sz, icon_dp)
         else:
             badge = self.build_tile_badge(tile_cfg, icon_dp)
+        self._light_top(badge)
+        stand = pth_dock.Stand(icon_sz, badge, changed=self.app.dock_changed)
+        box.append(stand)
 
-        box.append(badge)
-
-        dot_px = dp(S["dock_dot"])
-        dot = Gtk.Box(
-            css_classes=["ds-dock-dot"],
-            width_request=dot_px,
-            height_request=dot_px,
-            margin_top=dp(1),
-            halign=Gtk.Align.CENTER,
-            valign=Gtk.Align.CENTER,
-            hexpand=False,
-            vexpand=False,
-        )
-        box.append(dot)
-
-        n_lbl = Gtk.Label(
-            label=name,
-            css_classes=["ds-dock-name"],
-            xalign=0.5,
-            halign=Gtk.Align.CENTER,
-            valign=Gtk.Align.START,
-            justify=Gtk.Justification.CENTER,
-            wrap=True,
-            # Keskeny gombnál egy hosszú szó se feszíthesse szét a dokkot
-            wrap_mode=Pango.WrapMode.WORD_CHAR if "is-narrow" in css else Pango.WrapMode.WORD,
-            lines=2,
-            ellipsize=Pango.EllipsizeMode.END,
-            max_width_chars=12,
-        )
-        box.append(n_lbl)
-        sub_lbl = Gtk.Label(
-            label="",
-            css_classes=["ds-dock-sub"],
-            xalign=0.5,
-            halign=Gtk.Align.CENTER,
-            valign=Gtk.Align.START,
-            ellipsize=Pango.EllipsizeMode.END,
-            max_width_chars=14,
-        )
+        def line(text, css, lines):
+            lb = Gtk.Label(label=text, css_classes=[css, f"is-{m.text}"], justify=Gtk.Justification.CENTER, wrap=lines > 1,
+                           # Keskeny helyen egy hosszú szó se feszíthesse szét a sort
+                           wrap_mode=Pango.WrapMode.WORD_CHAR, lines=lines, ellipsize=Pango.EllipsizeMode.END,
+                           width_chars=1, max_width_chars=1)
+            lb.set_size_request(int(m.cell * k), -1)
+            return lb
+        sub_lbl = line("", "ds-dock-sub", 1)
         sub_lbl.set_visible(False)
-        box.append(sub_lbl)
+        box.append(pth_dock.Caption([line(name, "ds-dock-name", 2), sub_lbl], k))
         b.set_child(box)
+        b._stand = stand
         b._badge = badge
-        b._frame = getattr(badge, "_frame", badge)
+        b._frame = badge._frame
         b._tile_cfg = tile_cfg or {}
         b._sub_lbl = sub_lbl
         b._icon_dp = icon_dp
@@ -699,7 +653,7 @@ class TilesManager:
         if index is None:
             def _open_apps(*_):
                 pth_event_log.log_event("ui", "tap", "tiles", btn="all_apps", screen="home")
-                self.app.show("apps")
+                self.app.toggle_apps()
             b.connect("clicked", _open_apps)
             return b
 
@@ -717,52 +671,57 @@ class TilesManager:
             if btn.has_css_class("launching"):
                 return
             pth_event_log.log_event("ui", "tap", "tiles", btn="dock_tile", screen="home", tile=name, kind=state or tile_cfg.get("type", ""))
-            if state == "android":
-                tile = (self.m.SETTINGS.get("tiles") or [])[raw_idx] if raw_idx is not None else {}
-                pkg = str(tile.get("package") or "").strip()
-                if not pkg:
-                    cmd = self.m.APPS[index][2]
-                    if isinstance(cmd, list) and len(cmd) >= 4:
-                        pkg = str(cmd[3])
-                self._handle_android_tile_click(btn, pkg, name)
-                return
-
-            if hasattr(self.app, "launch_desktop_app"):
-                ent = self.m.APPS[index]
-                kind = str((tile_cfg or {}).get("type") or state or "linux").strip().lower()
-                if kind == "app":
-                    kind = "linux"
-                self.app.launch_desktop_app(
-                    tile=tile_cfg,
-                    desktop_id=str((tile_cfg or {}).get("desktop_id") or "").strip(),
-                    title=name,
-                    match=str(ent[4] or "").strip(),
-                    kind=kind,
-                    entry=ent,
-                    source="home",
-                    btn=btn,
-                )
-                return
-            did = str((tile_cfg or {}).get("desktop_id") or (tile_cfg or {}).get("match") or name)
-            if hasattr(self.app, "nav") and self.app.nav is not None:
-                self.app.nav.note_app_launch(
-                    pth_navigation.make_app_key("win", did),
-                    app_id=did.removesuffix(".desktop"),
-                    source="home",
-                )
-            pth_event_log.log_event("app", "launch", "tiles", kind=tile_cfg.get("type", "linux"), tile=name, origin="home")
-            self.app.begin_tile_launch(btn, keep_until_ready=False, timeout_s=10)
-            key = pth_settings.tile_keybind_key(index)
-            launched = False
-            if key:
-                launched = self.m.spawn(["wtype", "-M", "logo", "-k", key, "-m", "logo"])
-            if not launched:
-                self.m.launch_tile_entry(self.m.APPS[index])
+            self.launch_tile(btn, index, raw_idx, tile_cfg)
 
         b.connect("clicked", clicked)
         return b
 
-    def _handle_android_tile_click(self, btn, pkg, name):
+    def launch_tile(self, btn, index, raw_idx, tile_cfg, source="home", origin=None):
+        """Az `index`-edik csempe appja elindul vagy előjön. `btn`: aki az indulást mutatja (csempegomb vagy `bar_dock.Tile`),
+        `origin`: lásd `LiveHome.open`."""
+        ent = self.m.APPS[index]
+        name, state = ent[0], ent[3]
+        if state == "android":
+            tile = (self.m.SETTINGS.get("tiles") or [])[raw_idx] if raw_idx is not None else {}
+            pkg = str(tile.get("package") or "").strip()
+            if not pkg and isinstance(ent[2], list) and len(ent[2]) >= 4:
+                pkg = str(ent[2][3])
+            self._handle_android_tile_click(btn, pkg, name, source, origin)
+            return
+
+        if hasattr(self.app, "launch_desktop_app"):
+            kind = str((tile_cfg or {}).get("type") or state or "linux").strip().lower()
+            if kind == "app":
+                kind = "linux"
+            self.app.launch_desktop_app(
+                tile=tile_cfg,
+                desktop_id=str((tile_cfg or {}).get("desktop_id") or "").strip(),
+                title=name,
+                match=str(ent[4] or "").strip(),
+                kind=kind,
+                entry=ent,
+                source=source,
+                btn=btn,
+                origin=origin,
+            )
+            return
+        did = str((tile_cfg or {}).get("desktop_id") or (tile_cfg or {}).get("match") or name)
+        if hasattr(self.app, "nav") and self.app.nav is not None:
+            self.app.nav.note_app_launch(
+                pth_navigation.make_app_key("win", did),
+                app_id=did.removesuffix(".desktop"),
+                source=source,
+            )
+        pth_event_log.log_event("app", "launch", "tiles", kind=tile_cfg.get("type", "linux"), tile=name, origin=source)
+        self.app.begin_tile_launch(btn, keep_until_ready=False, timeout_s=10)
+        key = pth_settings.tile_keybind_key(index)
+        launched = False
+        if key:
+            launched = self.m.spawn(["wtype", "-M", "logo", "-k", key, "-m", "logo"])
+        if not launched:
+            self.m.launch_tile_entry(ent)
+
+    def _handle_android_tile_click(self, btn, pkg, name, source="home", origin=None):
         """Android-csempe koppintáskezelője: állapotfüggő értesítés és indítás/irányítás."""
         title = str(name or pkg or "alkalmazás").strip()
         av_state, _av_sub = pth_android.tile_availability(pkg) if pkg else ("ready", "")
@@ -791,14 +750,14 @@ class TilesManager:
             threading.Thread(target=store_work, daemon=True).start()
             return
         if hasattr(self.app, "launch_android_app") and pkg:
-            self.app.launch_android_app(pkg, title=name, source="home", btn=btn)
+            self.app.launch_android_app(pkg, title=name, source=source, btn=btn, origin=origin)
             return
         if hasattr(self.app, "nav") and self.app.nav is not None and pkg:
             self.app.nav.note_app_launch(
                 pth_navigation.make_app_key("android", pkg),
                 app_id=f"waydroid.{pkg}",
                 package=pkg,
-                source="home",
+                source=source,
             )
         self.app.begin_tile_launch(btn, keep_until_ready=True, timeout_s=95)
 
@@ -814,22 +773,27 @@ class TilesManager:
         self._long_press_ts = time.monotonic()
         if raw_idx is None:
             return
+        self.ctx_menu.show_actions(*self.tile_menu(raw_idx, name))
+
+    def tile_menu(self, raw_idx, name):
+        """Egy kitűzött app menüje: (cím, magyarázat, teendők); a Kezdőlapon és az alsó sávon ugyanaz."""
+        where = self.app.dock.where()
         can_remove = len(active_tiles(self.m.SETTINGS)) > pth_settings.MIN_TILES
-        sub = "" if can_remove else "Legalább 1 csempének maradnia kell a kezdőlapon."
-        self.ctx_menu.show_actions(
-            name, sub,
-            [
-                ("Szerkesztés", None, True, lambda: self.open_edit(raw_idx)),
-                ("Eltávolítás a kezdőlapról", "danger", can_remove, lambda: self._remove_tile(raw_idx)),
-            ],
-        )
+        sub = "" if can_remove else f"Legalább 1 csempének maradnia kell {where}."
+        return name, sub, [
+            ("Szerkesztés", None, True, lambda: self.open_edit(raw_idx)),
+            (self.remove_text(), "danger", can_remove, lambda: self._remove_tile(raw_idx)),
+        ]
+
+    def remove_text(self):
+        return "Eltávolítás az alsó sávról" if self.app.dock.on else "Eltávolítás a kezdőlapról"
 
     # ------------------------------------------------------------------
-    # ÖSSZES APP HOSSZÚ NYOMÁS → „Kezdőlapra”
+    # AZ ÖSSZES APP PANELJE: HOSSZÚ NYOMÁS → „Kezdőlapra”
     # ------------------------------------------------------------------
-    def attach_drawer_long_press(self, btn, app_info):
+    def attach_drawer_long_press(self, btn, app_info, show):
         lp = Gtk.GestureLongPress()
-        lp.connect("pressed", lambda _g, _x, _y, a=app_info: self._on_drawer_long_press(a))
+        lp.connect("pressed", lambda _g, _x, _y, a=app_info: show(a))
         btn.add_controller(lp)
 
     def was_just_long_pressed(self):
@@ -854,7 +818,7 @@ class TilesManager:
                 return raw_idx
         return None
 
-    def _on_drawer_long_press(self, app_info):
+    def _on_drawer_long_press(self, app_info, menu):
         self._long_press_ts = time.monotonic()
         aid = app_info.get_id() or ""
         name = app_info.get_display_name() or "Alkalmazás"
@@ -865,20 +829,21 @@ class TilesManager:
         full = len(cur_active) >= pth_settings.MAX_TILES
         pinned_idx = self._find_pinned_index(app_info)
         already = pinned_idx is not None
+        pin = "Az alsó sávra" if self.app.dock.on else "Kezdőlapra"
         if already:
-            sub = "Ez az alkalmazás már szerepel a kezdőlapon."
+            sub = f"Ez az alkalmazás már szerepel {self.app.dock.where()}."
             can_remove = len(cur_active) > pth_settings.MIN_TILES
             actions = [
-                ("Eltávolítás a kezdőlapról", "danger", can_remove,
+                (self.remove_text(), "danger", can_remove,
                  lambda r=pinned_idx: self._remove_from_drawer(r)),
             ]
         elif full:
             sub = f"Elérted a maximumot ({pth_settings.MAX_TILES} csempe)."
-            actions = [("Kezdőlapra", "on", False, lambda: None)]
+            actions = [(pin, "on", False, lambda: None)]
         else:
-            sub = "Hozzáadás a kezdőlapi csempékhez."
-            actions = [("Kezdőlapra", "on", True, lambda: self._pin_app_to_home(app_info))]
-        self.ctx_menu.show_actions(name, sub, actions)
+            sub = "Hozzáadás az alsó sáv appjaihoz." if self.app.dock.on else "Hozzáadás a kezdőlapi csempékhez."
+            actions = [(pin, "on", True, lambda: self._pin_app_to_home(app_info))]
+        menu.show_actions(name, sub, actions)
 
     def _remove_from_drawer(self, raw_idx):
         tiles = self.m.SETTINGS.get("tiles", [])
@@ -887,9 +852,7 @@ class TilesManager:
         if 0 <= raw_idx < len(tiles):
             removed = tiles.pop(raw_idx)
             self._save_and_sync(
-                f"Eltávolítva a kezdőlapról: {removed.get('name', '')}",
-                status_lbl=self.app.drawer_status,
-            )
+                f"Eltávolítva {'az alsó sávról' if self.app.dock.on else 'a kezdőlapról'}: {removed.get('name', '')}", toast=True)
             home = self.app.settings_frame.impl("kezdolap")
             if home is not None:
                 home.refresh_list(force=True)
@@ -920,7 +883,7 @@ class TilesManager:
                 "enabled": True,
             }
         self.m.SETTINGS.setdefault("tiles", []).append(tile)
-        self._save_and_sync(f"Hozzáadva a kezdőlaphoz: {name}", status_lbl=self.app.drawer_status)
+        self._save_and_sync(f"Hozzáadva {'az alsó sávhoz' if self.app.dock.on else 'a kezdőlaphoz'}: {name}", toast=True)
 
     def _remove_tile(self, raw_idx):
         """A kezdőlapi hosszú nyomás „Eltávolítás” művelete (legalább 1 csempe marad)."""
@@ -940,7 +903,8 @@ class TilesManager:
         self.app.open_settings("kezdolap")
         fr.impl("kezdolap").open_edit(raw_idx)
 
-    def _save_and_sync(self, msg, status_lbl=None):
+    def _save_and_sync(self, msg, status_lbl=None, toast=False):
+        """`toast`: az Összes app paneljén nincs hova írni, ott üzenet jön; a szinkron csak akkor szól, ha hibás."""
         # A pillanatkép a fő szálon készül (a közös SETTINGS csak itt módosul); a lemezre
         # írás (fsync) és a root szinkron a sorosított háttér-munkáson fut.
         snap = pth_settings.snapshot(self.m.SETTINGS)
@@ -949,10 +913,14 @@ class TilesManager:
         gen = self._save_gen
         if status_lbl is not None:
             status_lbl.set_label(msg + " · szinkronizálás…")
+        if toast:
+            self.app.show_toast(msg)
 
         def synced(ok, detail):
             # csak a legutolsó mentés eredménye írja a feliratot (a korábbiaké elavult)
             if status_lbl is not None and gen == self._save_gen:
                 status_lbl.set_label(f"{msg} · {detail}" if ok else f"{msg} (figyelem: {detail})")
+            if toast and not ok:
+                self.app.show_toast(f"{msg} (figyelem: {detail})")
             return False
         sync_system_tiles(self.m, synced, snap=snap)

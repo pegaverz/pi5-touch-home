@@ -1,6 +1,7 @@
 """14. kör – B) rész (Felület és billentyűzet) egységtesztjei (F-01, M-03, M-04, M-05, M-06 és maradék)."""
 import ast
 import os
+import re
 import pathlib
 import struct
 import unittest
@@ -11,7 +12,6 @@ import android
 import apps_swipe
 import design
 import osk_proxy
-import settings
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -177,7 +177,6 @@ class TestRound14UIAndOsk(unittest.TestCase):
                 self.nav = None
                 self.app_switcher = None
                 self.quick_settings = None
-                self.power_menu = None
                 self.vol_popover = None
                 self.settings_frame = sf
                 self.ask_modal = ask
@@ -188,7 +187,7 @@ class TestRound14UIAndOsk(unittest.TestCase):
         self.assertTrue(apps_swipe.AppsSwipeController(_App(sf=_Frame(cat_modal=_Modal(True))))._is_blocked())
         self.assertTrue(apps_swipe.AppsSwipeController(_App(ctx_vis=True))._is_blocked())
 
-    def test_m05_embedded_ask_modal_allows_home_and_apps_swipe_but_not_ask_page(self):
+    def test_m05_embedded_ask_modal_allows_the_swipe_on_home_only(self):
         class _EmbeddedModal:
             def __init__(self):
                 # A ds.Modal(embedded=True) a létrehozástól kezdve visible=True
@@ -200,7 +199,6 @@ class TestRound14UIAndOsk(unittest.TestCase):
                 self.nav = None
                 self.app_switcher = None
                 self.quick_settings = None
-                self.power_menu = None
                 self.vol_popover = None
                 self.settings_frame = None
                 self.ask_modal = _EmbeddedModal()
@@ -209,57 +207,15 @@ class TestRound14UIAndOsk(unittest.TestCase):
         ctrl = apps_swipe.AppsSwipeController(_App())
         blocked = ctrl._is_blocked()
         self.assertFalse(blocked)
-        self.assertEqual(apps_swipe.can_start_swipe("home", 640, 360, 1280, 664, blocked=blocked), "up")
-        self.assertEqual(apps_swipe.can_start_swipe("apps", 640, 360, 1280, 664, scroll_y_at_start=0.0, blocked=blocked), "down")
-        self.assertIsNone(apps_swipe.can_start_swipe("ask", 640, 360, 1280, 664, blocked=blocked))
+        self.assertTrue(apps_swipe.can_start_swipe("home", 640, 360, 1280, 664, blocked=blocked))
+        self.assertFalse(apps_swipe.can_start_swipe("ask", 640, 360, 1280, 664, blocked=blocked))
 
     # ---- M-06: hibás Home Assistant URL elutasítása ----
-    def test_m06_ha_save_validates_url(self):
-        src = (ROOT / "src" / "settings_home.py").read_text(encoding="utf-8")
-        tree = ast.parse(src)
-        fn_src = None
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef) and node.name == "_ha_save":
-                fn_src = ast.get_source_segment(src, node)
-                break
-        self.assertIsNotNone(fn_src)
-        saved = []
-        ns = {
-            "pth_settings": type("_S", (), {
-                "safe_url": staticmethod(settings.safe_url),
-                "save": staticmethod(lambda cfg: saved.append(cfg["home_assistant_url"])),
-            })(),
-        }
-        exec("def _mk():\n" + "\n".join("    " + ln for ln in fn_src.splitlines()) + "\n    return _ha_save\n", ns)  # noqa: S102  # statikusan vizsgált saját forrásfüggvény tesztelése
-        ha_save = ns["_mk"]()
-
-        class _Obj:
-            def __init__(self, txt):
-                self._txt = txt
-                self.m = type("_M", (), {"SETTINGS": {}})()
-                self.ha_entry = type("_E", (), {"get_text": lambda _s: self._txt, "set_text": lambda _s, v: None})()
-                self.statuses = []
-                self.page = type("_P", (), {"set_status": lambda _s, msg: self.statuses.append(msg)})()
-                self.app = type("_A", (), {"reload_tiles": lambda _s: None})()
-
-            def _osk(self, _on):
-                pass
-
-        for bad_url in ("http://", "http://a b", "http://host:99999", "http://bad\"quote"):
-            o = _Obj(bad_url)
-            ha_save(o)
-            self.assertEqual(saved, [], f"Nem szabadna elmenteni: {bad_url}")
-            self.assertTrue(o.statuses and "rvénytelen" in o.statuses[-1].lower())
-
-        o_ok = _Obj("http://homeassistant.local:8123")
-        ha_save(o_ok)
-        self.assertEqual(saved, ["http://homeassistant.local:8123"])
-
     # ---- Maradék 1: átlátszatlan megerősítő modal háttér ----
     def test_modal_background_opaque_in_light_and_dark(self):
         for th in ("light", "dark"):
-            bg = design.palette(th)["modal_bg"]
-            self.assertTrue(bg.startswith("#") and len(bg) == 7, f"modal_bg legyen teljesen átlátszatlan ({th}: {bg})")
+            rule = re.search(r"\.ds\.ds-" + th + r" \.ds-modal-panel \{([^}]*)\}", design.build_css(1.0)).group(1)
+            self.assertIn(f"background: {design.palette(th)['sheet']};", rule, "a megerősítő kérdés lapja átlátszatlan")
 
     # ---- Maradék 2: Android Beállítások retry csak friss bezárás után és ha a gazda még vár rá ----
     def test_android_launch_retries_only_after_recent_close_and_while_waiting(self):

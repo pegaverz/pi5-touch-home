@@ -42,6 +42,21 @@ cleanup_active() {
 }
 trap cleanup_active EXIT
 
+restore_fan_auto() {
+    local h="${PTH_ROOT_HELPER:-}"
+    if [ -z "$h" ]; then
+        [ -n "${PTH_TEST:-}" ] && return 0
+        [ -n "${PTH_LAUNCHER_SCRIPT:-}" ] && return 0
+        h="$APP/pi5-touch-home-root"
+    fi
+    [ -x "$h" ] || return 0
+    if [ -n "${PTH_ROOT_HELPER:-}" ]; then
+        "$h" fan auto >/dev/null 2>&1 || true
+    else
+        sudo -n "$h" fan auto >/dev/null 2>&1 || true
+    fi
+}
+
 cleanup_orphaned_stderr() {
     local f base
     for f in "$CACHE"/.launcher-stderr.*; do
@@ -166,6 +181,7 @@ run_once() {
     local crashes
     crashes="$(read_crashes)"
     if [ "$crashes" -ge "$MAX_FAILS" ]; then
+        restore_fan_auto
         log_err "launcher-watchdog: $crashes sikertelen indítás után biztonságos mód indul"
         GTK_A11Y=none "$PY" "$SAFE_MODE_PY"
         local sm_rc=$?
@@ -220,6 +236,7 @@ run_once() {
     fi
     dt=$((t1 - t0))
     [ "$dt" -lt 0 ] && dt=0
+    restore_fan_auto
 
     session_alive || return 0
     # Wayland-kapcsolatvesztéskor várjunk legfeljebb 3 mp-et, hátha a session tényleg leáll.

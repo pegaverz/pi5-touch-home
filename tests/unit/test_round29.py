@@ -29,19 +29,12 @@ class BarTapTest(unittest.TestCase):
             for x in xs:
                 self.assertIsNone(design.bar_button_at(x, 1280, 2 / 3, align), (align, x))
 
-    def test_visible_app_close_button_counts(self):
-        self.assertEqual(design.bar_button_at(1077, 1280, 2 / 3, "left", bar_close=True), "custom/close")
-        self.assertEqual(design.bar_button_at(203, 1280, 2 / 3, "right", bar_close=True), "custom/close")
-
-
     def test_gaps_are_exactly_the_empty_places(self):
         for align, count in (("left", 1), ("center", 2), ("right", 1)):
-            for has_x in (False, True):
-                gaps = design.bar_gaps(1280, 2 / 3, align, has_x)
-                self.assertEqual(len(gaps), count)
-                for x in range(1280):
-                    self.assertEqual(any(a <= x < b for a, b in gaps),
-                                     design.bar_button_at(x, 1280, 2 / 3, align, has_x) is None, (align, has_x, x))
+            gaps = design.bar_gaps(1280, 2 / 3, align)
+            self.assertEqual(len(gaps), count)
+            for x in range(1280):
+                self.assertEqual(any(a <= x < b for a, b in gaps), design.bar_button_at(x, 1280, 2 / 3, align) is None, (align, x))
 
 
 class PanelClosesKeyboardTest(unittest.TestCase):
@@ -142,6 +135,26 @@ class PanelFirstTest(unittest.TestCase):
             self.assertTrue(osk_proxy.close_panel(then_show=True))
             self.assertEqual(calls, ["close-quick-settings", "show"])
 
+    def test_kb_button_action_keeps_panel_when_keyboard_open_or_double_tapped(self):
+        bar = osk_proxy.BarState()
+        # Nyitott billentyűzet: panellel és panel nélkül is csak a billentyűzetet csukja
+        self.assertEqual(osk_proxy.kb_button_action(bar, True, 10.0, True), "hide")
+        self.assertEqual(osk_proxy.kb_button_action(bar, True, 10.0, False), "hide")
+        # Zárt billentyűzet: panellel előbb bezárja a panelt, panel nélkül azonnal nyitja
+        self.assertEqual(osk_proxy.kb_button_action(bar, False, 10.0, True), "close_panel_then_show")
+        self.assertEqual(osk_proxy.kb_button_action(bar, False, 10.0, False), "show")
+        # Gyors dupla koppintás bezárás után: se panelt nem zár, se billentyűzetet nem nyit
+        bar.on_hide(10.0)
+        self.assertEqual(osk_proxy.kb_button_action(bar, False, 10.2, True), "ignore")
+        self.assertEqual(osk_proxy.kb_button_action(bar, False, 10.2, False), "ignore")
+        # A védőidő lejárta után, zárt billentyűzettel újra bezárja a panelt és nyitja a billentyűzetet
+        after = 10.0 + osk_proxy.TOGGLE_GUARD_S + 0.05
+        self.assertEqual(osk_proxy.kb_button_action(bar, False, after, True), "close_panel_then_show")
+        self.assertEqual(osk_proxy.kb_button_action(bar, False, after, False), "show")
+        # Újratöltés (kiosztásváltás) közben is nyitottnak számít
+        bar.on_reload(True, 20.0)
+        self.assertEqual(osk_proxy.kb_button_action(bar, False, 20.5, True), "hide")
+
 
 class LiveCase(unittest.TestCase):
     """Réteg, kép és GTK nélküli élő kép: csak a döntések."""
@@ -152,7 +165,8 @@ class LiveCase(unittest.TestCase):
         for name in ("_ask_grab", "_open_layer", "_take_input", "_leave_app", "_arm_timeout", "_after_shown"):
             setattr(self.live, name, mock.Mock())
         self.live._tile_rect = mock.Mock(return_value=(100.0, 400.0, 80.0, 80.0))
-        self.live._home_texture = mock.Mock(return_value="kezdőlap")
+        self.home = mock.Mock()
+        self.live._home_texture = mock.Mock(return_value=self.home)
         self.why = None
         self.live._refusal = lambda: (setattr(self.live, "_ident", "ablak"), self.why)[1]
         self.live.app._current_monitor_size.return_value = (1280, 720)
@@ -177,7 +191,7 @@ class PressTest(LiveCase):
         self._tap()
         self.live._ask_grab.reset_mock()
         self.assertTrue(self.live.press(self.old_way))
-        self.assertEqual((self.live.state, self.live._tex, self.live._home), ("fly", "app", "kezdőlap"))
+        self.assertEqual((self.live.state, self.live._tex, self.live._home), ("fly", "app", self.home))
         self.live._ask_grab.assert_not_called()
         self.assertTrue(self.live.busy(), "a dupla koppintás nem kezdi újra")
 
@@ -192,6 +206,14 @@ class PressTest(LiveCase):
         self.live._full = True
         self._tap()
         self.assertFalse(self.live.app.on_bar_tap.call_args[0][2])
+
+    def test_unused_picture_lets_the_home_screen_stop(self):
+        self._tap()                                         # nem a Kezdőlap gomb volt
+        self.home.close.assert_called()
+        self.home.close.reset_mock()
+        self.live.app.on_bar_tap.side_effect = lambda *_a: (setattr(self, "why", "switcher"), self.live.press(self.old_way))
+        self._tap()
+        self.home.close.assert_called()
 
     def test_old_or_other_picture_is_not_used(self):
         for spoil in (lambda k: (k[0] - 2 * lh.KEEP_S, *k[1:]), lambda k: (k[0], ("másik", k[1][1]), *k[2:])):
@@ -264,7 +286,7 @@ class OpenTest(LiveCase):
 
     def _open(self, pic="kép", pkg=""):
         if pic:
-            self.live.pics.put("ablak", self.live._pic_key(), pic)
+            self.live.pics.put("ablak", self.live._pic_key(), (pic, None))
         return self.live.open(self.win, pkg, self.shown)
 
     def test_only_a_parked_app_with_a_fresh_picture(self):

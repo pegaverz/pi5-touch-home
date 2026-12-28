@@ -2,8 +2,8 @@
 # Pi5 Touch Home: root segédprogram. A sudoers csak ezt engedi jelszó nélkül
 # (/etc/sudoers.d/pi5-touch-home), ezért minden paramétert szigorúan ellenőriz.
 #
-#   pi5-touch-home-root fan auto                     ventilátor: a kernel szabályozza (step_wise)
-#   pi5-touch-home-root fan 0..100                   ventilátor: kézi, ennyi % (user_space szabályozó)
+#   pi5-touch-home-root fan auto                     ventilátor: a kernel szabályozza (hőzóna bekapcsolva)
+#   pi5-touch-home-root fan 0..100                   ventilátor: kézi, ennyi % (hőzóna kikapcsolva)
 #   pi5-touch-home-root smart /dev/sdX TYPE          SSD SMART adatok JSON-ban (smartctl -d TYPE)
 #   pi5-touch-home-root clock init                   állapotfájl inicializálása a config.txt-ből
 #   pi5-touch-home-root clock cpu|gpu MHz            órajel a config.txt utolsó [all] részébe
@@ -71,7 +71,6 @@ for _pth_v in $(compgen -e); do
 done
 unset _pth_v
 TZ=/sys/class/thermal/thermal_zone0
-SAVED=/run/pi5-touch-home-fan-policy
 FW=/boot/firmware/config.txt
 STATE=/var/lib/pi5-touch-home
 KV=$STATE/clock                 # cpu_verified, gpu_verified, ovd_<MHz>, res_<cpu|gpu>_<MHz>
@@ -336,6 +335,52 @@ fan_cdev() {
         case "$(cat "$c/type" 2>/dev/null)" in *fan*) echo "$c"; return 0 ;; esac
     done
     return 1
+}
+
+# A pillanatnyi hőfokhoz tartozó fokozat a hőzóna aktív határai alapján (config.txt-ben átírható).
+fan_target_state() {
+    local cdev="$1" temp max state=0 found=0 f t_type t_val
+    temp="$(cat "$TZ/temp" 2>/dev/null || true)"
+    [[ "$temp" =~ ^-?[0-9]+$ ]] || return 1
+    for f in "$TZ"/trip_point_*_type; do
+        [ -r "$f" ] || continue
+        t_type="$(cat "$f" 2>/dev/null || true)"
+        [ "$t_type" = active ] || continue
+        t_val="$(cat "${f%_type}_temp" 2>/dev/null || true)"
+        [[ "$t_val" =~ ^-?[0-9]+$ ]] || continue
+        found=1
+        [ "$temp" -ge "$t_val" ] && state=$((state + 1))
+    done
+    [ "$found" -eq 1 ] || return 1
+    max="$(cat "$cdev/max_state" 2>/dev/null || true)"
+    if [[ "$max" =~ ^[0-9]+$ ]] && [ "$state" -gt "$max" ]; then
+        state="$max"
+    fi
+    echo "$state"
+    return 0
+}
+
+fan_apply_auto() {
+    local cur_mode cdev target cur max bump
+    cur_mode="$(cat "$TZ/mode" 2>/dev/null || true)"
+    if [ "$cur_mode" != enabled ] && cdev="$(fan_cdev)"; then
+        if target="$(fan_target_state "$cdev")"; then
+            cur="$(cat "$cdev/cur_state" 2>/dev/null || true)"
+            max="$(cat "$cdev/max_state" 2>/dev/null || true)"
+            if [[ "$cur" =~ ^[0-9]+$ ]] && [ "$cur" -eq "$target" ]; then
+                if [ "$target" -gt 0 ]; then
+                    bump=0
+                elif [[ "$max" =~ ^[0-9]+$ ]] && [ "$max" -ge 1 ]; then
+                    bump=1
+                else
+                    bump=""
+                fi
+                [ -n "$bump" ] && echo "$bump" > "$cdev/cur_state" 2>/dev/null || true
+            fi
+            echo "$target" > "$cdev/cur_state" 2>/dev/null || true
+        fi
+    fi
+    echo enabled > "$TZ/mode"
 }
 
 ssh_ensure_run_dir() {
@@ -1248,10 +1293,11 @@ android_net_check_inner() {
     # Csak olvasó, valódi IP + DNS ellenőrzés az Android konténeren belül (~25-40 ms ha rendben)
     # shellcheck disable=SC2016  # a konténeren belüli sh értékeli ki a változókat
     android_attach_sh '
-NETD="$(getprop init.svc.netd 2>/dev/null | tr -d "\r\n")"
+NETD="$(getprop init.svc.netd 2>/dev/null | tr -d "\r\n")" || { echo "query_failed"; exit 1; }
 case "$NETD" in
     running) ;;
-    *) echo "netd_broken:${NETD:-unknown}"; exit 2 ;;
+    "") echo "query_failed"; exit 1 ;;
+    *) echo "netd_broken:${NETD}"; exit 2 ;;
 esac
 if ! ip -4 addr show eth0 2>/dev/null | grep -q "inet "; then
     echo "no_ip"
@@ -1385,9 +1431,27 @@ android_bars_apply_inner() {
     local top_px="$1" bot_px="$2" top_val bot_val
     top_val=$(( (top_px << 8) | 0 ))
     bot_val=$(( (bot_px << 8) | 0 ))
+    # Csak változáskor: a rétegek minden újraírása újraépítteti az Android állapotsorát, és a LineageOS
+    # forgalomjelzője ilyenkor egy hálózati figyelőt hátrahagy; kb. száznál a rendszerfelület összeomlik.
     android_attach_sh "
-settings delete global policy_control >/dev/null 2>&1 || true
-settings put global policy_control '' >/dev/null 2>&1 || true
+PC=\"\$(settings get global policy_control 2>/dev/null | tr -d '\r\n')\"
+if [ -n \"\$PC\" ] && [ \"\$PC\" != 'null' ]; then
+    settings delete global policy_control >/dev/null 2>&1 || true
+    settings put global policy_control '' >/dev/null 2>&1 || true
+fi
+BARS_MARK=/data/.pth-bars
+_bars_on() {
+    local ovl nm
+    ovl=\"\$(cmd overlay list android 2>/dev/null | tr -d '\r')\"
+    for nm in sb_h sb_d sb_l sb_p nb_h nb_l nb_c nf_h nf_l nb_on nb_gest; do
+        case \"\$ovl\" in *\"[x] com.android.shell:pth_\$nm\"*) ;; *) return 1 ;; esac
+    done
+}
+if [ \"\$(cat \"\$BARS_MARK\" 2>/dev/null)\" = '$top_px $bot_px' ] && _bars_on; then
+    echo 'bars=unchanged'
+    exit 0
+fi
+rm -f \"\$BARS_MARK\" 2>/dev/null
 _fab() {
     local nm=\"\$1\" res=\"\$2\" val=\"\$3\" typ=\"\${4:-0x05}\"
     cmd overlay disable \"com.android.shell:\$nm\" >/dev/null 2>&1 || true
@@ -1405,6 +1469,8 @@ _fab pth_nf_h android:dimen/navigation_bar_frame_height $bot_val
 _fab pth_nf_l android:dimen/navigation_bar_frame_height_landscape $bot_val
 _fab pth_nb_on android:bool/config_showNavigationBar 1 0x12
 _fab pth_nb_gest android:integer/config_navBarInteractionMode 0 0x10
+if _bars_on; then echo '$top_px $bot_px' > \"\$BARS_MARK\" 2>/dev/null || true; fi
+echo 'bars=applied'
 "
 }
 
@@ -1501,8 +1567,11 @@ done
 [ \"\$(settings get system accelerometer_rotation 2>/dev/null | tr -d '\r\n')\" = \"0\" ] || settings put system accelerometer_rotation 0 >/dev/null 2>&1
 [ \"\$(settings get system user_rotation 2>/dev/null | tr -d '\r\n')\" = \"0\" ] || settings put system user_rotation 0 >/dev/null 2>&1
 wm set-ignore-orientation-request true >/dev/null 2>&1 || true
-settings delete global policy_control >/dev/null 2>&1 || true
-settings put global policy_control '' >/dev/null 2>&1 || true
+PC=\"\$(settings get global policy_control 2>/dev/null | tr -d '\r\n')\"
+if [ -n \"\$PC\" ] && [ \"\$PC\" != 'null' ]; then
+    settings delete global policy_control >/dev/null 2>&1 || true
+    settings put global policy_control '' >/dev/null 2>&1 || true
+fi
 [ \"\$(settings get global captive_portal_mode 2>/dev/null | tr -d '\r\n')\" = \"0\" ] || settings put global captive_portal_mode 0 >/dev/null 2>&1 || true
 [ \"\$(settings get global auto_time 2>/dev/null | tr -d '\r\n')\" = \"1\" ] || settings put global auto_time 1 >/dev/null 2>&1 || true
 [ \"\$(settings get global auto_time_zone 2>/dev/null | tr -d '\r\n')\" = \"1\" ] || settings put global auto_time_zone 1 >/dev/null 2>&1 || true
@@ -2153,6 +2222,7 @@ sys_fingerprint() {
              "$SYS_ETC_DIR/systemd/system/pi5-touch-home-update-check.timer" \
              "$SYS_ETC_DIR/systemd/system/waydroid-container.service.d/10-pi5-touch-home.conf" \
              "$SYS_ETC_DIR/systemd/user/pi5-touch-home-launcher.service" \
+             "$SYS_ETC_DIR/systemd/user/pi5-touch-home-bar.service" \
              "$SYS_ETC_DIR/systemd/user/pi5-touch-home-bt-reconnect.service" \
              "$SYS_ETC_DIR/systemd/user/pi5-touch-home-speaker.service" \
              "$SYS_ETC_DIR/systemd/user/waybar.service" \
@@ -2245,37 +2315,24 @@ fan)
     H="$(fan_hwmon)" || { echo "nincs ventilátor" >&2; exit 2; }
     ARG="${2:-}"
     if [ "$ARG" = auto ]; then
-        POL="$(cat "$SAVED" 2>/dev/null || echo step_wise)"
-        [ -n "$POL" ] && grep -qw -- "$POL" "$TZ/available_policies" 2>/dev/null || POL=step_wise
-        if C="$(fan_cdev)"; then
-            S="$(cat "$C/cur_state" 2>/dev/null || true)"
-            if [[ "$S" =~ ^[0-9]+$ ]]; then
-                if [ "$S" -gt 0 ]; then echo 0 > "$C/cur_state" 2>/dev/null || true
-                else echo 1 > "$C/cur_state" 2>/dev/null || true; fi
-                echo "$S" > "$C/cur_state" 2>/dev/null || true
-            fi
+        if ! fan_apply_auto 2>/dev/null; then
+            echo "a hőzóna szabályozása nem kapcsolható vissza ($TZ/mode)" >&2
+            exit 2
         fi
-        echo "$POL" > "$TZ/policy"
         exit 0
     fi
     # Csak kanonikus decimális 0..100 (vezető nulla nélkül: a "08"/"050" oktálisként
-    # értelmeződne, és a hiba a már átállított user_space szabályozónál hagyná a ventilátort)
+    # értelmeződne, és a hiba a már kikapcsolt hőzónával hagyná a ventilátort)
     [[ "$ARG" =~ ^(0|[1-9][0-9]?|100)$ ]] || { echo "rossz érték: $ARG" >&2; exit 64; }
     PWM=$(( 10#$ARG * 255 / 100 ))
-    grep -qw user_space "$TZ/available_policies" \
-        || { echo "a kernelben nincs kézi (user_space) szabályozó" >&2; exit 3; }
-    CUR="$(cat "$TZ/policy" 2>/dev/null || echo step_wise)"
-    [ -n "$CUR" ] || CUR=step_wise
-    [ "$CUR" = user_space ] || echo "$CUR" > "$SAVED"
-    if ! echo user_space > "$TZ/policy" 2>/dev/null; then
-        echo "a ventilátor szabályozó nem állítható user_space módra" >&2
+    [ -e "$TZ/mode" ] || { echo "a hőzóna módja nem érhető el ($TZ/mode)" >&2; exit 2; }
+    if ! echo disabled > "$TZ/mode" 2>/dev/null; then
+        echo "a hőzóna szabályozása nem kapcsolható ki ($TZ/mode)" >&2
         exit 2
     fi
     if ! echo "$PWM" > "$H/pwm1" 2>/dev/null; then
-        RESTORE_POL="$(cat "$SAVED" 2>/dev/null || echo "$CUR")"
-        [ -n "$RESTORE_POL" ] && grep -qw -- "$RESTORE_POL" "$TZ/available_policies" 2>/dev/null || RESTORE_POL=step_wise
-        echo "$RESTORE_POL" > "$TZ/policy" 2>/dev/null || true
-        echo "nem írható a ventilátor sebessége ($H/pwm1) – visszaállítva: $RESTORE_POL" >&2
+        fan_apply_auto 2>/dev/null || true
+        echo "nem írható a ventilátor sebessége ($H/pwm1) – visszaállítva automatikusra" >&2
         exit 2
     fi
     ;;
@@ -2689,7 +2746,7 @@ PY
             icon="$base.svg"
             ch_safe="${ch:0:1}"
             atomic_put "$icon" 644 <<SVG || true
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" fill="#2a3644"/><text x="64" y="88" text-anchor="middle" font-family="Inter Variable, Ubuntu, sans-serif" font-size="72" font-weight="600" fill="#e8edf2">$ch_safe</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" fill="#18223c"/><text x="64" y="88" text-anchor="middle" font-family="Inter Variable, Ubuntu, sans-serif" font-size="72" font-weight="600" fill="#e8edf2">$ch_safe</text></svg>
 SVG
         fi
         chmod 644 -- "$icon"
@@ -3792,6 +3849,9 @@ waydroid-info)
     wd_lxc waydroid shell dumpsys window displays 2>/dev/null | tr -d '\r' | \
         grep -E 'init=|cur=|app=|smallestScreenWidthDp|dpi|mDisplayId|mTopIsFullscreen|mForceShowSystemBars|mTopFullscreenOpaqueWindowState|mFocusedWindow|mCurrentFocus|SystemBars|insets|requestedVisib|visib|mLastBehavior|mSystemBar|mControl' | head -n 48
     echo "policy_control=$(wd_lxc waydroid shell settings get global policy_control 2>/dev/null | tr -d '\r\n')"
+    # A rendszerfelület élő hálózati figyelői (100-nál az Android kidobja a folyamatot)
+    # shellcheck disable=SC2016  # az Android shellben fut
+    echo "systemui_net_callbacks=$(android_attach_sh 'dumpsys connectivity 2>/dev/null | grep -c "uid/pid:[0-9]*/$(pidof com.android.systemui) "' 2>/dev/null | tr -d '\r\n')"
     echo "=== top window attrs ==="
     wd_lxc waydroid shell dumpsys window windows 2>/dev/null | tr -d '\r' | \
         grep -E -A 16 'mCurrentFocus=|mFocusedApp=' | head -n 36
@@ -4042,11 +4102,37 @@ echo "=== logcat errors ==="
 logcat -d -b main -v time -t 250 "*:E" 2>/dev/null | tail -n 250
 echo "=== window displays ==="
 dumpsys window displays 2>/dev/null | grep -E "cur=|mTopIsFullscreen=|mCurrentFocus=" | head -n 20
+echo "=== exit-info ==="
+dumpsys activity exit-info 2>/dev/null | grep -E "Package |timestamp=|reason=|subreason=|status=|description=" | head -n 60
+echo "=== am events ==="
+logcat -d -b events -v time -t 120 2>/dev/null | grep -E "am_proc_died|am_kill|am_crash|am_anr|am_finish_activity|wm_task_removed" | tail -n 60
 ' 2>/dev/null || true
     exit 0
     ;;
+waydroid-exit-info)
+    [ "$#" -eq 2 ] || exit 64
+    valid_pkg "$2" || { echo "érvénytelen csomagnév: $2" >&2; exit 64; }
+    ST_EI="$(android_lxc_state)"
+    if [ "$ST_EI" != "RUNNING" ]; then
+        printf 'container=%s\n' "$ST_EI"
+        exit 0
+    fi
+    wd_lock 5 || { echo "busy"; exit 0; }
+    [ "$(android_lxc_state)" = "RUNNING" ] || { printf 'container=%s\n' "$(android_lxc_state)"; exit 0; }
+    EI_PKG="$2"
+    android_attach_sh "
+PKG='$EI_PKG'
+echo '=== exit-info ==='
+dumpsys activity exit-info \"\$PKG\" 2>/dev/null | head -n 30
+echo '=== am events ==='
+logcat -d -b events -v time -t 120 2>/dev/null | grep -E 'am_proc_died|am_kill|am_crash|am_anr|am_finish_activity|wm_task_removed' | grep -F \"\$PKG\" | tail -n 10
+echo '=== package ==='
+dumpsys package \"\$PKG\" 2>/dev/null | grep -E 'versionName=|lastUpdateTime=' | head -n 4
+" 2>/dev/null || true
+    exit 0
+    ;;
 *)
-    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | display-dim | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-display-prep W H | android-display W H DPI | android-bars status|apply|cutout|mainkeys|clear|clear-props | android-window launch|apply PKG landscape|portrait W H [USER] | android-window intent PKG [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-library-probe [USER] | android-init-start [USER] | android-init-cancel | android-delete-estimate [USER] | android-delete [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing [diag] | waydroid-media-state [diag] | waydroid-media-restart | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
+    echo "használat: pi5-touch-home-root fan auto|0..100 | backlight 0..100 | display-dim | smart /dev/sdX típus | clock … | smb … | ssh … | speaker-fw on PORT|off | timezone TZ | psu … | tiles-sync USER | update check|run | app-update stable|dev REF USER | app-update-recover | android-tune [USER] | android-display-prep W H | android-display W H DPI | android-bars status|apply|cutout|mainkeys|clear|clear-props | android-window launch|apply PKG landscape|portrait W H [USER] | android-window intent PKG [USER] | android-window close PKG [USER] | android-window active|top [USER] | android-mount [USER] | android-umount [USER] | android-library-probe [USER] | android-init-start [USER] | android-init-cancel | android-delete-estimate [USER] | android-delete [USER] | android-app-enable|disable PKG [USER] | waydroid-state | waydroid-freeze | waydroid-unfreeze | waydroid-playing [diag] | waydroid-media-state [diag] | waydroid-media-restart | waydroid-back | waydroid-fswatch | waydroid-drawn PKG | waydroid-net-check [diag] | waydroid-net-heal | waydroid-night yes|no | waydroid-volume [max] | waydroid-info | waydroid-crashes | waydroid-logcat | waydroid-exit-info PKG | dm-guard [apt|config|setup|check|manual] | vcgencmd LEKÉRDEZÉS" >&2
     exit 64
     ;;
 esac

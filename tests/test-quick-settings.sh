@@ -1,10 +1,13 @@
 #!/bin/bash
 # Gyorsbeállítások központ, layer-shell OVERLAY, takarítási zár és fényerő/toast homokozó teszt.
+# Nincs a CI-ben: fej nélküli labwc és valódi GTK-ablakok kellenek hozzá, a Pi-n futtatandó.
 set -uo pipefail
+[ -n "${PTH_PROBE:-}" ] || exec python3 "$(dirname "$0")/probe.py" -- bash "$0" "$@"
 T="$(cd "$(dirname "$0")" && pwd)"
 SRC_ROOT="$T/src"
 [ -d "$SRC_ROOT" ] || { SRC_ROOT="$(cd "$T/../src" && pwd)"; }
 
+export PTH_APP_DIR="$SRC_ROOT"          # a modulok is a próbált forrásból jöjjenek, ne a telepítettből
 PASS=0; FAIL=0
 ok() { echo "  OK: $*"; PASS=$((PASS + 1)); }
 bad() { echo "  HIBA: $*"; FAIL=$((FAIL + 1)); }
@@ -27,10 +30,8 @@ do
 done
 
 echo "== 2. gtk4-layer-shell: Takarítási zár (clean_lock.py) + Gyorsbeállítások nem toplevel =="
-if [ -f "$T/ls/usr/lib/aarch64-linux-gnu/libgtk4-layer-shell.so.0" ] && command -v labwc >/dev/null 2>&1; then
-    export GI_TYPELIB_PATH="$T/ls/usr/lib/aarch64-linux-gnu/girepository-1.0${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}"
-    export LD_LIBRARY_PATH="$T/ls/usr/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-
+if command -v labwc >/dev/null 2>&1 && command -v wlrctl >/dev/null 2>&1 &&
+   python3 -c 'import gi; gi.require_version("Gtk4LayerShell", "1.0")' 2>/dev/null; then
     OUT_D="$T/out-qs-test"
     mkdir -p "$OUT_D" "$T/home/.config/pi5-touch-home" "$T/home/.cache/pi5-touch-home"
     echo "echo \$WAYLAND_DISPLAY > $T/sock-qs" > "$T/cfg/autostart"
@@ -42,11 +43,11 @@ if [ -f "$T/ls/usr/lib/aarch64-linux-gnu/libgtk4-layer-shell.so.0" ] && command 
     if [ -s "$T/sock-qs" ]; then
         W=$(cat "$T/sock-qs")
         export WAYLAND_DISPLAY="$W"
-        "$T/wr/usr/bin/wlr-randr" --output HEADLESS-1 --custom-mode 1280x720 >/dev/null 2>&1 || true
+        wlr-randr --output HEADLESS-1 --custom-mode 1280x720 >/dev/null 2>&1 || true
 
         # Takarítási zár 2 mp-re: ne látszódjon toplevelként, és 2 mp múlva magától lépjen ki
         t0=$(date +%s)
-        python3 "$SRC_ROOT/clean_lock.py" --seconds 2 --theme dark --accent sage --ui-scale 0.6667 \
+        python3 "$SRC_ROOT/clean_lock.py" --seconds 2 --theme dark --ui-scale 0.6667 \
             > "$T/qs-clean.log" 2>&1 &
         CP=$!
         sleep 0.7
@@ -162,7 +163,7 @@ PY
         SMP=$!
         ok_sm=0
         for _ in $(seq 60); do
-            if wlrctl toplevel list 2>/dev/null | grep -qi 'Biztonságos mód'; then
+            if grep -qi 'Biztonságos mód' < <(wlrctl toplevel list 2>/dev/null); then
                 ok_sm=1
                 break
             fi

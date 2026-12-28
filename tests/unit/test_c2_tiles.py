@@ -27,6 +27,7 @@ def _load_tiles_module():
         "gi.repository": fake_repo,
         "ds": fake_ds,
         "app_icons": fake_app_icons,
+        "dock": types.ModuleType("dock"),
     }
     tiles_path = os.path.join(_helpers.SRC, "tiles.py")
     spec = importlib.util.spec_from_file_location("_tiles_under_test", tiles_path)
@@ -83,7 +84,7 @@ class TestC2DefaultTiles(unittest.TestCase):
             def launch_android_store(self, pkg, title=None, btn=None):
                 self.store_calls.append((pkg, title, btn))
 
-            def launch_android_app(self, pkg, title=None, source=None, btn=None):
+            def launch_android_app(self, pkg, title=None, source=None, btn=None, origin=None):
                 self.app_calls.append((pkg, title, source, btn))
 
         def invoke(av_state, pkg="com.google.android.youtube", name="YouTube"):

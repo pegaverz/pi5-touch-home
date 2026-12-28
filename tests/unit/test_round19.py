@@ -88,7 +88,6 @@ class TestStartupSurvives(_Tmp):
         self.assertEqual(load_json(p, None), {"b": 2})
         self.assertEqual(load_json(p, []), [])
 
-    @unittest.skipUnless(hasattr(os, "getuid"), "a speaker.py csak POSIX-on tölthető be")
     def test_speaker_config_ignores_wrong_shape(self):
         import speaker
         p = os.path.join(self.dir, "speaker.json")
@@ -151,6 +150,7 @@ class TestInterruptedLinuxUpdate(unittest.TestCase):
         env.sb.add_bin("dpkg-query", "#!/bin/sh\nprintf '%s\\n' " + " ".join(statuses) + "\n")
         return env
 
+    @_helpers.posix_only("a Git Bashben nincs flock")
     def test_half_installed_packages_are_counted(self):
         for statuses, want in ((["installed", "config-files"], 0),
                                (["installed", "unpacked", "half-configured", "half-installed"], 3)):
@@ -159,6 +159,7 @@ class TestInterruptedLinuxUpdate(unittest.TestCase):
             self.assertEqual(rc, 0, err)
             self.assertEqual(json.loads(out.strip().splitlines()[-1])["total"], want)
 
+    @_helpers.posix_only("a Git Bashben nincs flock")
     def test_broken_dependencies_are_fixed_before_upgrade(self):
         env = self._sandbox(["installed"])
         rc, out, err = env.sb.run("update", "run")
@@ -306,7 +307,7 @@ class TestPageOverApp(unittest.TestCase):
 
     def test_app_is_minimized(self):
         self.assertEqual(self._open(lambda c: c.open_settings("halozat/wifi"), [YT]), 1)
-        self.assertEqual(self._open(lambda c: c.show_page("apps"), [YT]), 1)
+        self.assertEqual(self._open(lambda c: c.show_page("settings"), [YT]), 1)
 
     def test_nothing_to_minimize(self):
         self.assertEqual(self._open(lambda c: c.open_settings("hang"), [dict(YT, minimized=True)]), 0)

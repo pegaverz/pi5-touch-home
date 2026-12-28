@@ -208,6 +208,7 @@ exit 0
             upd_log=os.path.join(state, "update-run.log"), lock_p=lock_p,
         )
 
+    @_helpers.posix_only("a Git Bashben nincs flock")
     def test_systemd_run_isolation_and_noninteractive_env(self):
         env = self._make_sandbox(with_sysrun=True)
         rc, out, err = env.sb.run("update", "run")
@@ -260,6 +261,7 @@ exit 0
         self.assertEqual(st["log"], posix(env.upd_log))
         self.assertGreater(st["finished"], 0)
 
+    @_helpers.posix_only("a Git Bashben nincs flock")
     def test_real_dpkg_error_extracted_not_generic_subprocess_line(self):
         apt_err = "\n".join([
             "Setting up gdm3 (48.0-1) ...",
@@ -316,6 +318,7 @@ exit 0
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
 
+    @_helpers.posix_only("a Git Bashben nincs flock")
     def test_activating_unit_with_slow_apt_succeeds_without_false_error(self):
         # Valós oneshot/activating viselkedés: systemctl is-active "activating"-ot ír és 3-assal lép ki,
         # miközben az apt-get > 3 mp-ig fut (tovább az IDLE_DEAD=3 küszöbnél).
@@ -373,6 +376,7 @@ class TestUpdatesPyRecovery(unittest.TestCase):
         p.refresh = lambda: setattr(p, "refreshed", p.refreshed + 1)
         return p
 
+    @_helpers.posix_only("a select csövön")
     def test_stream_root_cmd_uses_devnull_stdin_and_reaps_timeout(self):
         # Ha a gyermek stdin-ről olvas, DEVNULL miatt azonnal EOF-ot kap és nem akad el
         lines = []

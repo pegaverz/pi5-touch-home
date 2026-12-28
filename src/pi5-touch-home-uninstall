@@ -236,7 +236,8 @@ rm -f /etc/systemd/user/pi5-touch-home-speaker.service \
       /etc/systemd/user/pi5-touch-home-bt-reconnect.service \
       /etc/systemd/user/default.target.wants/pi5-touch-home-bt-reconnect.service \
       "$H/.config/systemd/user/default.target.wants/pi5-touch-home-bt-reconnect.service" \
-      /etc/systemd/user/pi5-touch-home-launcher.service
+      /etc/systemd/user/pi5-touch-home-launcher.service \
+      /etc/systemd/user/pi5-touch-home-bar.service
 systemctl daemon-reload
 # Csak az egységfájl törlése után: így a leállítása már nem halványítja el a kijelzőt
 systemctl stop pi5-touch-home-display-dim.service 2>/dev/null || true
@@ -263,7 +264,7 @@ if command -v smbpasswd >/dev/null 2>&1; then
 fi
 # Saját tűzfalszabályok (a root segéd nélkül is): ufw megjegyzés (pi5-touch-home-*) alapján,
 # firewalld rich rule-ok
-if [ -x /usr/sbin/ufw ] && LC_ALL=C /usr/sbin/ufw status 2>/dev/null | grep -q '^Status: active'; then
+if [ -x /usr/sbin/ufw ] && grep -q '^Status: active' < <(LC_ALL=C /usr/sbin/ufw status 2>/dev/null); then
     for n in $(LC_ALL=C /usr/sbin/ufw status numbered 2>/dev/null |
                sed -n 's/^\[[[:space:]]*\([0-9][0-9]*\)\].*# pi5-touch-home-[a-z]*[[:space:]]*$/\1/p' | sort -rn); do
         /usr/sbin/ufw --force delete "$n" >/dev/null 2>&1 || true
@@ -353,7 +354,6 @@ if [ -f /etc/systemd/journald.conf.d/zz-pi5-touch-home-persistent.conf ]; then
     systemctl restart systemd-journald.service >/dev/null 2>&1 || true
 fi
 rm -f /usr/share/applications/pi5-touch-home-return.desktop
-rm -f /run/pi5-touch-home-fan-policy
 rm -f /run/pi5-touch-home-waydroid-input.sock /run/pi5-touch-home-waydroid-input.lock
 if [ -L /usr/lib/python3/dist-packages/pyclip.py ] &&
    [ "$(readlink /usr/lib/python3/dist-packages/pyclip.py 2>/dev/null || true)" = "$APP/waydroid_pyclip.py" ]; then
@@ -402,7 +402,7 @@ echo "==> Felhasználói fájlok és projekt adatok törlése"
 # Futó panel-folyamatok leállítása (a program-fájlok törlése előtt)
 # Előbb az újraindító hurkok és systemd user szolgáltatások álljanak le, különben visszaindulnak
 systemctl --machine="$U@" --user stop pi5-touch-home-speaker.service >/dev/null 2>&1 || true
-systemctl --machine="$U@" --user stop pi5-touch-home-launcher.service >/dev/null 2>&1 || true
+systemctl --machine="$U@" --user stop pi5-touch-home-launcher.service pi5-touch-home-bar.service >/dev/null 2>&1 || true
 systemctl --machine="$U@" --user stop pi5-touch-home-bt-reconnect.service >/dev/null 2>&1 || true
 pkill -u "$U" -f "$APP/launcher-watchdog.sh" 2>/dev/null || true
 pkill -u "$U" -f "while kill -0 .*$APP/" 2>/dev/null || true
@@ -415,12 +415,18 @@ pkill -u "$U" -f "$APP/keyclick.py" 2>/dev/null || true
 pkill -u "$U" -f "$APP/bt-reconnect.py" 2>/dev/null || true
 pkill -u "$U" -f "$APP/fullscreen_watch.py" 2>/dev/null || true
 pkill -u "$U" -f "$APP/osk_proxy.py" 2>/dev/null || true
+pkill -u "$U" -f "$APP/bar-run.sh" 2>/dev/null || true
+pkill -u "$U" -f "$APP/bar.py" 2>/dev/null || true
 pkill -u "$U" -f "$APP/waybar_nav.py" 2>/dev/null || true
 pkill -u "$U" -f "$APP/android_sleep.py" 2>/dev/null || true
 pkill -u "$U" -f "$APP/waydroid_input.py" 2>/dev/null || true
 pkill -u "$U" -x lisgd 2>/dev/null || true
 # Biztonsági háló: minden más, még $APP alól futó folyamat
 pkill -u "$U" -f "$APP/" 2>/dev/null || true
+# Ventilátor visszaállítása automatikus szabályozásra (a felület leállt, a 75 °C-os őr nem fut)
+if [ -x "$APP/pi5-touch-home-root" ]; then
+    "$APP/pi5-touch-home-root" fan auto >/dev/null 2>&1 || true
+fi
 # A korábbi verziók Szemkímélője: a monitor a melegebb színerősítést megjegyzi, ezért az eredetit vissza kell írni,
 # mielőtt a feljegyzett értékek a beállításokkal együtt törlődnek. Néma monitor nem akaszthatja el.
 if [ -f "$H/.config/pi5-touch-home/ddc-gains.json" ] && [ -f "$APP/display_brightness.py" ]; then

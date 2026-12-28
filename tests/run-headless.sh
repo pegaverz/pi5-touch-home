@@ -5,7 +5,9 @@
 # vagy PTH_TEST_BOUNDS=1 mellett az oldal nem tölti ki a képernyő szélességét – ez csak a
 # kezdőlapra érvényes: a többi oldalnak szándékosan 56 px-es oldalsó margója van).
 # Opcionális: PRE='parancs' (a launcher előtt fut), WAIT=mp (alap: 9), SCALE=felületméret (alap: 1.0).
+# Nem teszt, hanem eszköz a képernyőképekhez; nincs a CI-ben, mert labwc és kijelző-verem kell hozzá.
 set -euo pipefail
+[ -n "${PTH_PROBE:-}" ] || exec python3 "$(dirname "$0")/probe.py" -- bash "$0" "$@"
 [ "$#" -ge 2 ] || { echo "használat: run-headless.sh WxH kimenet.png [VAR=érték ...]" >&2; exit 64; }
 [[ "$1" =~ ^[0-9]+x[0-9]+$ ]] || { echo "hibás felbontás: $1 (pl. 1280x720)" >&2; exit 64; }
 T=$HOME/.cache/pi5-touch-home-test; MODE=$1; OUT=$2; shift 2
@@ -15,7 +17,7 @@ H=$T/home; mkdir -p "$H/.config/pi5-touch-home" "$H/.cache/pi5-touch-home"
 printf '{"mode": "%s", "scale_factor": %s}\n' "$MODE" "${SCALE:-1.0}" > "$H/.config/pi5-touch-home/display.json"
 [ -f "$H/.config/pi5-touch-home/state.json" ] || cp ~/.config/pi5-touch-home/state.json "$H/.config/pi5-touch-home/" 2>/dev/null || true
 cp ~/.cache/pi5-touch-home/boots.json "$H/.cache/pi5-touch-home/" 2>/dev/null || true
-ERRLOG="$H/.cache/pi5-touch-home/errors.log"
+ERRLOG="${PTH_ERROR_LOG:-$H/.cache/pi5-touch-home/errors.log}"
 ERR0=$(stat -c %s "$ERRLOG" 2>/dev/null || echo 0)
 echo "echo \$WAYLAND_DISPLAY > $T/sock" > "$T/cfg/autostart"; rm -f "$T/sock" "$T/$OUT"
 LP=""; WP=""; PP=""

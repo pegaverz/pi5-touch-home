@@ -5,6 +5,7 @@ AGENTS.md
 docs/ARCHIVUM.md
 docs/AUDIT-*.md
 docs/LINT-ELSO-FUTAS.md
+docs/MERES-*.md
 tools/remove-old-*.sh
 .agents/
 skills-lock.json

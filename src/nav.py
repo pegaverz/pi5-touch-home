@@ -10,7 +10,7 @@ Escape, egyéb ablakok: Alt+Left).
 Ha a saját képernyő-billentyűzet nyitva van, a Vissza csak azt zárja be.
 
 Szélmozdulatok (lisgd): bal és jobb szélről be = Vissza (Chromiumban nem, ott a böngésző saját
-húzása lép), alulról fel = mindig Kezdőlap (edge-bottom), felülről le = csak a teljes képernyőből
+húzása lép), alulról fel = mindig Kezdőlap (edge-bottom; megállva az Appváltó, azt a live_home.py adja), felülről le = csak a teljes képernyőből
 lép ki (edge-top).
 """
 import os
@@ -113,20 +113,7 @@ def _signal_android_splash(cmd):
     """D-Bus jelzés a launchernek; igaz, ha sikerült."""
     if os.environ.get("PTH_TEST"):
         return False
-    try:
-        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
-            [
-                "busctl", "--user", "call",
-                "io.pi5touchhome.Launcher",
-                "/io/pi5touchhome/Launcher",
-                "org.gtk.Actions", "Activate",
-                "sava{sv}", "android-splash", "1", "s", str(cmd), "0",
-            ],
-            capture_output=True, text=True, timeout=1.5,
-        )
-        return r.returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    return pth_waybar_nav is not None and pth_waybar_nav._activate_launcher_action("android-splash", cmd) == 0
 
 
 def exit_fullscreen(win, mark_suppressed=True):
@@ -154,6 +141,8 @@ def exit_fullscreen(win, mark_suppressed=True):
             pth_fs.write_state(cur)
     if use_splash and _signal_android_splash("fs_exit"):
         return 0
+    if not is_android and not os.environ.get("PTH_TEST") and pth_toplevels.ask_ui("unfull"):
+        return 0            # a felület kicsinyíti vissza, mozgással
     ok = pth_toplevels.set_window_fullscreen(target, on=False)
     if ok and is_android and pth_android is not None and not os.environ.get("PTH_TEST"):
         pth_toplevels.activate_window(target)
@@ -197,7 +186,7 @@ def go_home(source="waybar", from_wh=False):
         return 0
     if source.startswith("gesture"):
         _log_ev("gesture", "swipe", dir=source, action="home")
-    else:
+    elif source != "bar":
         _log_ev("bar", "click", btn="home", source=source)
     if pth_waybar_nav is not None and not os.environ.get("PTH_TEST"):
         if pth_waybar_nav._activate_launcher_action("home") == 0:
@@ -223,18 +212,9 @@ def minimize_active(source="titlebar"):
     return 0
 
 
-def close_active(source="waybar"):
+def close_active(source="titlebar"):
     """Aktuális ablak bezárása a központi navigációs vezérlőn keresztül (origin megőrzéssel)."""
-    if source == "waybar":
-        if pth_waybar_nav is not None and pth_waybar_nav.app_x_wait(pth_waybar_nav.read_osk_state()) != 0.0:
-            # A gomb épp eltűnik vagy még nem jött vissza: ez az érintés a billentyűzetnek szólt
-            _log_ev("bar", "click", btn="close", source=source, action="ignored_osk")
-            return 0
-        if not _bar_tapped(source):
-            return 0
-        _log_ev("bar", "click", btn="close", source=source)
-    else:
-        _log_ev("ui", "tap", btn="close", source=source)
+    _log_ev("ui", "tap", btn="close", source=source)
     if pth_waybar_nav is not None and not os.environ.get("PTH_TEST"):
         if pth_waybar_nav._activate_launcher_action("nav-close") == 0:
             return 0
@@ -311,7 +291,7 @@ def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=Non
     back_action = "nav-back-edge" if is_gesture else "nav-back"
     if is_gesture:
         _log_ev("gesture", "swipe", dir=source, action="back")
-    elif source:
+    elif source and source != "bar":            # a saját sáv maga naplózza
         _log_ev("bar", "click", btn="back", source=source)
 
     if close_own_osk():
@@ -319,10 +299,10 @@ def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=Non
     if pth_waybar_nav is not None and not os.environ.get("PTH_TEST") and wlrctl_bin is None:
         try:
             lst = pth_waybar_nav.read_launcher_state()
-            if lst.get("qs_open") or lst.get("switcher_open"):
+            if lst.get("qs_open") or lst.get("panel_open") or lst.get("switcher_open"):
                 if pth_waybar_nav._activate_launcher_action(back_action) == 0:
                     return 0
-                if lst.get("qs_open") and pth_waybar_nav._activate_launcher_action("close-quick-settings") == 0:
+                if not lst.get("switcher_open") and pth_waybar_nav._activate_launcher_action("close-quick-settings") == 0:
                     return 0
         except OSError:
             pass
@@ -395,11 +375,18 @@ def _extract_source(args, default="waybar"):
     return default
 
 
-def _gesture_to_frame():
-    """A képkeretet eltüntető első érintés kézmozdulatként se csináljon semmit."""
-    if pth_waybar_nav is None or not pth_waybar_nav.frame_swallows_touch():
+def _gesture_done(touch=True):
+    """A képkeretet eltüntető első érintés kézmozdulatként se csináljon semmit, és az sem, amelyik megállva már előhozta
+    az Appváltót. `touch`: ujj mozdulata, nem az egéré."""
+    if pth_waybar_nav is None:
         return False
-    _log_ev("gesture", "swipe", edge="photo-frame")
+    if pth_waybar_nav.frame_swallows_touch():
+        why = "photo-frame"
+    elif touch and pth_waybar_nav.pth_bar_touch.gesture_spent():
+        why = "spent"
+    else:
+        return False
+    _log_ev("gesture", "swipe", edge=why)
     return True
 
 
@@ -407,7 +394,7 @@ def main(argv):
     if len(argv) >= 2 and argv[1] == "back":
         from_kb = "--from-keybind" in argv[2:]
         src = _extract_source(argv[2:], "keybind" if from_kb else "waybar")
-        if src.startswith("gesture") and _gesture_to_frame():
+        if src.startswith("gesture") and _gesture_done():
             return 0
         return go_back(from_keybind=from_kb, source=src)
     if len(argv) >= 2 and argv[1] == "home":
@@ -418,10 +405,10 @@ def main(argv):
         src = _extract_source(argv[2:], "titlebar")
         return minimize_active(source=src)
     if len(argv) >= 2 and argv[1] == "close":
-        src = _extract_source(argv[2:], "waybar")
+        src = _extract_source(argv[2:], "titlebar")
         return close_active(source=src)
     if len(argv) == 2 and argv[1] in ("edge-top", "edge-bottom", "edge-bar", "edge-mouse"):
-        if _gesture_to_frame():
+        if _gesture_done(touch=argv[1] != "edge-mouse"):
             return 0
         return edge_gesture(argv[1].split("-", 1)[1])
     print("Használat: nav.py back [--from-keybind] [--source S] | home | minimize | close | edge-top | edge-bottom | edge-bar | edge-mouse", file=sys.stderr)

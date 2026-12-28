@@ -14,6 +14,7 @@ gyorsbillentyű, ablakfigyelő, osztó) számára.
 - GTK nélkül importálható és egységtesztelhető.
 """
 import contextlib
+import copy
 import json
 import os
 import subprocess
@@ -32,6 +33,7 @@ except Exception:  # pragma: no cover - opcionális
     Image = None
     ImageDraw = None
 
+import design as pth_design
 import toplevels as pth_toplevels
 import window_thumbs as pth_thumbs
 
@@ -39,6 +41,7 @@ RATIOS = (0.3, 0.5, 0.7)
 DIV_DP = 24
 PAIR_VERSION = 1
 MAXIMIZE_SETTLE_GRACE_S = 2.0
+_DARK = pth_design.palette("dark")     # az osztott előnézet kerete a sötét téma színeivel
 
 
 def _rt_dir():
@@ -186,6 +189,11 @@ def find_pair_for_window(pairs, win):
     return None, None
 
 
+def is_member(identifier, path=None):
+    """Igaz, ha ez az ablak egy pár tagja."""
+    return any((p.get(s) or {}).get("identifier") == identifier for p in load_pairs(path) for s in ("left", "right"))
+
+
 def find_pair_by_id(pairs, pair_id):
     pid = str(pair_id or "").strip()
     if not pid:
@@ -269,8 +277,22 @@ def _write_unlocked(pairs, path=None):
         raise
 
 
+_loaded = (None, None, [])     # (útvonal, a fájl jele, a tartalma)
+
+
 def load_pairs(path=None):
-    return _read_unlocked(path=path)
+    """A párok; a fájlt csak akkor olvassa be újra, ha változott (minden mentés új fájl)."""
+    global _loaded
+    p = path or pairs_path()
+    try:
+        st = os.stat(p)
+    except OSError:
+        return []
+    sig = st.st_ino, st.st_mtime_ns, st.st_size
+    got = _loaded
+    if got[:2] != (p, sig):
+        got = _loaded = p, sig, _read_unlocked(path=p)
+    return copy.deepcopy(got[2])
 
 
 def save_pairs(pairs, path=None):
@@ -474,10 +496,11 @@ def reconcile_with_windows(windows, path=None, now=None, ignore_maximized=False)
                 continue
             elif prev_fs in ("left", "right"):
                 p["fullscreen_side"] = None
-                p["minimized"] = False
+                p["minimized"] = bool(lw.get("minimized") and rw.get("minimized"))      # a Kezdőlap a lerakás után lép ki belőle
                 p["updated_at"] = t
                 changed = True
-                restore_from_fs.append(dict(p))
+                if not p["minimized"]:
+                    restore_from_fs.append(dict(p))
                 kept.append(p)
                 continue
 
@@ -617,7 +640,7 @@ def _hex_rgb(hexs, fallback=(23, 34, 47)):
 
 def compose_pair_preview_png(left_path, right_path, out_path, ratio=0.5,
                              width=1280, height=620, div_w=24,
-                             bg_hex="#17222f", div_hex="#1f2b3a", pill_hex="#8a96a3"):
+                             bg_hex=_DARK["sheet"], div_hex=_DARK["bar"], pill_hex=_DARK["dim"]):
     """Összerak egy valódi arányú osztott előnézetet két külön ablak-képből (0600, atomi)."""
     if Image is None or not out_path:
         return ""
@@ -674,8 +697,8 @@ def compose_pair_preview_png(left_path, right_path, out_path, ratio=0.5,
         return ""
 
 
-def capture_pair_thumb(pair, width=1280, height=620, div_w=24, bg_hex="#17222f",
-                       div_hex="#1f2b3a", pill_hex="#8a96a3", prefer_windows=False,
+def capture_pair_thumb(pair, width=1280, height=620, div_w=24, bg_hex=_DARK["sheet"],
+                       div_hex=_DARK["bar"], pill_hex=_DARK["dim"], prefer_windows=False,
                        capture_win_fn=None):
     """Elmenti az osztott nézet takaróképét a meglévő előnézet-tárba (0600).
 

@@ -197,11 +197,12 @@ class TestRound6M10SpawnDetached(unittest.TestCase):
 class TestRound6KO5VcgencmdBatching(unittest.TestCase):
     """KO5: pi5-touch-home-root vcgencmd poll / poll_init és launcher _poll_power."""
 
+    @unittest.skipUnless(_helpers.find_bash(), "nincs használható bash")
     def test_root_helper_vcgencmd_poll_and_poll_init(self):
         helper = os.path.join(SRC, "pi5-touch-home-root")
         with tempfile.TemporaryDirectory() as td:
             fake_vc = os.path.join(td, "vcgencmd")
-            with open(fake_vc, "w", encoding="utf-8") as f:
+            with open(fake_vc, "w", encoding="utf-8", newline="\n") as f:
                 f.write(
                     "#!/bin/sh\n"
                     'case "$*" in\n'
@@ -221,15 +222,16 @@ class TestRound6KO5VcgencmdBatching(unittest.TestCase):
                 script_txt = f.read()
             patched = script_txt.replace(
                 "VC=/usr/bin/vcgencmd",
-                f'VC="{fake_vc}"',
+                f'VC="{_helpers.posix(fake_vc)}"',
             )
             self.assertNotEqual(patched, script_txt)
             tmp_helper = os.path.join(td, "helper")
-            with open(tmp_helper, "w", encoding="utf-8") as f:
+            with open(tmp_helper, "w", encoding="utf-8", newline="\n") as f:
                 f.write(patched)
             os.chmod(tmp_helper, 0o755)
 
-            r_poll = subprocess.run([tmp_helper, "vcgencmd", "poll"], capture_output=True, text=True, timeout=5)
+            run = [_helpers.find_bash(), _helpers.posix(tmp_helper)]
+            r_poll = subprocess.run([*run, "vcgencmd", "poll"], capture_output=True, text=True, timeout=5)
             self.assertEqual(r_poll.returncode, 0, r_poll.stderr)
             self.assertIn("EXT5V_V volt(24)=5.1200V", r_poll.stdout)
             self.assertIn("throttled=0x0", r_poll.stdout)
@@ -237,12 +239,12 @@ class TestRound6KO5VcgencmdBatching(unittest.TestCase):
             self.assertIn("v3d_frequency(0)=800000000", r_poll.stdout)
             self.assertNotIn("arm_freq=", r_poll.stdout)
 
-            r_init = subprocess.run([tmp_helper, "vcgencmd", "poll_init"], capture_output=True, text=True, timeout=5)
+            r_init = subprocess.run([*run, "vcgencmd", "poll_init"], capture_output=True, text=True, timeout=5)
             self.assertEqual(r_init.returncode, 0, r_init.stderr)
             self.assertIn("arm_freq=2400", r_init.stdout)
             self.assertIn("v3d_freq=800", r_init.stdout)
 
-            r_bad = subprocess.run([tmp_helper, "vcgencmd", "poll_bad"], capture_output=True, text=True, timeout=5)
+            r_bad = subprocess.run([*run, "vcgencmd", "poll_bad"], capture_output=True, text=True, timeout=5)
             self.assertEqual(r_bad.returncode, 64)
 
     def test_launcher_poll_power_batches_and_throttles_on_home(self):
@@ -270,35 +272,49 @@ class TestRound6KO5VcgencmdBatching(unittest.TestCase):
         }
         poll_power = _extract_method(launcher_p, "Launcher", "_poll_power", ns)
 
+        every = next(ast.literal_eval(n.value) for n in ast.walk(ast.parse(txt))
+                     if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == "HOME_POWER_POLL_S")
+        self.assertGreaterEqual(every, 60.0)
+        fan = []
         fake_self = types.SimpleNamespace(
-            HOME_POWER_POLL_S=15.0,
+            HOME_POWER_POLL_S=every,
             stack=types.SimpleNamespace(get_visible_child_name=lambda: "home"),
             cfg={},
             _last_power_poll=0.0,
             _power_low=False,
             _vcg_prefix="sudo -n /opt/pi5-touch-home/pi5-touch-home-root vcgencmd",
             _clk_static_cfg=None,
-            _fan_set=lambda *a: None,
+            _fan_set=lambda *a: fan.append(a),
         )
         # Első futás: azonnal lefut egyetlen kötegelt sudo hívással
         poll_power(fake_self)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0], ["sudo", "-n", "/opt/pi5-touch-home/pi5-touch-home-root", "vcgencmd", "poll"])
 
-        # 5 mp múlva home-on, jó tápnál: kihagyva (15 mp ritkítás)
-        fake_now[0] = 105.0
-        poll_power(fake_self)
+        # Jó tápnál home-on a következő mérésig minden 5 mp-es ütem kimarad
+        for at in range(5, int(every), 5):
+            fake_now[0] = 100.0 + at
+            poll_power(fake_self)
         self.assertEqual(len(calls), 1)
-
-        # 16 mp múlva home-on: újra lefut
-        fake_now[0] = 116.0
+        fake_now[0] = 101.0 + every
         poll_power(fake_self)
         self.assertEqual(len(calls), 2)
 
         # Alacsony tápnál 5 mp múlva is azonnal lefut
         fake_self._power_low = True
-        fake_now[0] = 121.0
+        fake_now[0] += 5.0
         poll_power(fake_self)
+        self.assertEqual(len(calls), 3)
+
+        # Takart Kezdőlapnál (ott csak a kézi ventilátorfokozat hőfokőre jár) sem mér sűrűbben, de a forró gépet lehűti
+        fake_self._power_low, fake_self.cfg = False, {"fan": 1}
+        for _ in range(3):
+            fake_now[0] += 5.0
+            poll_power(fake_self)
+        self.assertEqual((len(calls), fan), (3, []))
+        ns["read_int"] = lambda _p: 81000
+        _extract_method(launcher_p, "Launcher", "_poll_power", ns)(fake_self)
+        self.assertEqual([f[0] for f in fan], ["auto"])
         self.assertEqual(len(calls), 3)
 
 
@@ -459,6 +475,7 @@ class TestRound6KO18AudioDebounce(unittest.TestCase):
             return {"sinks": [], "hdmi_sink": "hdmi", "bt_sink": None, "default": "hdmi"}
 
         with mock.patch.object(pth_audio, "get_audio_state", side_effect=fake_state), \
+             mock.patch.object(pth_audio.pth_stream_volume, "restore"), \
              mock.patch.object(pth_audio.subprocess, "Popen", FakePopen):
             mon = pth_audio.AudioMonitor(lambda: False, debounce_s=0.06, max_wait_s=0.3)
             try:
@@ -504,6 +521,7 @@ class TestRound6KO20CleanLockWait(unittest.TestCase):
             "threading": threading,
             "CLEAN_SECONDS": 20,
             "pth_theme": types.SimpleNamespace(DEFAULT_ACCENT="teal"),
+            "_note_clean_lock": lambda _frame: None,
             "GLib": types.SimpleNamespace(idle_add=fake_idle_add),
         }
         start_clean = _extract_method(sf_path, "SettingsFrame", "start_clean_lock", ns)
@@ -638,7 +656,7 @@ class TestCheckWaydroidBooting(unittest.TestCase):
                 + snippet + "\n"
                 + 'echo "ERRS=$ERRS"\n'
             )
-            r = subprocess.run([bash, "-c", script], capture_output=True, text=True, check=True)
+            r = subprocess.run([bash, "-c", script], capture_output=True, text=True, encoding="utf-8", check=True)
             self.assertIn("INFO: Android még indul", r.stdout)
             self.assertIn("ERRS=0", r.stdout)
 

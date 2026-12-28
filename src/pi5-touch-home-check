@@ -137,19 +137,35 @@ REQ_FILES=(
     "$APP/system_theme.py"
     "$APP/ds.py"
     "$APP/wallpaper.py"
+    "$APP/backdrop.py"
+    "$APP/backdrop_sky.py"
+    "$APP/dock.py"
+    "$APP/dock_layout.py"
     "$APP/weather.py"
     "$APP/app_icons.py"
     "$APP/apps_page.py"
+    "$APP/apps_panel.py"
     "$APP/running_apps.py"
     "$APP/toplevels.py"
     "$APP/bar_touch.py"
+    "$APP/bar_layout.py"
+    "$APP/nav_mode.py"
+    "$APP/bar_link.py"
+    "$APP/bar_dock.py"
+    "$APP/bar_status.py"
+    "$APP/bar.py"
+    "$APP/bar-run.sh"
     "$APP/edge_glow.py"
     "$APP/live_home.py"
+    "$APP/switcher_flight.py"
     "$APP/codec_heal.py"
     "$APP/close_question.py"
     "$APP/waybar_nav.py"
     "$APP/fullscreen_watch.py"
     "$APP/fullscreen_edge.py"
+    "$APP/small_window.py"
+    "$APP/window_motion.py"
+    "$APP/window-size.sh"
     "$APP/splitter.py"
     "$APP/app_switcher.py"
     "$APP/audio.py"
@@ -163,6 +179,8 @@ REQ_FILES=(
     "$APP/settings_frame.py"
     "$APP/netops.py"
     "$APP/settings_net.py"
+    "$APP/net_model.py"
+    "$APP/net_page.py"
     "$APP/settings_sound.py"
     "$APP/settings_home.py"
     "$APP/settings_android.py"
@@ -175,6 +193,8 @@ REQ_FILES=(
     "$APP/icons/halozat.svg"
     "$APP/icons/kijelzo.svg"
     "$APP/icons/hang.svg"
+    "$APP/icons/bt_speaker.svg"
+    "$APP/icons/bt_headphones.svg"
     "$APP/icons/megjelenes.svg"
     "$APP/icons/kezdolap.svg"
     "$APP/icons/android.svg"
@@ -202,7 +222,6 @@ REQ_FILES=(
     "$APP/icons/hang_low.svg"
     "$APP/icons/hang_1.svg"
     "$APP/icons/webapp_fallback.svg"
-    "$APP/icons/app_dots.svg"
     "$APP/icons/app_browser.svg"
     "$APP/icons/app_calendar.svg"
     "$APP/icons/app_maps.svg"
@@ -216,8 +235,10 @@ REQ_FILES=(
     "$APP/icons/nav_home.svg"
     "$APP/icons/nav_switcher.svg"
     "$APP/icons/nav_keyboard.svg"
+    "$APP/icons/nav_keyboard_hide.svg"
     "$APP/icons/nav_close.svg"
     "$APP/icons/nav_quick.svg"
+    "$APP/icons/net_cable.svg"
     "$APP/icons/win_fullscreen.svg"
     "$APP/icons/win_half.svg"
     "$APP/icons/win_max.svg"
@@ -226,8 +247,10 @@ REQ_FILES=(
     "$APP/icons/win_gap.svg"
     "$APP/icons/win_close.svg"
     "$APP/icons/qs_clean.svg"
+    "$APP/icons/qs_chevron.svg"
     "$APP/icons/qs_frame.svg"
     "$APP/icons/qs_shot.svg"
+    "$APP/icons/update.svg"
     "$APP/icons/frame_timer.svg"
     "$APP/icons/media_prev.svg"
     "$APP/icons/media_play.svg"
@@ -237,8 +260,49 @@ REQ_FILES=(
     "$APP/mpris.py"
     "$APP/clean_lock.py"
     "$APP/toast.py"
+    "$APP/announce.py"
+    "$APP/announce_timing.py"
+    "$APP/announce_caption.py"
     "$APP/quick_settings.py"
+    "$APP/topbar.py"
     "$APP/services_ui.py"
+    "$APP/ha_ws.py"
+    "$APP/ha_store.py"
+    "$APP/ha_model.py"
+    "$APP/ha_client.py"
+    "$APP/ha_service.py"
+    "$APP/settings_ha.py"
+    "$APP/ha_text.py"
+    "$APP/home_panel.py"
+    "$APP/home_detail.py"
+    "$APP/home_arrange.py"
+    "$APP/ha_temps.py"
+    "$APP/ha_weather.py"
+    "$APP/home_temps.py"
+    "$APP/home_light.py"
+    "$APP/home_color.py"
+    "$APP/countdown.py"
+    "$APP/timer_wheel.py"
+    "$APP/timer_page.py"
+    "$APP/click_link.py"
+    "$APP/home_day.py"
+    "$APP/settings_temps.py"
+    "$APP/settings_weather.py"
+    "$APP/widget_list.py"
+    "$APP/widget_layout.py"
+    "$APP/widget_scene.py"
+    "$APP/widget_base.py"
+    "$APP/widget_board.py"
+    "$APP/widget_tray.py"
+    "$APP/widget_motion.py"
+    "$APP/widget_window.py"
+    "$APP/widget_life.py"
+    "$APP/widget_pose.py"
+    "$APP/widget_clock_scene.py"
+    "$APP/widget_clock_detail.py"
+    "$APP/icons/star.svg"
+    "$APP/icons/star_on.svg"
+    "$APP/icons/widget_resize.svg"
     "$APP/tiles.py"
     "$APP/first_run.py"
     "$APP/updates.py"
@@ -251,6 +315,7 @@ REQ_FILES=(
     "$APP/bt-reconnect.py"
     "$APP/display.py"
     "$APP/speaker.py"
+    "$APP/stream_volume.py"
     "$APP/pack-crx.py"
     "$APP/yt-ext/manifest.json"
     "$APP/yt-ext/inject.js"
@@ -270,11 +335,14 @@ REQ_FILES=(
     "$APP/waybar/config.jsonc"
     "$APP/waybar/style.css"
     "/etc/systemd/user/pi5-touch-home-launcher.service"
+    "/etc/systemd/user/pi5-touch-home-bar.service"
     "/usr/local/bin/pi5-touch-home-measure"
     "/usr/local/bin/pi5-touch-home-check"
     "/usr/local/bin/pi5-touch-home-events"
     "/usr/local/bin/pi5-touch-home-uninstall"
 )
+# a widgetek a saját listájukból, így egy új widget itt nem kér külön sort
+while read -r w; do REQ_FILES+=("$APP/widget_$w.py"); done < <(sed -n 's/^    "\([a-z0-9_]*\)",$/\1/p' "$APP/widget_list.py" 2>/dev/null)
 MISS_FILES=0
 for f in "${REQ_FILES[@]}"; do
     if [ ! -e "$f" ]; then
@@ -463,10 +531,19 @@ PY
     if [ "${WB_FOR:-0}" -gt 0 ]; then
         err "Idegen / konfig nélküli waybar folyamat fut ($WB_FOR db)"
     elif [ "${WB_OWN:-0}" = 1 ]; then
-        ok "Pontosan egy saját waybar folyamat fut (alsó navigációs sáv)"
+        if pgrep -u "$U" -f "^[^ ]*python3? $APP/bar[.]py" >/dev/null 2>&1; then
+            err "Két alsó sáv fut egyszerre (a saját és a waybar)"
+        else
+            warn "A tartalék alsó sáv (waybar) fut a saját helyett"
+        fi
     elif [ "${WB_OWN:-0}" -gt 1 ]; then
         err "Több saját waybar folyamat fut egyszerre ($WB_OWN db)"
     fi
+fi
+if pgrep -u "$U" -f "^[^ ]*python3? $APP/bar[.]py" >/dev/null 2>&1; then
+    ok "Fut a saját alsó sáv"
+elif pgrep -u "$U" -x labwc >/dev/null 2>&1 && ! pgrep -u "$U" -x waybar >/dev/null 2>&1; then
+    err "Nem fut alsó sáv (systemctl --user restart pi5-touch-home-bar.service)"
 fi
 EV_LOG="$H/.cache/pi5-touch-home/events.log"
 if [ -f "$APP/event_log.py" ] && [ -f "$EV_LOG" ] && pgrep -u "$U" -f 'launcher\.py' >/dev/null 2>&1; then
@@ -531,6 +608,19 @@ if [ "$SPEAKER_ON" = "true" ]; then
         ok "Hangszóró szolgáltatás engedélyezve (settings.json: be)"
     else
         err "Hangszóró be van kapcsolva a settings.json-ban, de a szolgáltatás nincs engedélyezve"
+    fi
+    # Frissítés után a launcher indítja újra (post_update.py), a szóló bemondást legfeljebb 1 percig megvárva
+    SPK_PID="$(pgrep -o -u "$U" -f "^[^ ]*python3? $APP/speaker[.]py" || true)"
+    SPK_AGE="$([ -n "$SPK_PID" ] && ps -o etimes= -p "$SPK_PID" 2>/dev/null | tr -d ' ')"
+    SPK_CODE_AGE=$(( $(date +%s) - $(stat -c %Z "$APP/speaker.py" 2>/dev/null || echo 0) ))
+    if [ -z "$SPK_AGE" ]; then
+        warn "A hangszóró be van kapcsolva, de most nem fut"
+    elif [ "$SPK_AGE" -le $((SPK_CODE_AGE + 2)) ]; then
+        ok "A futó hangszóró a telepített kóddal fut"
+    elif [ "$SPK_CODE_AGE" -lt 120 ]; then
+        info "Épp most települt új változat, a hangszóró hamarosan újraindul"
+    else
+        warn "A futó hangszóró régebbi a telepített kódnál: systemctl --user restart pi5-touch-home-speaker"
     fi
 else
     ok "Hangszóró szolgáltatás kikapcsolva (alapérték)"

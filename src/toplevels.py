@@ -192,6 +192,29 @@ def _wl_msg(oid, op, payload=b""):
     return struct.pack("<II", oid, ((8 + len(payload)) << 16) | op) + payload
 
 
+def ui_pipe():
+    """A futó felület csöve (`window_motion.py`): soronként egy kérés, várakozás és válasz nélkül."""
+    return os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "pi5-touch-home", "window-size")
+
+
+def ask_ui(line):
+    """Kérés a futó felületnek; hamis, ha az nem fut: akkor a hívó maga, azonnal vált."""
+    path = ui_pipe()
+    try:
+        with open(path + ".pid", encoding="ascii") as f:
+            os.kill(int(f.read()), 0)
+        fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+    except (OSError, ValueError, AttributeError):
+        return False
+    try:
+        os.write(fd, line.encode() + b"\n")
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 def stable_ref(win):
     """Kapcsolatokon átívelő, stabil ablak-hivatkozás (ext-foreign-toplevel identifier + metaadatok)."""
     if not isinstance(win, dict):

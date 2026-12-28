@@ -20,7 +20,7 @@ Prioritási sorrend dokk- és választó-ikonokhoz:
   4. Tartalék: ha nincs legalább 96 px-es forrás (vagy offline/nincs kép), a saját
      beépített semleges SVG (`webapp_fallback` / `android`) jelenik meg.
 """
-from collections import deque
+from collections import OrderedDict, deque
 import hashlib
 from html.parser import HTMLParser
 import io
@@ -48,7 +48,10 @@ DARK_NEUTRAL_CARD = (36, 49, 66)
 _MAX_HTML = 131072
 _MAX_ICON_BYTES = 2 * 1024 * 1024
 _LOCAL_FAIL_TTL = 300
-_RENDERED_MEM = {}
+RENDERED_MAX = 300            # ennyi elkészült ikon útvonala marad a memóriában,
+RENDERED_FILES_MAX = 600      # és ennyi képe a lemezen; mindkettőből a legrégebben használt esik ki
+_RENDERED_MEM = OrderedDict()
+_RENDERED_LOCK = threading.Lock()
 _NET_STATE = threading.local()
 
 BUILTIN_APPS = (
@@ -463,7 +466,7 @@ def _url_allowed(url, allow_local=True):
     return True
 
 
-def _http_get(url, timeout=5, max_bytes=_MAX_ICON_BYTES, allow_truncate=False, allow_local=True):
+def _http_get(url, timeout=5, max_bytes=_MAX_ICON_BYTES, allow_truncate=False, allow_local=True, https_only=False):
     import urllib.error
     import urllib.request
 
@@ -480,7 +483,7 @@ def _http_get(url, timeout=5, max_bytes=_MAX_ICON_BYTES, allow_truncate=False, a
         "Accept": "text/html,application/manifest+json,application/json,image/*,*/*;q=0.8",
     }
     for _ in range(_MAX_REDIRECTS + 1):
-        if not _url_allowed(cur_url, allow_local=allow_local):
+        if not _url_allowed(cur_url, allow_local=allow_local) or (https_only and not cur_url.lower().startswith("https:")):
             return None, "", cur_url
         req = urllib.request.Request(cur_url, headers=headers)  # noqa: S310  # _url_allowed() ellenőrzi a http/https sémát és IP-t
         try:
@@ -501,6 +504,14 @@ def _http_get(url, timeout=5, max_bytes=_MAX_ICON_BYTES, allow_truncate=False, a
             _NET_STATE.last_err = True
             return None, "", cur_url
     return None, "", cur_url
+
+
+def fetch_https(url, max_bytes, timeout=4):
+    """Egy https cím tartalma, vagy None. Az átirányítások célja is ellenőrzött: nyilvános címről nem vezethet a helyi
+    hálózatra."""
+    if urllib.parse.urlsplit(url).scheme != "https":
+        return None
+    return _http_get(url, timeout=timeout, max_bytes=max_bytes, allow_local=is_local_url(url), https_only=True)[0]
 
 
 def _fail_marker_path(url, cache_root=None):
@@ -1003,6 +1014,38 @@ def composite_dock_icon(im, target_px, allow_white_badge=False):
     return canvas, "logó-háttér"
 
 
+def _rendered(sig):
+    """Egy már elkészült ikon (útvonal, típus), vagy None."""
+    with _RENDERED_LOCK:
+        got = _RENDERED_MEM.get(sig)
+        if got is None or not os.path.isfile(got[0]):
+            return None
+        _RENDERED_MEM.move_to_end(sig)
+        return got
+
+
+def _keep_rendered(sig, dest, kind, new=False):
+    """Az elkészült ikon megjegyzése; új képnél a mappa is a korlátja alá kerül."""
+    with _RENDERED_LOCK:
+        _RENDERED_MEM[sig] = (dest, kind)
+        _RENDERED_MEM.move_to_end(sig)
+        while len(_RENDERED_MEM) > RENDERED_MAX:
+            _RENDERED_MEM.popitem(last=False)
+        used = {path for path, _kind in _RENDERED_MEM.values()}
+    try:
+        if not new:
+            os.utime(dest)                       # a fájl kora: mikor kellett utoljára
+            return dest, kind
+        with os.scandir(os.path.dirname(dest)) as it:
+            files = [(e.stat().st_mtime_ns, e.path) for e in it if e.name.endswith(".png")]
+        for _age, path in sorted(files)[:max(0, len(files) - RENDERED_FILES_MAX)]:
+            if path not in used:
+                os.unlink(path)
+    except OSError:
+        pass
+    return dest, kind
+
+
 def prepare_dock_icon(src_path, target_px, cache_root=None, allow_white_badge=False,
                       min_px=MIN_RASTER_PX):
     """Raszter ikon előkészítése és lemezes gyorsítótárazása -> (png_útvonal, típus) vagy (None, None)."""
@@ -1013,8 +1056,8 @@ def prepare_dock_icon(src_path, target_px, cache_root=None, allow_white_badge=Fa
     except OSError:
         return None, None
     sig = f"{_COMPOSITOR_VER}|{os.path.realpath(src_path)}|{st.st_mtime_ns}|{target_px}|{int(allow_white_badge)}"
-    if sig in _RENDERED_MEM and os.path.isfile(_RENDERED_MEM[sig][0]):
-        return _RENDERED_MEM[sig]
+    if got := _rendered(sig):
+        return got
 
     rdir = os.path.join(cache_dir(cache_root), "rendered")
     digest = hashlib.sha256(sig.encode("utf-8")).hexdigest()[:20]
@@ -1028,14 +1071,12 @@ def prepare_dock_icon(src_path, target_px, cache_root=None, allow_white_badge=Fa
                 return None, None
             if os.path.isfile(dest):
                 kind = "kitöltő" if (w == h and min(w, h) >= min_px and _is_full_bleed_square(im.convert("RGBA"))) else "logó-háttér"
-                _RENDERED_MEM[sig] = (dest, kind)
-                return dest, kind
+                return _keep_rendered(sig, dest, kind)
             out_im, kind = composite_dock_icon(im, target_px, allow_white_badge=allow_white_badge)
             buf = io.BytesIO()
             out_im.save(buf, format="PNG")
             _atomic_write(buf.getvalue(), dest)
-            _RENDERED_MEM[sig] = (dest, kind)
-            return dest, kind
+            return _keep_rendered(sig, dest, kind, new=True)
     except Exception:
         return None, None
 
@@ -1045,14 +1086,13 @@ def prepare_dock_icon_bytes(png_bytes, key_tag, target_px, cache_root=None):
     if not png_bytes:
         return None, None
     sig = f"{_COMPOSITOR_VER}|bytes|{key_tag}|{target_px}"
-    if sig in _RENDERED_MEM and os.path.isfile(_RENDERED_MEM[sig][0]):
-        return _RENDERED_MEM[sig]
+    if got := _rendered(sig):
+        return got
     rdir = os.path.join(cache_dir(cache_root), "rendered")
     digest = hashlib.sha256(sig.encode("utf-8")).hexdigest()[:20]
     dest = os.path.join(rdir, f"{digest}.png")
     if os.path.isfile(dest):
-        _RENDERED_MEM[sig] = (dest, "logó-háttér")
-        return dest, "logó-háttér"
+        return _keep_rendered(sig, dest, "logó-háttér")
     try:
         from PIL import Image
         with Image.open(io.BytesIO(png_bytes)) as im:
@@ -1060,7 +1100,6 @@ def prepare_dock_icon_bytes(png_bytes, key_tag, target_px, cache_root=None):
             buf = io.BytesIO()
             out_im.save(buf, format="PNG")
             _atomic_write(buf.getvalue(), dest)
-            _RENDERED_MEM[sig] = (dest, kind)
-            return dest, kind
+            return _keep_rendered(sig, dest, kind, new=True)
     except Exception:
         return None, None

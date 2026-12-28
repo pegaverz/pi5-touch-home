@@ -107,7 +107,7 @@ class TestPlatformChecks(unittest.TestCase):
             PTH_ARCH=arch,
         )
         return subprocess.run(
-            [self.bash, "-c", script], env=env, capture_output=True, text=True, timeout=15
+            [self.bash, "-c", script], env=env, capture_output=True, text=True, encoding="utf-8", timeout=15
         )
 
     def _run_config_check(self, model_f, os_f, arch="aarch64"):
@@ -120,7 +120,7 @@ class TestPlatformChecks(unittest.TestCase):
             PTH_ARCH=arch,
         )
         return subprocess.run(
-            [self.bash, "-c", script], env=env, capture_output=True, text=True, timeout=15
+            [self.bash, "-c", script], env=env, capture_output=True, text=True, encoding="utf-8", timeout=15
         )
 
     def test_setup_accepts_pi5_pios_trixie_64bit(self):
@@ -213,7 +213,7 @@ class TestUbuntuUpdaterBlock(unittest.TestCase):
         # A régi (8719de4 vagy előtte lévő) frissítő kinyerése git-ből
         old_raw = subprocess.run(
             ["git", "-C", REPO, "show", "8719de4:src/pi5-touch-home-root"],
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, text=True, encoding="utf-8", timeout=15,
         )
         if old_raw.returncode != 0 or not old_raw.stdout.strip():
             self.skipTest("nincs 8719de4 commit a git előzményben")
@@ -229,7 +229,7 @@ class TestUbuntuUpdaterBlock(unittest.TestCase):
 
         def git(*args, cwd=work):
             r = subprocess.run(
-                ["git", *args], cwd=cwd, capture_output=True, text=True, timeout=15,
+                ["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=15,
             )
             self.assertEqual(r.returncode, 0, r.stderr)
             return r.stdout.strip()
@@ -336,7 +336,7 @@ class TestPiosInstallHelpers(unittest.TestCase):
         r = subprocess.run(
             [self.bash, "-c", script],
             env=dict(os.environ, PTH_RETRY_DELAY="0"),
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, text=True, encoding="utf-8", timeout=15,
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         with open(cnt_file, encoding="utf-8") as f:
@@ -352,7 +352,7 @@ class TestPiosInstallHelpers(unittest.TestCase):
         r2 = subprocess.run(
             [self.bash, "-c", script_fail],
             env=dict(os.environ, PTH_RETRY_DELAY="0"),
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, text=True, encoding="utf-8", timeout=15,
         )
         self.assertNotEqual(r2.returncode, 0)
         self.assertIn("3 próbálkozás után sem sikerült", r2.stderr)
@@ -363,7 +363,7 @@ class TestPiosInstallHelpers(unittest.TestCase):
         _write(lgen, "# en_GB.UTF-8 UTF-8\n# hu_HU.UTF-8 UTF-8\n# de_DE.UTF-8 UTF-8\n")
         script = "set -euo pipefail\n" + fn + '\nensure_hu_locale "$1"\n'
         r = subprocess.run([self.bash, "-c", script, "sh", posix(lgen)],
-                           capture_output=True, text=True, timeout=15)
+                           capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(r.returncode, 0, r.stderr)
         with open(lgen, encoding="utf-8") as f:
             txt = f.read()
@@ -372,7 +372,7 @@ class TestPiosInstallHelpers(unittest.TestCase):
 
         # Második futás nem duplázza
         r2 = subprocess.run([self.bash, "-c", script, "sh", posix(lgen)],
-                            capture_output=True, text=True, timeout=15)
+                            capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(r2.returncode, 0, r2.stderr)
         with open(lgen, encoding="utf-8") as f:
             self.assertEqual(f.read().count("hu_HU.UTF-8 UTF-8"), 1)
@@ -391,13 +391,14 @@ class TestPiosInstallHelpers(unittest.TestCase):
             + '\npam_ensure_greetd_env "$1" "$2" "$3"\n'
         )
         r = subprocess.run([self.bash, "-c", script, "sh", posix(pam_f), posix(bak_f), pam_line],
-                           capture_output=True, text=True, timeout=15)
+                           capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(r.returncode, 0, r.stderr)
         with open(pam_f, encoding="utf-8") as f:
             updated = f.read()
         self.assertIn(pam_line + "\n@include login\n", updated)
         self.assertTrue(os.path.isfile(bak_f))
 
+    @_helpers.posix_only("a zár fcntl")
     def test_fwcfg_sets_kernel8_and_cmdline_while_preserving_usb_max_current(self):
         cfg = os.path.join(self.tmp, "config.txt")
         cmd = os.path.join(self.tmp, "cmdline.txt")

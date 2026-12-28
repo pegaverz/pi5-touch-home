@@ -1,6 +1,7 @@
 """Tiszta egységtesztek az osk_proxy és a billentyűzet-elkerülés szabályaihoz."""
 import os
 import re
+import socket
 import struct
 import unittest
 import xml.etree.ElementTree as ET
@@ -154,8 +155,8 @@ class TestOskAvoidanceAndKeybinds(unittest.TestCase):
 
 
 class TestOskProxyRound2Fixes(unittest.TestCase):
+    @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "nincs unix socket")
     def test_k2_u1_held_close_and_pool_reuse_close_fds_and_clear_buffers(self):
-        import socket
         import tempfile
 
         c_peer, c_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -221,9 +222,8 @@ class TestOskProxyRound2Fixes(unittest.TestCase):
             c_peer.close()
             s_peer.close()
 
+    @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "nincs unix socket")
     def test_m4_anim_client_eof_disconnects_and_backoff_reconnects(self):
-        import socket
-
         a_sock, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         anim = osk_proxy.AnimClient("/nonexistent/pth-osk-test-wayland")
         anim.sock = a_sock
@@ -638,7 +638,6 @@ class TestOskTapGate(unittest.TestCase):
             self.assertAlmostEqual(row_width(rows[-1]), 13 * 44.8, places=1, msg=view_name)
 
     def test_hide_key_dropped_by_proxy_never_forwarded(self):
-        import socket
         import tempfile
         from unittest import mock
 

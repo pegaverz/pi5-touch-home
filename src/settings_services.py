@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Pi5 Touch Home – Beállítások › Szolgáltatások (v0.3, 2. lépcső B kör).
 
-Gyökér: a négy szolgáltatás egy-egy sora élő állapottal (Fut / Áll). Aloldalak:
+Gyökér: a szolgáltatások egy-egy sora élő állapottal (Fut / Áll). Aloldalak:
   bemondasok – hálózati hangszóró (speaker.py, :8124 API): kapcsoló, kapcsolódás, próbahang,
                zene kezelése bemondás alatt, hangerő (főzőlap-csúszkák), token (nem kötelező)
   token      – a bemondás-token megadása (jelszómező)
   smb        – fájlmegosztás (~/Könyvtár): kapcsoló, jelszó, kapcsolódási adatok
   smb_jelszo – SMB-jelszó (legalább 8 karakter), bekapcsoláskor és módosításkor
   vnc        – távoli képernyő, csak SSH mellett és csak SSH-alagúton (127.0.0.1:5900)
+  ha         – Home Assistant: cím, kulcs, állapot; ha_eszkozok: mi látsszon (settings_ha.py)
   ssh        – távoli belépés: be / ki (kikapcsolás két koppintással), jelszavas belépés,
                kulcsok beolvasása, párosítási mód (10 perc, főzőlap-időzítő), kulcsok törlése
 
@@ -28,12 +29,14 @@ from gi.repository import GLib, Gtk  # noqa: E402
 import ds  # noqa: E402
 import services_ui as svc  # noqa: E402
 import settings as pth_settings  # noqa: E402
+import settings_ha  # noqa: E402
 import speaker as pth_speaker  # noqa: E402
 try:
     import vnc_guard as pth_vnc_guard  # noqa: E402
 except ImportError:
     pth_vnc_guard = None
 
+FACTS = frozenset({"spk", "smb", "ssh", "keys", "vnc", "viewers"})      # ennyiből áll össze a gyökér
 SPEAKER_UNIT = "pi5-touch-home-speaker.service"
 PAIR_MINUTES = 10
 
@@ -64,7 +67,8 @@ class ServicesCategory:
         self.app = frame.app
         self.m = frame.m
         self._spk_cfg = pth_speaker.load_config()
-        self._live = None            # élő Fut / Áll állapot a sáv összefoglalójához
+        self._facts = {}             # amit a szolgáltatásokról legutóbb megtudtunk, bármelyik lap olvasta is ki
+        self._spk_rev = 0            # a bemondások beállításának saját módosításai
         self._spk_save_src = 0
         self._spk_testing = False
         self._smb_busy = False
@@ -86,6 +90,8 @@ class ServicesCategory:
         self.nav.add("smb_jelszo", self._build_smb_password())
         self.nav.add("vnc", self._build_vnc())
         self.nav.add("ssh", self._build_ssh())
+        self.ha = settings_ha.HomeAssistantPages(self)
+        self.home_plate.append(self.ha.row.widget)
 
     # ------------------------------------------------------------------ közös
     def _test(self):
@@ -104,9 +110,21 @@ class ServicesCategory:
 
     def menu_summary(self):
         """Az élő állapotból, ha a gyökér már kiolvasta (ugyanaz, mint a sorok Fut / Áll értéke)."""
-        if self._live is not None:
-            return _running_text(self._live)
-        return menu_summary(self.m.SETTINGS, self.ssh_active)
+        f = self._facts
+        if not self._known():
+            return menu_summary(self.m.SETTINGS, self.ssh_active)
+        ssh = f["ssh"]["active"]
+        return _running_text([("Bemondások", f["spk"]), ("SMB", f["smb"]), ("SSH", ssh), ("VNC", f["vnc"] and ssh)])
+
+    def _known(self):
+        return FACTS <= self._facts.keys()
+
+    def _learn(self, **facts):
+        """Új tudnivaló: a gyökér sorai és a bal sáv is rögtön követik, ha épp az látszik."""
+        self._facts.update(facts)
+        if self._known():
+            self._paint_root()
+            self.f.refresh_rail()
 
     # ------------------------------------------------------------------ gyökér
     def _build_root(self):
@@ -120,6 +138,7 @@ class ServicesCategory:
                                   value="…", on_tap=lambda: self.f.push("smb"))
         plate.append(self.row_spk.widget)
         plate.append(self.row_smb.widget)
+        self.home_plate = plate
         plate = page.section("Távoli elérés")
         self.row_ssh = ds.nav_row("SSH", "Távoli belépés, kulcsok, párosítás", value="…",
                                   on_tap=lambda: self.f.push("ssh"))
@@ -132,7 +151,7 @@ class ServicesCategory:
         return page.widget
 
     def refresh_root(self):
-        m = self.m
+        m, rev = self.m, self._spk_rev
 
         def work():
             rc, out, _ = svc._run(["systemctl", "--user", "is-active", SPEAKER_UNIT], 4)
@@ -144,17 +163,22 @@ class ServicesCategory:
             ssh_st = svc.read_ssh_status(m)
             keys = len(svc.parse_authorized_keys())
             return spk_act, spk_cfg, smb_on, ssh_st, keys, svc.is_wayvnc_running(), \
-                svc.detect_vnc_clients()
+                svc.detect_vnc_clients(), rev
         self._bg(work, self._root_apply)
 
-    def _root_apply(self, spk_act, spk_cfg, smb_on, ssh_st, keys, vnc_run, vnc_cli):
+    def _root_apply(self, spk_act, spk_cfg, smb_on, ssh_st, keys, vnc_run, vnc_cli, rev):
         self._ssh_state = ssh_st
         self.ssh_active = ssh_st["active"]
-        self._live = [("Bemondások", spk_act), ("SMB", smb_on), ("SSH", ssh_st["active"]),
-                      ("VNC", vnc_run and ssh_st["active"])]
-        self.f.refresh_rail()
+        if rev == self._spk_rev:                 # különben közben itt módosult, a fájl a régebbi
+            self._spk_cfg = spk_cfg
+        self._learn(spk=spk_act, smb=smb_on, ssh=ssh_st, keys=keys, vnc=vnc_run, viewers=vnc_cli)
+
+    def _paint_root(self):
+        """A gyökér sorai a legutóbb megtudottakból."""
         if not self._shown("root"):
             return
+        f, spk_cfg = self._facts, self._spk_cfg
+        spk_act, smb_on, ssh_st, keys, vnc_run, vnc_cli = (f[k] for k in ("spk", "smb", "ssh", "keys", "vnc", "viewers"))
         sp_en = bool((self.m.SETTINGS.get("speaker") or {}).get("enabled"))
         mode = ("zene szünetel" if spk_cfg["duck_mode"] == "pause"
                 else f"zene lehalkul {spk_cfg['duck_level']}%-ra")
@@ -192,8 +216,11 @@ class ServicesCategory:
     # ------------------------------------------------------------------ keret-felület
     def on_show(self):
         self.refresh_root()
+        self.ha.on_show()
 
     def on_sub(self, sub):
+        if sub in settings_ha.SUBPAGES:
+            self.ha.on_sub(sub)
         if sub == "bemondasok":
             self.refresh_speaker()
         elif sub == "smb":
@@ -207,15 +234,26 @@ class ServicesCategory:
         if sub in ("token", "smb_jelszo"):
             ent = self.tok_entry if sub == "token" else self.smb_entry
             ent.set_text("")
+            ds.disarm_entry(ent)
             self.m.set_osk_visible(False)
         elif sub == "ssh" and self._pair_src:
             GLib.source_remove(self._pair_src)
             self._pair_src = 0
-        if self.nav.current() == "root":
-            self.refresh_root()
+        self.ha.on_leave(sub)
+
+    def on_return(self, page):
+        if page == "root" and self._known():
+            self._paint_root()
+        elif page == "bemondasok":
+            self._speaker_controls()
+        elif page == "smb" and self._smb_on is not None and not self._smb_busy:
+            self._smb_show(self._smb_on)
+        if page == "root" or page in settings_ha.SUBPAGES:
+            self.ha.on_return()
 
     def tick(self):
         cur = self.nav.current()
+        self.ha.watch()
         if cur == "root":
             self.refresh_root()
         elif cur == "bemondasok":
@@ -234,6 +272,10 @@ class ServicesCategory:
         plate = page.section()
         self.spk_switch = ds.SwitchRow("Bemondások fogadása", "…", on_toggle=self._speaker_set)
         plate.append(self.spk_switch.widget)
+        self.spk_text_switch = ds.SwitchRow(
+            "Szöveg a képernyőn", "A bemondás szövege kártyán is megjelenik, ha a küldő mellékeli",
+            on_toggle=self._speaker_show_text)
+        plate.append(self.spk_text_switch.widget)
 
         plate = page.section("Kapcsolódás")
         self.spk_api = ds.Row("API cím", "…")
@@ -256,16 +298,17 @@ class ServicesCategory:
                                     on_tap=lambda: self._speaker_duck_mode("duck"))
         plate.append(self.spk_pause.widget)
         plate.append(self.spk_duck.widget)
-        self.spk_duck_cell = ds.LevelCell(
-            "Lehalkítás szintje", 0, 50, 5, 10, fmt=lambda v: f"{int(v)}%",
-            on_change=self._speaker_duck_level, subtitle="Alap: 10%")
+        self.spk_duck_cell = ds.SliderCell(
+            "Lehalkítás szintje", pth_speaker.DUCK_LEVEL_MIN, pth_speaker.DUCK_LEVEL_MAX, 5,
+            pth_speaker.DUCK_LEVEL_DEFAULT, sub=f"Alap: {pth_speaker.DUCK_LEVEL_DEFAULT}%",
+            on_change=self._speaker_duck_level)
         plate.append(self.spk_duck_cell.widget)
 
         plate = page.section("Hangerő")
-        self.spk_vol_cell = ds.LevelCell(
-            "Bemondás hangereje", 10, 100, 5, 80, fmt=lambda v: f"{int(v)}%",
-            on_change=self._speaker_volume,
-            subtitle="Próbahangnál és külső kérésnél is; alap: 80%")
+        self.spk_vol_cell = ds.SliderCell(
+            "Bemondás hangereje", 10, 100, 5, 80,
+            note="100%: olyan hangos, mint a zene. A küldő program hangereje ezen belül számít.",
+            icon="hang", sub="Alap: 80%", on_change=self._speaker_volume)
         plate.append(self.spk_vol_cell.widget)
 
         plate = page.section("Biztonsági token")
@@ -288,35 +331,37 @@ class ServicesCategory:
 
     def _speaker_controls(self):
         cfg = self._spk_cfg
+        self.spk_text_switch.set_active((self.m.SETTINGS.get("speaker") or {}).get("show_text", True))
         mode = cfg.get("duck_mode", "pause")
         self.spk_pause.set_selected(mode == "pause")
         self.spk_duck.set_selected(mode == "duck")
-        dl = max(0, min(50, int(cfg.get("duck_level", 10))))
-        self.spk_duck_cell.set_value(dl)
-        self.spk_duck_cell.sub.set_label(
-            "Alap: 10%. Szüneteltetésnél akkor számít, ha a lejátszó nem állítható meg"
-            if mode == "pause" else "Alap: 10%")
-        self.spk_vol_cell.set_value(max(10, min(100, int(cfg.get("volume", 80)))))
+        dl = pth_speaker.normalize_duck_level(cfg.get("duck_level", pth_speaker.DUCK_LEVEL_DEFAULT))
+        self.spk_duck_cell.slider.set_value(dl)
+        self.spk_duck_cell.set_note(
+            "„Szünetel” módban a nem megállítható lejátszó teljesen elhalkul." if mode == "pause" else "")
+        self.spk_vol_cell.slider.set_value(max(10, min(100, int(cfg.get("volume", 80)))))
         has_tok = bool(cfg.get("token"))
         self.spk_tok_row.set_subtitle("Beállítva: csak érvényes tokennel fogad kérést" if has_tok
                                       else "Nincs: a helyi hálózatról token nélkül is jöhet bemondás")
         self.spk_tok_row.set_value("van" if has_tok else "nincs")
         ds.set_button_text(self.spk_tok_set, "Token módosítása" if has_tok else "Token megadása")
         self.spk_tok_clr.set_sensitive(has_tok)
+        self.spk_auth.set_subtitle("Authorization: Bearer <token> fejléc kell" if has_tok
+                                   else "Token nélkül, csak a helyi hálózatról")
 
     def _speaker_live(self):
         en = bool((self.m.SETTINGS.get("speaker") or {}).get("enabled"))
         port = self._spk_cfg.get("port", 8124)
-        has_tok = bool(self._spk_cfg.get("token"))
 
         def work():
             last = pth_speaker.load_last_play()
             ip = svc.current_ip(use_cache=False)
             rc, out, _e = svc._run(["systemctl", "--user", "is-active", SPEAKER_UNIT], 5)
-            return en, port, has_tok, last, ip, rc == 0 and out.strip() == "active"
+            return en, port, last, ip, rc == 0 and out.strip() == "active"
         self._bg(work, self._speaker_live_apply)
 
-    def _speaker_live_apply(self, en, port, has_tok, last, ip, active):
+    def _speaker_live_apply(self, en, port, last, ip, active):
+        self._learn(spk=active)
         if not self._shown("bemondasok"):
             return
         _u, ip, host, target = svc.conn_target(ip)
@@ -324,8 +369,6 @@ class ServicesCategory:
         self.spk_local.widget.set_visible(bool(ip and host))
         if ip and host:
             self.spk_local.set_subtitle(f"POST http://{host}.local:{port}/play")
-        self.spk_auth.set_subtitle("Authorization: Bearer <token> fejléc kell" if has_tok
-                                   else "Token nélkül, csak a helyi hálózatról")
         if last and last.get("time"):
             src = "helyi próbahang" if last.get("kind") == "test" else \
                 f"innen: {last.get('ip') or 'ismeretlen'}"
@@ -338,6 +381,7 @@ class ServicesCategory:
             f"Engedélyezve, indul… (:{port})" if en else "Kikapcsolva")
 
     def _speaker_schedule_save(self, msg, immediate=False):
+        self._spk_rev += 1
         if self._spk_save_src:
             GLib.source_remove(self._spk_save_src)
             self._spk_save_src = 0
@@ -351,6 +395,7 @@ class ServicesCategory:
         st = self.spk_page.set_status
         try:
             self._spk_cfg = pth_speaker.save_config(self._spk_cfg)
+            self._spk_rev += 1                   # egy épp futó olvasás még a mentés előttit is hozhatja
         except OSError as e:
             st(f"Mentési hiba: {e}")
             return False
@@ -386,11 +431,20 @@ class ServicesCategory:
             else:
                 st("Mentve (szolgáltatás: " + _last_line(err, "nem fut") + ")")
             self._speaker_live()
+            self._restore_streams()
             # aktív tűzfal (ufw / firewalld) mellett a port csak a helyi hálózatról legyen nyitva
             fw = (("speaker-fw", "on", int(self._spk_cfg.get("port", 8124))) if enable
                   else ("speaker-fw", "off"))
             self.m.run_async(self.m.root_cmd(*fw), timeout=60)
         self.m.run_async(cmd, done, 10)
+
+    def _speaker_show_text(self, on):
+        """Azonnal hat, a hangszóró újraindítása nélkül: a kártyát a Kezdőlap teszi ki."""
+        self.m.SETTINGS.setdefault("speaker", {})["show_text"] = bool(on)
+        pth_settings.save(self.m.SETTINGS)
+        if getattr(self.app, "announce", None) is not None:
+            self.app.announce.apply_setting()
+        self.spk_page.set_status("A bemondás szövege megjelenik" if on else "A bemondásnak csak a hangja szól")
 
     def _speaker_duck_mode(self, mode):
         if self._spk_cfg.get("duck_mode") == mode:
@@ -402,7 +456,7 @@ class ServicesCategory:
                                     immediate=True)
 
     def _speaker_duck_level(self, v):
-        self._spk_cfg["duck_level"] = max(0, min(50, int(v)))
+        self._spk_cfg["duck_level"] = pth_speaker.normalize_duck_level(v)
         self._speaker_schedule_save(f"Lehalkítás szintje: {self._spk_cfg['duck_level']}%")
 
     def _speaker_volume(self, v):
@@ -433,7 +487,14 @@ class ServicesCategory:
             self.spk_page.set_busy(False, _last_line(out, "Próbahang lejátszva") if rc == 0
                                    else "Próbahang hiba: " + _last_line(err or out, "nem sikerült"))
             self._speaker_live()
+            self._restore_streams()
         self.m.run_async(["python3", script, "--test"], done, 20)
+
+    def _restore_streams(self):
+        """Ha a bemondás vagy a próbahang félbeszakadt, a többi hang akkor se maradjon halk."""
+        monitor = getattr(self.app, "audio_monitor", None)
+        if monitor is not None:
+            monitor.restore_streams()
 
     # ------------------------------------------------------------------ token
     def _build_token(self):
@@ -500,12 +561,12 @@ class ServicesCategory:
         self._bg(work, self._smb_apply)
 
     def _smb_apply(self, on, ip=Ellipsis):
-        if self._smb_busy or not self._shown("smb"):
-            return
-        self._smb_show(on, ip)
+        if not self._smb_busy:
+            self._smb_show(on, ip)
 
     def _smb_show(self, on, ip=Ellipsis):
         self._smb_on = on
+        self._learn(smb=on)
         user, ip, host, _t = svc.conn_target(ip)
         share = pth_settings.LIBRARY_NAME
         self.smb_addr.set_subtitle(f"\\\\{host}\\{share}")
@@ -533,7 +594,8 @@ class ServicesCategory:
         page = ds.Page("SMB-jelszó")
         self.smb_pw_page = page
         plate = page.section()
-        self.smb_entry = ds.entry(f"Legalább {svc.SMB_MIN_PASSWORD} karakter", password=True)
+        self.smb_entry = ds.tap_only_entry(ds.entry(f"Legalább {svc.SMB_MIN_PASSWORD} karakter", password=True),
+                                           on_tap_osk=self.m.set_osk_visible)
         self.smb_entry.connect("activate", lambda *_: self._smb_submit())
         self.smb_entry.connect("changed", lambda *_: self._smb_count())
         self.smb_cell = ds.entry_cell("Jelszó a megosztáshoz", self.smb_entry, "…")
@@ -565,9 +627,7 @@ class ServicesCategory:
         if self.nav.current() != "smb":
             self.f.open("szolgaltatasok/smb")
         self.f.push("smb_jelszo")
-        self.smb_entry.grab_focus()
-        if not self._test():
-            self.m.set_osk_visible(True)
+        ds.arm_entry(self.smb_entry, self.m.set_osk_visible)
 
     def _smb_submit(self):
         pw = self.smb_entry.get_text()
@@ -702,6 +762,7 @@ class ServicesCategory:
         en = bool((self.m.SETTINGS.get("vnc") or {}).get("enabled", True))
         eff_run = running or (self._test() and en and ssh_on)
         self.app.update_vnc_indicator(clients)
+        self._learn(ssh=ssh_st, vnc=running, viewers=clients)
         if not self._shown("vnc"):
             return
         self.vnc_switch.widget.set_sensitive(ssh_on)
@@ -833,6 +894,7 @@ class ServicesCategory:
         self._ssh_keys_count = len(keys)
         user, ip, host, target = svc.conn_target(ip)
         self._ssh_conn = (user, target)
+        self._learn(ssh=st, keys=len(keys))
         if not self._shown("ssh"):
             return
         active, pw_auth = st["active"], st["password_auth"]

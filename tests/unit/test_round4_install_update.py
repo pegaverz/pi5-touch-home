@@ -46,6 +46,7 @@ class TestM1Packages(unittest.TestCase):
 
 
 class TestM12SetupAndConfig(unittest.TestCase):
+    @_helpers.posix_only("a rendszer python3-ját használja")
     def test_setup_waydroid_repo_writes_trixie_sources_and_keyring(self):
         fn_retry = _extract_fn(SETUP_SH, "retry_net")
         fn = _extract_fn(SETUP_SH, "setup_waydroid_repo")
@@ -64,7 +65,7 @@ class TestM12SetupAndConfig(unittest.TestCase):
                     "  if [ \"$1\" = '-o' ]; then out=\"$2\"; shift 2; continue; fi\n"
                     "  shift\n"
                     "done\n"
-                    "python3 -c 'import sys; open(sys.argv[1], \"wb\").write(b\"\\x99\\x01\\x8d\" + b\"A\" * 80)' \"$out\"\n"
+                    "{ printf '\\231\\001\\215'; head -c 80 /dev/zero | tr '\\0' A; } > \"$out\"\n"
                 )
             os.chmod(curl_bin, 0o755)
             script = (
@@ -85,6 +86,7 @@ class TestM12SetupAndConfig(unittest.TestCase):
             self.assertIn("URIs: https://repo.waydro.id/", txt)
             self.assertIn(f"Signed-By: {keyring}", txt)
 
+    @_helpers.posix_only("a szkript a jelszófájlt olvassa (pwd)")
     def test_setup_write_greetd_config_from_scratch_and_update(self):
         fn = _extract_fn(SETUP_SH, "write_greetd_config")
         with tempfile.TemporaryDirectory() as d:
@@ -196,7 +198,7 @@ class TestM12SetupAndConfig(unittest.TestCase):
             self.assertTrue(os.path.isfile(bak_f))
             with open(bak_f, encoding="utf-8") as f:
                 self.assertEqual(f.read(), orig)
-            self.assertEqual(stat.S_IMODE(os.stat(pam_f).st_mode), 0o644)
+            _helpers.assert_mode(self, pam_f, 0o644)
 
             # Második futás idempotens (nem dupláz, backup eredeti marad)
             r2 = subprocess.run(["bash", "-c", script, "sh", pam_f, bak_f, pam_line],
@@ -227,6 +229,7 @@ class TestKO15PostUpdate(unittest.TestCase):
         logs = []
         with mock.patch.object(post_update, "_run", side_effect=lambda cmd, *a, **kw: (calls.append(cmd), 0)[1]), \
              mock.patch.object(post_update, "_labwc_pid", return_value=4242), \
+             mock.patch.object(post_update, "_speaker_busy", return_value=False), \
              mock.patch.object(post_update, "_log", side_effect=logs.append):
             post_update.reload_session()
         pkill_patterns = [
@@ -238,7 +241,10 @@ class TestKO15PostUpdate(unittest.TestCase):
             f"fullscreen_watch.py nem szerepel a pkill hívásokban: {pkill_patterns}",
         )
         self.assertTrue(any("keyclick[.]py" in pat for pat in pkill_patterns))
-        self.assertIn("waybar", pkill_patterns)
+        # az alsó sáv: előbb a régi munkamenet waybar-hurka áll le, aztán indul a saját sáv; a waybart az tünteti el
+        loop = next(i for i, cmd in enumerate(calls) if cmd[0] == "pkill" and "waybar -c" in cmd[-1])
+        self.assertLess(loop, calls.index(["systemctl", "--user", "restart", post_update.BAR_UNIT]))
+        self.assertNotIn("waybar", pkill_patterns)
         self.assertIn("lisgd", pkill_patterns)
         self.assertTrue(any("teljes képernyő figyelő" in msg for msg in logs))
 
@@ -384,6 +390,8 @@ class TestB06ConfigAndUninstallHardening(unittest.TestCase):
                     f.write("X-Pi5TouchHome-Tile=true\n")
                 with open(real_tile, "w", encoding="utf-8") as f:
                     f.write("X-Pi5TouchHome-Tile=true\n")
+                if not _helpers.CAN_SYMLINK:
+                    self.skipTest(_helpers.NO_SYMLINK)
                 os.symlink(secret, link_tile)
                 subprocess.run(
                     [bash, "-c", f'set -euo pipefail\nH="{_helpers.posix(d)}"\n' + m.group(0)],
@@ -437,12 +445,9 @@ class TestRound5T01T02T03(unittest.TestCase):
         with mock.patch.object(post_update, "_run", side_effect=lambda cmd, *_a, **_kw: (cmds.append(cmd), 0)[1]), \
              mock.patch.object(post_update, "_labwc_pid", return_value=None), \
              mock.patch.object(post_update, "_log", return_value=None), \
+             mock.patch.object(post_update, "_speaker_busy", return_value=False), \
              mock.patch.object(post_update.os.path, "isfile", return_value=True):
-            if hasattr(os, "getuid"):
-                post_update.reload_session()
-            else:
-                with mock.patch.object(os, "getuid", return_value=1000, create=True):
-                    post_update.reload_session()
+            post_update.reload_session()
         i_kill = next(i for i, c in enumerate(cmds) if c[0] == "pkill" and "-HUP" in c and any("vnc_guard" in x for x in c))
         i_ens = next(i for i, c in enumerate(cmds) if any("vnc_guard.py" in x for x in c) and "--ensure" in c)
         self.assertLess(i_kill, i_ens)

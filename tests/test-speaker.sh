@@ -28,6 +28,7 @@ LAN_IP="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^(10\.|172\.(1[6-9]|2
 export PATH="$T/bin:$PATH"
 export PTH_SPEAKER_CONFIG="$T/speaker.json"
 export PTH_SPEAKER_LAST="$T/last.json"
+export PTH_STREAM_VOLUME_STATE="$T/streams.json"
 SPK_PORT=18124
 
 python3 -I - "$SRC" "$T" "$LAN_IP" "$SPK_PORT" <<'PY'

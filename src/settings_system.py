@@ -25,6 +25,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
+import design  # noqa: E402
 import ds  # noqa: E402
 import event_log as pth_event_log  # noqa: E402
 import settings as pth_settings  # noqa: E402
@@ -44,6 +45,11 @@ def uptime_text(sec):
     if h:
         return f"{h} óra {mi} perc"
     return f"{mi} perc"
+
+
+def nearest_step(pct, steps):
+    """A mostani fordulathoz legközelebbi kézi fokozat; két egyforma közül a halkabb."""
+    return min(steps, key=lambda s: (abs(s - pct), s))
 
 
 class SystemCategory:
@@ -99,11 +105,9 @@ class SystemCategory:
         self.fan_auto = ds.SwitchRow("Ventilátor: automatikus", "…", on_toggle=self._fan_auto)
         plate.append(self.fan_auto.widget)
         steps = self.m.FAN_STEPS
-        self.fan_cell = ds.LevelCell("Ventilátor fordulata", steps[0], steps[-1],
-                                     steps[1] - steps[0], 60, fmt=lambda v: f"{int(v)}%",
-                                     on_change=self._fan_level,
-                                     subtitle=f"Kézi mód; {self.m.FAN_SAFE_TEMP} °C felett "
-                                              "magától automatikusra vált")
+        self.fan_cell = ds.SliderCell(
+            "Ventilátor fordulata", steps[0], steps[-1], steps[1] - steps[0], 60, icon="ha_fan", sub="Kézi mód",
+            on_change=self._fan_level, note=f"{self.m.FAN_SAFE_TEMP} °C felett magától automatikusra vált.")
         plate.append(self.fan_cell.widget)
         self.clk_row = ds.nav_row("Órajel", "CPU és GPU, próbával", value="…",
                                   on_tap=lambda: self.f.push("orajel"))
@@ -142,19 +146,18 @@ class SystemCategory:
         return page.widget
 
     def _refresh_root(self):
-        up = getattr(self.app, "updates_panel", None)
-        if up is not None:
-            self.upd_row.set_subtitle(up.summary_text())
-            self.upd_dots["linux"].set_visible(up.has_linux_update())
-            self.upd_dots["app"].set_visible(up.has_app_update())
+        self.on_status()
         self.fan_show()
+        self._clock_row()
+        self._psu_show()
+        self.about_row.set_value(self.m.version_text().split(" ")[0])
+
+    def _clock_row(self):
         cpu = self.m.clock_model("cpu")[1]
         gpu = self.m.clock_model("gpu")[1]
         trial = self.m.read_kv(self.m.CLOCK_TRIAL)
         self.clk_row.set_value(f"{cpu} / {gpu} MHz")
         self.clk_row.set_subtitle("Próba folyamatban" if trial else "CPU / GPU, próbával")
-        self._psu_show()
-        self.about_row.set_value(self.m.version_text().split(" ")[0])
 
     # ------------------------------------------------------------------ keret-felület
     def on_show(self):
@@ -168,16 +171,17 @@ class SystemCategory:
         elif sub == "nevjegy":
             self.about_refresh(slow=True)
 
-    def on_leave(self, _sub):
-        if self.nav.current() == "root":
+    def on_return(self, page):
+        if page == "root":
             self._refresh_root()
 
     def on_status(self):
-        if self.nav.current() == "root":
-            up = getattr(self.app, "updates_panel", None)
-            if up is not None:
-                self.upd_dots["linux"].set_visible(up.has_linux_update())
-                self.upd_dots["app"].set_visible(up.has_app_update())
+        """Az új verziók keresése a háttérben is véget érhet."""
+        up = getattr(self.app, "updates_panel", None)
+        if up is not None:
+            self.upd_row.set_subtitle(up.summary_text())
+            self.upd_dots["linux"].set_visible(up.has_linux_update())
+            self.upd_dots["app"].set_visible(up.has_app_update())
 
     def tick(self):
         cur = self.nav.current()
@@ -199,8 +203,10 @@ class SystemCategory:
             self.fan_auto.set_subtitle("Nincs ventilátor a Pi csatlakozóján (vagy a kernel nem látja)")
             self.fan_auto.widget.set_sensitive(False)
             self.fan_cell.widget.set_sensitive(False)
+            self.fan_cell.slider.set_passive(False)
             return
         self.fan_auto.widget.set_sensitive(True)
+        self.fan_cell.widget.set_sensitive(True)
         parts = []
         if pct is not None:
             parts.append(f"{pct}%")
@@ -210,20 +216,25 @@ class SystemCategory:
         self.fan_auto.set_subtitle(("Kézi" if manual else "A CPU hőmérséklete szerint")
                                    + (f": {state}" if state else "") + cpu)
         self.fan_auto.set_active(not manual)
-        self.fan_cell.widget.set_sensitive(manual)
-        self.fan_cell.widget.set_opacity(1.0 if manual else 0.55)
-        want = self.app.cfg.get("fan", "auto")
-        if GLib.get_monotonic_time() - self._fan_user_ts > 2_000_000:
-            if isinstance(want, int):
-                self.fan_cell.set_value(want)
-            elif pct is not None:
-                self.fan_cell.set_value(pct)
+        self.fan_cell.slider.show(sub="Kézi mód" if manual else "")
+        if manual:
+            self.fan_cell.slider.set_passive(False)
+            want = self.app.cfg.get("fan", "auto")
+            if not self._fan_user_ts or GLib.get_monotonic_time() - self._fan_user_ts > 2_000_000:
+                if isinstance(want, int):
+                    self.fan_cell.slider.set_value(want)
+                elif pct is not None:
+                    self.fan_cell.slider.set_value(pct)
+        else:
+            self.fan_cell.slider.set_passive(True, pct if pct is not None else 0, 0, 100)
 
     def _fan_auto(self, on):
         if on:
             self.app._fan_set("auto", "Ventilátor: automatikus")
         else:
-            v = int(self.fan_cell.level.value)
+            pct = self.m.fan_state()[2]         # onnan induljon, ahol most jár: ne legyen hirtelen hangos
+            v = nearest_step(pct, self.m.FAN_STEPS) if pct is not None else int(self.fan_cell.slider.value)
+            self.fan_cell.slider.set_value(v)
             self.app._fan_set(v, f"Ventilátor: kézi, {v}%")
 
     def _fan_level(self, v):
@@ -417,6 +428,7 @@ class SystemCategory:
                 say("Próba megszakítva; újraindítás után az előző érték" if rc == 0
                     else "Megszakítás: " + (e[-1] if e else "nem sikerült"))
                 self.clock_show()
+                self._clock_row()
             m.run_async(m.root_cmd("clock", "abort"), stopped, 20)
             return
         _m, t, v = mode
@@ -439,6 +451,26 @@ class SystemCategory:
     def _build_about(self):
         page = ds.Page("Névjegy")
         self.about_page = page
+
+        hero = Gtk.Box(spacing=ds.dp(18), css_classes=["ds-about-hero"],
+                       valign=Gtk.Align.CENTER)
+        tile_px = ds.dp(76)
+        badge = Gtk.Box(css_classes=["ds-about-badge"],
+                        width_request=tile_px, height_request=tile_px,
+                        halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
+                        hexpand=False, vexpand=False)
+        self.about_logo = ds.Logo(52)
+        ds.center_in_frame(badge, self.about_logo.widget)
+        hero.append(badge)
+        meta = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=ds.dp(3),
+                       valign=Gtk.Align.CENTER, hexpand=True)
+        meta.append(ds.label("Pi5 Touch Home", ("ds-about-name",), ellipsize=False))
+        self.about_ver_lbl = ds.label(self.m.version_text(), ("ds-row-sub",))
+        meta.append(self.about_ver_lbl)
+        hero.append(meta)
+        page.content.append(hero)
+        self.paint_icons(getattr(self.f, "theme", None) or "light")
+
         plate = page.section()
         self.ver_row = ds.Row("Verzió", "…", value="…", on_tap=self._ver_tap)
         plate.append(self.ver_row.widget)
@@ -500,6 +532,11 @@ class SystemCategory:
             self.m.run_async(["hostname", "-I"], done, 5)
         return self._ip
 
+    def paint_icons(self, theme):
+        if getattr(self, "about_logo", None) is not None and theme:
+            fg = design.palette(theme)["on_fg"]
+            self.about_logo.set_colors(fg, fg)
+
     def about_refresh(self, slow=True):
         m, a = self.m, self.app
         if slow:
@@ -509,7 +546,9 @@ class SystemCategory:
         ip = self.ip_text()
         temp = m.read_int("/sys/class/thermal/thermal_zone0/temp")
         now_mhz, set_mhz = getattr(a, "clock_info", (None, None))
-        self.ver_row.set_value(m.version_text())
+        ver = m.version_text()
+        self.about_ver_lbl.set_label(ver)
+        self.ver_row.set_value(ver)
         self.ver_row.set_subtitle("Rendszerállapot: " + (a.check_summary or "ellenőrzés…"))
         self.ab["ip"].set_value("…" if ip is None else (ip or "nincs hálózat"))
         self.ab["cpu"].set_value(m.cpu_clock_text(now_mhz, set_mhz).replace(" · ", ", "))

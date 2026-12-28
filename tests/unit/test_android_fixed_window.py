@@ -2,7 +2,9 @@
 import json
 import os
 import tempfile
+import time as _time
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 
 import _helpers  # noqa: F401
@@ -893,6 +895,273 @@ class TestAndroidNetHealBackoff(unittest.TestCase):
             while len(heals) < 3 and _time.monotonic() < deadline:
                 _time.sleep(0.01)
             self.assertEqual(len(heals), 3)
+
+
+class TestNetdBrokenProtection(unittest.TestCase):
+    """61. kör: netd_broken megerősítés, app/lejátszás védelem és egyszeri újraindítás."""
+
+    def _wait_idle(self, mgr):
+        deadline = _time.monotonic() + 2.0
+        while _time.monotonic() < deadline:
+            if mgr._heal_lock.acquire(blocking=False):
+                mgr._heal_lock.release()
+                return
+            _time.sleep(0.005)
+
+    def test_single_netd_error_and_empty_query_never_restart(self):
+        # Egyszeri netd_broken, majd ok -> nem indít újra
+        seq = iter(["netd_broken", "ok", "", "query_failed"])
+        restarts = []
+        now = [100.0]
+        mgr = android_sleep.AndroidSleepManager(
+            get_sleep_minutes=lambda: 10,
+            active_window_fn=lambda: None,
+            container_state_fn=lambda: "RUNNING",
+            is_playing_fn=lambda: False,
+            freeze_fn=lambda: True,
+            unfreeze_fn=lambda: True,
+            now_fn=lambda: now[0],
+            activity_age_fn=lambda: None,
+            net_check_fn=lambda: next(seq, "ok"),
+            wake_heal_fn=lambda: "ok",
+            restart_session_fn=lambda: restarts.append(1),
+            sleep_fn=lambda _s: None,
+            host_route_fn=lambda: (("wlan0", "0101A8C0"),),
+            net_check_interval_s=10.0,
+        )
+        mgr._maybe_check_network(now[0])
+        self._wait_idle(mgr)
+        self.assertEqual(restarts, [])
+
+        # Üres / query_failed válasz -> nem indít újra
+        now[0] += 600.0
+        mgr._maybe_check_network(now[0])
+        self._wait_idle(mgr)
+        self.assertEqual(restarts, [])
+
+        # android._is_real_netd_broken: üres vagy unknown nem valódi netd_broken
+        self.assertFalse(android._is_real_netd_broken(2, ""))
+        self.assertFalse(android._is_real_netd_broken(2, "netd_broken:"))
+        self.assertFalse(android._is_real_netd_broken(2, "netd_broken:unknown"))
+        self.assertFalse(android._is_real_netd_broken(1, "netd_broken:stopped"))
+        self.assertTrue(android._is_real_netd_broken(2, "netd_broken:stopped"))
+
+    def test_repeated_netd_broken_without_app_restarts_once_per_session(self):
+        restarts = []
+        marked = []
+        now = [100.0]
+        mgr = android_sleep.AndroidSleepManager(
+            get_sleep_minutes=lambda: 10,
+            active_window_fn=lambda: None,
+            container_state_fn=lambda: "RUNNING",
+            is_playing_fn=lambda: False,
+            freeze_fn=lambda: True,
+            unfreeze_fn=lambda: True,
+            now_fn=lambda: now[0],
+            activity_age_fn=lambda: None,
+            net_check_fn=lambda: "netd_broken",
+            wake_heal_fn=lambda: "netd_broken",
+            restart_session_fn=lambda: restarts.append(1),
+            net_restart_attempted_fn=lambda: bool(marked),
+            mark_net_restart_fn=lambda: marked.append(1),
+            sleep_fn=lambda _s: None,
+            host_route_fn=lambda: (("wlan0", "0101A8C0"),),
+            net_check_interval_s=10.0,
+        )
+        mgr._maybe_check_network(now[0])
+        self._wait_idle(mgr)
+        self.assertEqual(len(restarts), 1)
+        self.assertEqual(len(marked), 1)
+
+        # Ugyanabban a munkamenetben újabb hiba -> NEM indít újra még egyszer
+        now[0] += 50.0
+        mgr._maybe_check_network(now[0])
+        self._wait_idle(mgr)
+        self.assertEqual(len(restarts), 1)
+
+    def test_netd_broken_defers_while_app_in_front_or_playing(self):
+        restarts = []
+        marked = []
+        active = ["waydroid.com.google.android.youtube"]
+        playing = [True]
+        now = [100.0]
+        mgr = android_sleep.AndroidSleepManager(
+            get_sleep_minutes=lambda: 10,
+            active_window_fn=lambda: active[0],
+            container_state_fn=lambda: "RUNNING",
+            is_playing_fn=lambda: playing[0],
+            freeze_fn=lambda: True,
+            unfreeze_fn=lambda: True,
+            now_fn=lambda: now[0],
+            activity_age_fn=lambda: None,
+            net_check_fn=lambda: "netd_broken",
+            wake_heal_fn=lambda: "netd_broken",
+            restart_session_fn=lambda: restarts.append(1),
+            net_restart_attempted_fn=lambda: bool(marked),
+            mark_net_restart_fn=lambda: marked.append(1),
+            sleep_fn=lambda _s: None,
+            host_route_fn=lambda: (("wlan0", "0101A8C0"),),
+            net_check_interval_s=300.0,
+        )
+        # 1. Android app elöl -> nem indít újra, elhalasztja
+        mgr.step()
+        self._wait_idle(mgr)
+        self.assertEqual(restarts, [])
+        self.assertTrue(mgr._pending_netd_restart)
+
+        # 2. Appot letették, de zene még szól -> még mindig nem indít újra
+        active[0] = None
+        now[0] += 15.0
+        mgr.step()
+        self._wait_idle(mgr)
+        self.assertEqual(restarts, [])
+        self.assertTrue(mgr._pending_netd_restart)
+
+        # 3. Lejátszás is megállt -> most végrehajtja egyszer
+        playing[0] = False
+        now[0] += 15.0
+        mgr.step()
+        self._wait_idle(mgr)
+        self.assertEqual(len(restarts), 1)
+        self.assertFalse(mgr._pending_netd_restart)
+
+    def test_manual_restart_clears_flag_and_allows_retry_while_self_restart_does_not(self):
+        import tempfile
+        restarts = []
+        now = [100.0]
+        with tempfile.TemporaryDirectory() as td:
+            with (
+                mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": td}),
+                mock.patch.object(android, "detailed_status", return_value="running"),
+                mock.patch.object(android, "_run", return_value=(0, "", "")),
+            ):
+                mgr = android_sleep.AndroidSleepManager(
+                    get_sleep_minutes=lambda: 10,
+                    active_window_fn=lambda: None,
+                    container_state_fn=lambda: "RUNNING",
+                    playback_state_fn=lambda: "idle",
+                    freeze_fn=lambda: True,
+                    unfreeze_fn=lambda: True,
+                    now_fn=lambda: now[0],
+                    activity_age_fn=lambda: None,
+                    net_check_fn=lambda: "netd_broken",
+                    wake_heal_fn=lambda: "netd_broken",
+                    restart_session_fn=lambda: (
+                        restarts.append(now[0]),
+                        android._stop_session_locked(clear_net_flag=False),
+                    ),
+                    sleep_fn=lambda _s: None,
+                    host_route_fn=lambda: (("wlan0", "0101A8C0"),),
+                    net_check_interval_s=10.0,
+                )
+                # 1. hiba: újraindít és beállítja a közös jelzőfájlt
+                mgr._maybe_check_network(now[0])
+                self._wait_idle(mgr)
+                self.assertEqual(len(restarts), 1)
+                self.assertTrue(android.net_restart_attempted())
+
+                # 2. hiba ugyanabban a saját újraindítás utáni munkamenetben: nem indul újra
+                now[0] += 50.0
+                mgr._maybe_check_network(now[0])
+                self._wait_idle(mgr)
+                self.assertEqual(len(restarts), 1)
+
+                # Kézi leállítás törli a jelzőt -> a következő új munkamenet új esélyt kap
+                android._stop_session_locked(clear_net_flag=True)
+                self.assertFalse(android.net_restart_attempted())
+
+                # 3. hiba az új kézi munkamenetben: ismét újraindít
+                now[0] += 50.0
+                mgr._maybe_check_network(now[0])
+                self._wait_idle(mgr)
+                self.assertEqual(len(restarts), 2)
+                self.assertTrue(android.net_restart_attempted())
+
+    def test_playback_state_unknown_and_playing_defer_idle_restarts(self):
+        restarts = []
+        marked = []
+        freezes = []
+        pb_state = ["playing"]
+        now = [100.0]
+        mgr = android_sleep.AndroidSleepManager(
+            get_sleep_minutes=lambda: 10,
+            active_window_fn=lambda: None,
+            container_state_fn=lambda: "RUNNING",
+            playback_state_fn=lambda: pb_state[0],
+            freeze_fn=lambda: (freezes.append(1), True)[1],
+            unfreeze_fn=lambda: True,
+            now_fn=lambda: now[0],
+            activity_age_fn=lambda: None,
+            net_check_fn=lambda: "netd_broken",
+            wake_heal_fn=lambda: "netd_broken",
+            restart_session_fn=lambda: restarts.append(pb_state[0]),
+            net_restart_attempted_fn=lambda: bool(marked),
+            mark_net_restart_fn=lambda: marked.append(1),
+            sleep_fn=lambda _s: None,
+            host_route_fn=lambda: (("wlan0", "0101A8C0"),),
+            net_check_interval_s=300.0,
+        )
+        # 1. playing -> elhalasztja
+        mgr.step()
+        self._wait_idle(mgr)
+        self.assertEqual(restarts, [])
+        self.assertTrue(mgr._pending_netd_restart)
+
+        # 2. unknown -> nem számít csendnek, továbbra is vár
+        pb_state[0] = "unknown"
+        now[0] += 15.0
+        mgr.step()
+        self._wait_idle(mgr)
+        self.assertEqual(restarts, [])
+        self.assertTrue(mgr._pending_netd_restart)
+
+        # Az altatás mostani döntése nem változott: unknown (is_playing == False) mellett lefagyaszthat
+        now[0] += 10 * 60 + 1
+        self.assertEqual(mgr.step(), "frozen_now")
+        self.assertEqual(len(freezes), 1)
+        self.assertEqual(restarts, [])
+
+        # 3. újra RUNNING és biztos idle -> most végrehajtja egyszer
+        pb_state[0] = "idle"
+        mgr._assumed_frozen = False
+        now[0] += 15.0
+        mgr.step()
+        self._wait_idle(mgr)
+        self.assertEqual(restarts, ["idle"])
+        self.assertFalse(mgr._pending_netd_restart)
+
+    def test_stop_session_flag_preserved_on_self_restart_and_exit_info_parse(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": td}):
+                android.mark_net_restart_attempted()
+                self.assertTrue(android.net_restart_attempted())
+                with (
+                    mock.patch.object(android, "detailed_status", return_value="running"),
+                    mock.patch.object(android, "_run", return_value=(0, "", "")),
+                ):
+                    # Saját újraindítás nem törli a jelzőt
+                    android._stop_session_locked(clear_net_flag=False)
+                    self.assertTrue(android.net_restart_attempted())
+                    # Kézi leállítás törli
+                    android._stop_session_locked(clear_net_flag=True)
+                    self.assertFalse(android.net_restart_attempted())
+
+        raw = (
+            "=== exit-info ===\n"
+            "  timestamp=2026-12-28 08:03:18.400 pid=4581 reason=10 (USER REQUESTED) subreason=0 status=0\n"
+            "  description=stop com.example.app due to update\n"
+            "=== am events ===\n"
+            "12-28 08:03:18.410 I am_proc_died: [0,4581,com.example.app,0,11]\n"
+            "=== package ===\n"
+            "  versionName=1.2.3\n"
+            "  lastUpdateTime=2026-12-28 08:03:18\n"
+        )
+        info = android.parse_exit_info(raw)
+        self.assertEqual(info["reason"], "10")
+        self.assertIn("update", info["description"])
+        self.assertIn("am_proc_died", info["am_last"])
+        self.assertEqual(info["versionName"], "1.2.3")
 
 
 if __name__ == "__main__":

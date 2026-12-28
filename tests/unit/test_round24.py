@@ -276,19 +276,16 @@ class SplitFocusTest(unittest.TestCase):
 
 
 class StyleTest(unittest.TestCase):
-    def test_accent_change_reloads_the_keyboard(self):
-        """A Megjelenés oldalon választott kiemelőszín a billentyűzeten is megjelenik."""
-        env = {k: v for k, v in os.environ.items() if k not in ("PTH_TEST", "PTH_ACCENT")}
+    def test_new_style_reloads_the_keyboard_once(self):
+        env = {k: v for k, v in os.environ.items() if k != "PTH_TEST"}
         with tempfile.TemporaryDirectory() as d, mock.patch.object(osk_layout, "CFG_DIR", d), \
                 mock.patch.dict(os.environ, env, clear=True), \
                 mock.patch.object(osk_proxy, "send_osk_ctl", return_value=True) as ctl:
-            self.assertTrue(display.sync_osk(size=(1280, 720, 1.0), accent="sage"))
-            self.assertFalse(display.sync_osk(accent="sage"))
-            self.assertEqual(ctl.call_count, 1, "változás nélkül nem indul újra")
-            self.assertTrue(display.sync_osk(accent="slate_blue"))
-            self.assertEqual(ctl.call_args_list, [mock.call("reload")] * 2)
+            self.assertTrue(display.sync_osk(size=(1280, 720, 1.0)))
+            self.assertFalse(display.sync_osk())
+            self.assertEqual(ctl.call_args_list, [mock.call("reload")], "változás nélkül nem indul újra")
             with open(os.path.join(osk_layout.style_dir(), "style.css"), encoding="utf-8") as f:
-                self.assertIn(design.palette("light", "slate_blue")["accent"], f.read())
+                self.assertIn(design.palette("light")["on"], f.read())
 
     def test_css_uses_design_colors_and_visible_press(self):
         for t in ("light", "dark"):

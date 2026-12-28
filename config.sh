@@ -11,7 +11,7 @@
 #   - hiányzó csomagok telepítése (packages.txt)
 #   - launcher.py, display.py, speaker.py, pi5-touch-home-root (/opt/pi5-touch-home)
 #   - labwc: nagy ablakgombok, ablakszabályok, gyorsbillentyűk a dokkhoz
-#   - alsó navigációs sáv (waybar): Vissza, Kezdőlap, Appváltó, Billentyűzet, Bezárás, Gyorsbeállítások
+#   - alsó sáv: saját (bar.py), tartaléknak a waybar
 #   - kézmozdulatok (lisgd), magyar képernyő-billentyűzet (squeekboard)
 #   - magyar nyelv (felület, Chromium deb, alap alkalmazások)
 # =====================================================================
@@ -225,7 +225,7 @@ PY
     fi
 }
 ensure_hu_locale /etc/locale.gen
-if ! locale -a 2>/dev/null | grep -qiE '^hu_HU\.utf-?8$'; then
+if ! grep -qiE '^hu_HU\.utf-?8$' < <(locale -a 2>/dev/null); then
     locale-gen >/dev/null || true
 fi
 update-locale LANG=hu_HU.UTF-8 LANGUAGE=hu:en || true
@@ -278,18 +278,34 @@ install -m 644 "$SRC/src/design.py" "$APP/design.py"
 install -m 755 "$SRC/src/system_theme.py" "$APP/system_theme.py"
 install -m 644 "$SRC/src/ds.py" "$APP/ds.py"
 install -m 644 "$SRC/src/wallpaper.py" "$APP/wallpaper.py"
+install -m 644 "$SRC/src/backdrop.py" "$APP/backdrop.py"
+install -m 644 "$SRC/src/backdrop_sky.py" "$APP/backdrop_sky.py"
+install -m 644 "$SRC/src/dock.py" "$APP/dock.py"
+install -m 644 "$SRC/src/dock_layout.py" "$APP/dock_layout.py"
 install -m 644 "$SRC/src/weather.py" "$APP/weather.py"
 install -m 644 "$SRC/src/app_icons.py" "$APP/app_icons.py"
 install -m 644 "$SRC/src/apps_page.py" "$APP/apps_page.py"
+install -m 644 "$SRC/src/apps_panel.py" "$APP/apps_panel.py"
 install -m 644 "$SRC/src/running_apps.py" "$APP/running_apps.py"
 install -m 644 "$SRC/src/toplevels.py" "$APP/toplevels.py"
 install -m 644 "$SRC/src/bar_touch.py" "$APP/bar_touch.py"
+install -m 644 "$SRC/src/bar_layout.py" "$APP/bar_layout.py"
+install -m 644 "$SRC/src/nav_mode.py" "$APP/nav_mode.py"
+install -m 644 "$SRC/src/bar_link.py" "$APP/bar_link.py"
+install -m 644 "$SRC/src/bar_dock.py" "$APP/bar_dock.py"
+install -m 644 "$SRC/src/bar_status.py" "$APP/bar_status.py"
+install -m 755 "$SRC/src/bar.py" "$APP/bar.py"
+install -m 755 "$SRC/src/bar-run.sh" "$APP/bar-run.sh"
 install -m 644 "$SRC/src/edge_glow.py" "$APP/edge_glow.py"
 install -m 644 "$SRC/src/live_home.py" "$APP/live_home.py"
+install -m 644 "$SRC/src/switcher_flight.py" "$APP/switcher_flight.py"
 install -m 644 "$SRC/src/codec_heal.py" "$APP/codec_heal.py"
 install -m 644 "$SRC/src/close_question.py" "$APP/close_question.py"
 install -m 755 "$SRC/src/fullscreen_watch.py" "$APP/fullscreen_watch.py"
 install -m 644 "$SRC/src/fullscreen_edge.py" "$APP/fullscreen_edge.py"
+install -m 644 "$SRC/src/small_window.py" "$APP/small_window.py"
+install -m 644 "$SRC/src/window_motion.py" "$APP/window_motion.py"
+install -m 755 "$SRC/src/window-size.sh" "$APP/window-size.sh"
 install -m 755 "$SRC/src/splitter.py" "$APP/splitter.py"
 install -m 755 "$SRC/src/waybar_nav.py" "$APP/waybar_nav.py"
 install -m 644 "$SRC/src/app_switcher.py" "$APP/app_switcher.py"
@@ -298,7 +314,11 @@ install -m 644 "$SRC/src/display_brightness.py" "$APP/display_brightness.py"
 install -m 644 "$SRC/src/mpris.py" "$APP/mpris.py"
 install -m 755 "$SRC/src/clean_lock.py" "$APP/clean_lock.py"
 install -m 644 "$SRC/src/toast.py" "$APP/toast.py"
+install -m 644 "$SRC/src/announce.py" "$APP/announce.py"
+install -m 644 "$SRC/src/announce_timing.py" "$APP/announce_timing.py"
+install -m 644 "$SRC/src/announce_caption.py" "$APP/announce_caption.py"
 install -m 644 "$SRC/src/volume_popover.py" "$APP/volume_popover.py"
+install -m 644 "$SRC/src/topbar.py" "$APP/topbar.py"
 install -m 644 "$SRC/src/quick_settings.py" "$APP/quick_settings.py"
 install -m 644 "$SRC/src/power_menu.py" "$APP/power_menu.py"
 install -m 644 "$SRC/src/preload.py" "$APP/preload.py"
@@ -308,17 +328,44 @@ install -m 644 "$SRC/src/render_gl.py" "$APP/render_gl.py"
 install -m 644 "$SRC/src/settings_frame.py" "$APP/settings_frame.py"
 install -m 644 "$SRC/src/netops.py" "$APP/netops.py"
 install -m 644 "$SRC/src/settings_net.py" "$APP/settings_net.py"
+install -m 644 "$SRC/src/net_model.py" "$APP/net_model.py"
+install -m 644 "$SRC/src/net_page.py" "$APP/net_page.py"
 install -m 644 "$SRC/src/settings_sound.py" "$APP/settings_sound.py"
 install -m 644 "$SRC/src/settings_home.py" "$APP/settings_home.py"
 install -m 644 "$SRC/src/settings_android.py" "$APP/settings_android.py"
 install -m 644 "$SRC/src/settings_services.py" "$APP/settings_services.py"
+install -m 644 "$SRC/src/ha_ws.py" "$APP/ha_ws.py"
+install -m 644 "$SRC/src/ha_store.py" "$APP/ha_store.py"
+install -m 644 "$SRC/src/ha_model.py" "$APP/ha_model.py"
+install -m 644 "$SRC/src/ha_client.py" "$APP/ha_client.py"
+install -m 644 "$SRC/src/ha_service.py" "$APP/ha_service.py"
+install -m 644 "$SRC/src/settings_ha.py" "$APP/settings_ha.py"
+install -m 644 "$SRC/src/ha_text.py" "$APP/ha_text.py"
+install -m 644 "$SRC/src/home_panel.py" "$APP/home_panel.py"
+install -m 644 "$SRC/src/home_detail.py" "$APP/home_detail.py"
+install -m 644 "$SRC/src/home_arrange.py" "$APP/home_arrange.py"
+install -m 644 "$SRC/src/ha_temps.py" "$APP/ha_temps.py"
+install -m 644 "$SRC/src/ha_weather.py" "$APP/ha_weather.py"
+install -m 644 "$SRC/src/home_temps.py" "$APP/home_temps.py"
+install -m 644 "$SRC/src/home_light.py" "$APP/home_light.py"
+install -m 644 "$SRC/src/home_color.py" "$APP/home_color.py"
+install -m 644 "$SRC/src/countdown.py" "$APP/countdown.py"
+install -m 644 "$SRC/src/timer_wheel.py" "$APP/timer_wheel.py"
+install -m 644 "$SRC/src/timer_page.py" "$APP/timer_page.py"
+install -m 644 "$SRC/src/click_link.py" "$APP/click_link.py"
+install -m 644 "$SRC/src/home_day.py" "$APP/home_day.py"
+install -m 644 "$SRC/src/settings_temps.py" "$APP/settings_temps.py"
+install -m 644 "$SRC/src/settings_weather.py" "$APP/settings_weather.py"
+# a Kezdőlap widgetjei: a lekerültek ne maradjanak ott
+rm -f "$APP"/widget_*.py
+install -m 644 "$SRC"/src/widget_*.py "$APP/"
 install -m 644 "$SRC/src/settings_place.py" "$APP/settings_place.py"
 install -m 644 "$SRC/src/settings_system.py" "$APP/settings_system.py"
 install -m 644 "$SRC/src/settings_dev.py" "$APP/settings_dev.py"
 install -m 644 "$SRC/src/locate.py" "$APP/locate.py"
 install -m 644 "$SRC/src/place_search.py" "$APP/place_search.py"
 # v0.3: a régi, egy oszlopos Beállítások oldalkódja megszűnt (a két paneles nézet váltotta)
-rm -f "$APP/settings_ui.py"
+rm -f "$APP/settings_ui.py" "$APP/announce_card.py"
 # saját vonalas ikonkészlet (a Beállítások kategóriái), licence: src/icons/LICENSE.md
 install -m 644 "$SRC"/src/icons/*.svg "$SRC/src/icons/LICENSE.md" "$APP/icons/"
 install -m 644 "$SRC/src/services_ui.py" "$APP/services_ui.py"
@@ -334,6 +381,7 @@ install -m 644 "$SRC/src/squeekboard-hu.yaml" "$APP/squeekboard-hu.yaml"
 install -m 755 "$SRC/src/vnc_guard.py" "$APP/vnc_guard.py"
 install -m 755 "$SRC/src/bt-reconnect.py" "$APP/bt-reconnect.py"
 install -m 755 "$SRC/src/display.py" "$APP/display.py"
+install -m 644 "$SRC/src/stream_volume.py" "$APP/stream_volume.py"
 install -m 755 "$SRC/src/speaker.py" "$APP/speaker.py"
 install -m 644 "$SRC/src/yt-ext/manifest.json" "$APP/yt-ext/manifest.json"
 install -m 644 "$SRC/src/yt-ext/inject.js" "$APP/yt-ext/inject.js"
@@ -501,7 +549,9 @@ mkdir -p "$CACHE"
 ME="$(id -un 2>/dev/null || id -u)"
 cleanup() {
     local hit=0
-    systemctl --user stop pi5-touch-home-launcher.service >/dev/null 2>&1 || true
+    systemctl --user stop pi5-touch-home-launcher.service pi5-touch-home-bar.service >/dev/null 2>&1 || true
+    pkill -u "$ME" -f "$APP/bar-run.sh" && hit=1
+    pkill -u "$ME" -f "$APP/bar.py" && hit=1
     pkill -u "$ME" -x waybar && hit=1
     pkill -u "$ME" -f "^[^ ]*python3? $APP/osk_proxy[.]py" && hit=1
     pkill -u "$ME" -x squeekboard && hit=1
@@ -620,9 +670,23 @@ StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/opt/pi5-touch-home/launcher-watchdog.sh --once
+ExecStopPost=-/usr/bin/sudo -n /opt/pi5-touch-home/pi5-touch-home-root fan auto
 Restart=on-failure
 RestartSec=1
 RestartForceExitStatus=SIGTERM
+EOF
+
+# Az alsó sáv: a Kezdőlaptól független folyamat, a saját felügyelőjével (saját sáv, baj esetén waybar)
+cat > /etc/systemd/user/pi5-touch-home-bar.service <<'EOF'
+[Unit]
+Description=Pi5 Touch Home also sav
+PartOf=graphical-session.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/opt/pi5-touch-home/bar-run.sh
+Restart=on-failure
+RestartSec=1
 EOF
 
 # Chromium Preferences javítása (deb profil: ~/.config/chromium/Default/Preferences)
@@ -763,7 +827,7 @@ put_file "$APP/labwc/autostart" 644 <<'EOF'
 dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE LABWC_PID LANG LANGUAGE CHROMIUM_FLAGS XCURSOR_SIZE XKB_DEFAULT_LAYOUT XKB_DEFAULT_MODEL SQUEEKBOARD_KEYBOARDSDIR >/dev/null 2>&1
 python3 /opt/pi5-touch-home/display.py apply >/dev/null 2>&1
 sh -c 'systemctl --user reset-failed pi5-touch-home-launcher.service >/dev/null 2>&1 || true; systemctl --user restart pi5-touch-home-launcher.service >/dev/null 2>&1 || exec /opt/pi5-touch-home/launcher-watchdog.sh --loop' >/dev/null 2>&1 &
-sh -c 'sleep 0.8; d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 -c "import sys; sys.path.insert(0, \"/opt/pi5-touch-home\"); import display; display.stop_foreign_waybars()" >/dev/null 2>&1 || true; W=$HOME/.config/pi5-touch-home/waybar; [ -f "$W/config.jsonc" ] || W=/opt/pi5-touch-home/waybar; waybar -c "$W/config.jsonc" -s "$W/style.css"; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
+sh -c 'systemctl --user restart pi5-touch-home-bar.service >/dev/null 2>&1 || exec /opt/pi5-touch-home/bar-run.sh' >/dev/null 2>&1 &
 sh -c 'sleep 3; d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 /opt/pi5-touch-home/osk_proxy.py; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
 sh -c 'sleep 2; d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); python3 /opt/pi5-touch-home/vnc_guard.py; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
 sh -c 'sleep 4; d=5; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); /opt/pi5-touch-home/gestures.sh; [ $(( $(date +%s) - t0 )) -ge 30 ] && d=5; sleep $d; d=$((d * 2)); [ $d -gt 60 ] && d=60; done' >/dev/null 2>&1 &
@@ -772,7 +836,7 @@ sh -c 'sleep 5; d=5; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); py
 EOF
 
 # Tartalék téma (FullHD-képpontban): a display.py a dizájnrendszerből (design.py) generálja
-# a valódit a felbontáshoz, témához és kiemelőszínhez, a gombképekkel együtt
+# a valódit a felbontáshoz és témához, a gombképekkel együtt
 # (~/.local/share/themes/pi5-touch-home/labwc/); ez csak akkor él, ha az nem fut le.
 put_file "$APP/labwc/themerc-override" 644 <<'EOF'
 window.button.width: 72
@@ -782,14 +846,14 @@ window.titlebar.padding.height: 0
 window.titlebar.padding.width: 6
 border.width: 1
 window.label.text.justify: left
-window.active.border.color: #2d8662
-window.inactive.border.color: #253344
-window.active.title.bg.color: #1a3330
-window.inactive.title.bg.color: #121c28
-window.active.label.text.color: #e8edf2
-window.inactive.label.text.color: #8f979f
-window.active.button.unpressed.image.color: #e8edf2
-window.inactive.button.unpressed.image.color: #8f979f
+window.active.border.color: #f2f4f5
+window.inactive.border.color: #323435
+window.active.title.bg.color: #131516
+window.inactive.title.bg.color: #131516
+window.active.label.text.color: #f2f4f5
+window.inactive.label.text.color: #a0a6ac
+window.active.button.unpressed.image.color: #f2f4f5
+window.inactive.button.unpressed.image.color: #a0a6ac
 window.button.hover.bg.color: #00000000
 EOF
 
@@ -798,21 +862,21 @@ put_file "$APP/labwc/menu.xml" 644 <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <openbox_menu>
   <menu id="pth-window" label="Ablak">
-    <item label="Osztott nézet (két ablak)"><action name="Execute" command="python3 /opt/pi5-touch-home/splitter.py split" /></item>
-    <item label="Bal oldali félre"><action name="Execute" command="python3 /opt/pi5-touch-home/splitter.py half left" /></item>
-    <item label="Jobb oldali félre"><action name="Execute" command="python3 /opt/pi5-touch-home/splitter.py half right" /></item>
+    <item label="Osztott nézet (két ablak)"><action name="Execute" command="/opt/pi5-touch-home/window-size.sh split" /></item>
+    <item label="Bal oldali félre"><action name="Execute" command="/opt/pi5-touch-home/window-size.sh half left" /></item>
+    <item label="Jobb oldali félre"><action name="Execute" command="/opt/pi5-touch-home/window-size.sh half right" /></item>
     <item label="Teljes méret">
       <action name="If">
         <query identifier="waydroid*" />
         <then><action name="None" /></then>
-        <else><action name="Maximize" /></else>
+        <else><action name="Execute" command="/opt/pi5-touch-home/window-size.sh max" /></else>
       </action>
     </item>
     <item label="Teljes képernyő">
       <action name="If">
         <query identifier="waydroid*" />
         <then><action name="Execute" command="python3 /opt/pi5-touch-home/fullscreen_watch.py toggle" /></then>
-        <else><action name="ToggleFullscreen" /></else>
+        <else><action name="Execute" command="/opt/pi5-touch-home/window-size.sh full" /></else>
       </action>
     </item>
     <separator />
@@ -865,6 +929,19 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
     <notifyClient>always</notifyClient>
   </snapping>
 
+  <!-- A régióba tett ablak mérete nem írja felül a tárolt kisebb méretét (small_window.py). pth-small: a kisebb méret;
+       pth-osk: a billentyűzet fölött (a magasságát a display.py írja be); a többi az osztott nézet helye -->
+  <regions>
+    <region name="pth-small" x="17%" y="17%" width="66%" height="66%" />
+    <region name="pth-osk" x="0%" y="0%" width="100%" height="50%" />
+    <region name="pth-left-30" x="0%" y="0%" width="30%" height="100%" />
+    <region name="pth-left-50" x="0%" y="0%" width="50%" height="100%" />
+    <region name="pth-left-70" x="0%" y="0%" width="70%" height="100%" />
+    <region name="pth-right-30" x="30%" y="0%" width="70%" height="100%" />
+    <region name="pth-right-50" x="50%" y="0%" width="50%" height="100%" />
+    <region name="pth-right-70" x="70%" y="0%" width="30%" height="100%" />
+  </regions>
+
   <keyboard>
     <default />
     <keybind key="W-h" overrideInhibition="yes">
@@ -881,6 +958,71 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
     <keybind key="W-BackSpace" overrideInhibition="yes">
       <action name="Execute" command="python3 /opt/pi5-touch-home/nav.py back --from-keybind" />
     </keybind>
+    <!-- Rejtett parancsok (small_window.py): régióból a saját kisebb méretre, az alap kisebb méret, és középre -->
+    <keybind key="W-C-A-u" overrideInhibition="yes">
+      <action name="If">
+        <query identifier="io.pi5touchhome.*" />
+        <query identifier="waydroid*" />
+        <query maximized="both" />
+        <else><action name="UnSnap" /></else>
+      </action>
+    </keybind>
+    <keybind key="W-C-A-s" overrideInhibition="yes">
+      <action name="If">
+        <query identifier="io.pi5touchhome.*" />
+        <query identifier="waydroid*" />
+        <else>
+          <action name="SnapToRegion" region="pth-small" />
+          <action name="ResizeRelative" left="0" right="0" top="0" bottom="0" />
+        </else>
+      </action>
+    </keybind>
+    <keybind key="W-C-A-c" overrideInhibition="yes">
+      <action name="If">
+        <query identifier="io.pi5touchhome.*" />
+        <query identifier="waydroid*" />
+        <else><action name="AutoPlace" policy="center" /></else>
+      </action>
+    </keybind>
+    <!-- Az ablakok mozgásához (window_motion.py): a kisebb és a teljes méret váltása (az UnSnap a régióból is kivesz:
+         enélkül a félképernyős vagy a billentyűzet fölötti méret jönne vissza), és az aktív ablak helye. A láthatatlan
+         réteg a mutató belépéseiből olvassa ki az ablak két sarkát; közben a bal alsó képpontján mindig kilép belőle -->
+    <keybind key="W-C-A-t" overrideInhibition="yes">
+      <action name="If">
+        <query identifier="io.pi5touchhome.*" />
+        <query identifier="waydroid*" />
+        <else>
+          <action name="If">
+            <query maximized="both" />
+            <then><action name="UnSnap" /></then>
+            <else><action name="Maximize" /></else>
+          </action>
+        </else>
+      </action>
+    </keybind>
+    <keybind key="W-C-A-m" overrideInhibition="yes">
+      <action name="If">
+        <query identifier="io.pi5touchhome.*" />
+        <query identifier="waydroid*" />
+        <else><action name="Maximize" /></else>
+      </action>
+    </keybind>
+    <keybind key="W-C-A-f" overrideInhibition="yes">
+      <action name="If">
+        <query identifier="io.pi5touchhome.*" />
+        <query identifier="waydroid*" />
+        <else><action name="ToggleFullscreen" /></else>
+      </action>
+    </keybind>
+    <keybind key="W-C-A-p" overrideInhibition="yes">
+      <action name="WarpCursor" to="output" x="0" y="-1" />
+      <action name="WarpCursor" to="window" x="0" y="0" />
+      <action name="WarpCursor" to="output" x="0" y="-1" />
+      <action name="WarpCursor" to="window" x="-1" y="-1" />
+      <action name="WarpCursor" to="output" x="0" y="-1" />
+      <action name="WarpCursor" to="window" x="center" y="center" />
+      <action name="HideCursor" />
+    </keybind>
 <!--APP-KEYBINDS-->
 <!--ANDROID-KEYBINDS-->
     <keybind key="W-F4" overrideInhibition="yes">
@@ -896,24 +1038,15 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
   <mouse>
     <doubleClickTime>500</doubleClickTime>
     <default />
-    <!-- Csak a párbeszédablak mozgatható: az appot a képernyő felső szélétől lehúzott ujj a
-         fejlécénél fogva elrántaná a helyéről (teljes méretben, billentyűzet fölött, osztott nézetben is) -->
+    <!-- A teljes méretű ablak lehúzva a kisebb méretére vált. Osztott nézetben és a billentyűzet fölött (régióban) az
+         ablak a helyén marad. A képernyő felső széléről induló húzást a fullscreen_edge.py csíkja nyeli el -->
     <context name="Title">
       <mousebind button="Left" action="Drag">
         <action name="If">
-          <query type="dialog" />
-          <query identifier="xdg-desktop-portal*" />
-          <query identifier="org.freedesktop.impl.portal*" />
-          <query identifier="polkit*" />
-          <query identifier="org.gnome.polkit*" />
-          <query identifier="gcr-prompter" />
-          <query identifier="pinentry*" />
-          <query identifier="zenity" />
-          <query identifier="kdialog" />
-          <query identifier="lxqt-sudo" />
-          <query identifier="ssh-askpass*" />
-          <then><action name="Move" /></then>
-          <else><action name="None" /></else>
+          <query identifier="waydroid*" />
+          <query tiled_region="*" maximized="none" />
+          <then><action name="None" /></then>
+          <else><action name="Move" /></else>
         </action>
       </mousebind>
       <mousebind button="Left" action="DoubleClick">
@@ -931,7 +1064,7 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
           <query identifier="lxqt-sudo" />
           <query identifier="ssh-askpass*" />
           <then><action name="None" /></then>
-          <else><action name="ToggleMaximize" /></else>
+          <else><action name="Execute" command="/opt/pi5-touch-home/window-size.sh" /></else>
         </action>
       </mousebind>
     </context>
@@ -976,7 +1109,7 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
             <action name="If">
               <query identifier="waydroid*" />
               <then><action name="Execute" command="python3 /opt/pi5-touch-home/fullscreen_watch.py toggle" /></then>
-              <else><action name="ToggleFullscreen" /></else>
+              <else><action name="Execute" command="/opt/pi5-touch-home/window-size.sh full" /></else>
             </action>
           </else>
         </action>
@@ -999,7 +1132,7 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
           <query identifier="lxqt-sudo" />
           <query identifier="ssh-askpass*" />
           <then><action name="None" /></then>
-          <else><action name="Execute" command="python3 /opt/pi5-touch-home/splitter.py split" /></else>
+          <else><action name="Execute" command="/opt/pi5-touch-home/window-size.sh split" /></else>
         </action>
       </mousebind>
     </context>
@@ -1043,7 +1176,7 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
           <query identifier="lxqt-sudo" />
           <query identifier="ssh-askpass*" />
           <then><action name="None" /></then>
-          <else><action name="ToggleMaximize" /></else>
+          <else><action name="Execute" command="/opt/pi5-touch-home/window-size.sh" /></else>
         </action>
       </mousebind>
     </context>
@@ -1056,13 +1189,19 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
 
   <windowRules>
     <!-- Tablet-szerűen minden normál app teljes méretben nyílik (párbeszédablak nem); az
-         Android ablak méretét az android.py kezeli (fekvő / álló), azt ez nem érinti -->
+         Android ablak méretét az android.py kezeli (fekvő / álló), azt ez nem érinti. Előtte megkapja a kisebb méretét:
+         a ResizeRelative a helyén hagyja, csak kiveszi a régióból, így a Maximize ezt tárolja el. A labwc a három lépésről
+         egyetlen méretet küld az appnak, a kis ablak nem villan fel; a teljes képernyőn nyíló appra egyik sem hat -->
     <windowRule identifier="*" type="normal">
       <action name="If">
         <query identifier="waydroid*" />
         <query identifier="io.pi5touchhome.Launcher" />
         <query identifier="io.pi5touchhome.Splitter" />
-        <else><action name="Maximize" /></else>
+        <else>
+          <action name="SnapToRegion" region="pth-small" />
+          <action name="ResizeRelative" left="0" right="0" top="0" bottom="0" />
+          <action name="Maximize" />
+        </else>
       </action>
     </windowRule>
     <!-- Az osztó (splitter.py): skipTaskbar nélkül, mert a labwc azt a foreign-toplevel
@@ -1102,7 +1241,7 @@ chmod 644 "$APP/labwc/rc.xml.new"
 mv -f "$APP/labwc/rc.xml.new" "$APP/labwc/rc.xml"
 
 # ---------------------------------------------------------------------
-log "Alsó navigációs sáv (waybar)"
+log "Tartalék alsó sáv (waybar)"
 put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
 {
   "layer": "top",
@@ -1123,9 +1262,6 @@ put_file "$APP/waybar/config.jsonc" 644 <<'EOF'
   "custom/kb":       { "exec": "trap '' USR1; exec python3 /opt/pi5-touch-home/waybar_nav.py watch kb",
                        "return-type": "json", "format": "{}", "restart-interval": 1, "tooltip": false,
                        "on-click": "/opt/pi5-touch-home/osk-toggle.sh" },
-  "custom/close":    { "exec": "trap '' USR1; exec python3 /opt/pi5-touch-home/waybar_nav.py watch close",
-                       "return-type": "json", "format": "{}", "restart-interval": 1, "tooltip": false,
-                       "on-click": "python3 /opt/pi5-touch-home/nav.py close --source waybar" },
   "custom/quick":    { "exec": "trap '' USR1; exec python3 /opt/pi5-touch-home/waybar_nav.py watch quick",
                        "return-type": "json", "format": "{}", "restart-interval": 1, "tooltip": false,
                        "on-click": "python3 /opt/pi5-touch-home/waybar_nav.py quick-settings" }

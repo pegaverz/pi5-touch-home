@@ -74,28 +74,9 @@ class BackTest(RuntimeCase):
             f.write("[]")
         self.assertFalse(waybar_nav.read_osk_state()["open"])
 
-    def test_late_touch_on_the_app_x_is_ignored(self):
-        def closed(source="waybar"):
-            with mock.patch.object(nav.pth_toplevels, "front_window", return_value=(APP[0], "")), \
-                    mock.patch.object(nav.pth_toplevels, "list_windows", return_value=APP), \
-                    mock.patch.object(nav.pth_toplevels, "close_window", return_value=True) as cl, \
-                    mock.patch.dict(os.environ, {"PTH_TEST": "1"}):
-                nav.close_active(source=source)
-            return cl.called
-        osk_proxy.write_osk_state(True, 240)
-        self.assertFalse(closed())
-        self.assertTrue(closed("titlebar"), "az ablak saját fejléce nem változik")
-        osk_proxy.write_osk_state(False, closed_at=time.monotonic())
-        self.assertFalse(closed())
-        osk_proxy.write_osk_state(False, closed_at=time.monotonic() - 0.6)
-        self.assertTrue(closed())
-
-
 class BarTest(RuntimeCase):
-    def _payloads(self, now=None):
-        osk = waybar_nav.read_osk_state()
-        return (waybar_nav.module_payload("kb", {}, [], osk)["class"],
-                waybar_nav.module_payload("close", {}, APP, osk, now)["class"])
+    def _kb(self):
+        return waybar_nav.module_payload("kb", {}, waybar_nav.read_osk_state())["class"]
 
     def test_every_open_and_close_path(self):
         """Az ikon a valódi állapotot követi, akárki zárja vagy nyitja a billentyűzetet."""
@@ -105,31 +86,7 @@ class BarTest(RuntimeCase):
                 for t, st in ((10.0, "SUPPRESSED"), (11.0, first), (12.0, last)):
                     bar.update(st in OPEN_STATES, t)
                     osk_proxy.write_osk_state(st != "IDLE", 240, is_open=bar.open, closed_at=bar.closed_at)
-                    want = ("open", "hidden") if st in OPEN_STATES else ("inactive", None)
-                    kb, x = self._payloads(now=t)
-                    self.assertEqual(kb, want[0], (first, last, st))
-                    if want[1]:
-                        self.assertEqual(x, want[1])
-                self.assertEqual(self._payloads(now=12.0)[1], "hidden", "épp becsukódott")
-                self.assertEqual(self._payloads(now=12.49)[1], "hidden")
-                self.assertEqual(self._payloads(now=12.51)[1], "visible")
-
-    def test_never_opened_keyboard_does_not_hide_the_app_x(self):
-        osk_proxy.write_osk_state(False)
-        self.assertEqual(self._payloads(), ("inactive", "visible"))
-        self.assertEqual(waybar_nav.module_payload("close", {}, [], None)["class"], "hidden")
-
-    def test_wait_right_at_the_closing(self):
-        def wait(closed_at, now=100.0):
-            return waybar_nav.app_x_wait({"open": False, "closed_at": closed_at}, now)
-        self.assertEqual(wait(100.0), waybar_nav.APP_X_RETURN_S)
-        self.assertEqual(wait(100.0004), waybar_nav.APP_X_RETURN_S, "kerekítés miatt sem jön vissza azonnal")
-        self.assertAlmostEqual(wait(99.8), 0.3)
-        self.assertEqual((wait(99.5), wait(0.0), wait(5000.0)), (0.0, 0.0, 0.0))
-        self.assertIsNone(waybar_nav.app_x_wait({"open": True}))
-        t = time.monotonic()
-        osk_proxy.write_osk_state(False, closed_at=t)
-        self.assertEqual(waybar_nav.read_osk_state()["closed_at"], t, "a kiírás nem kerekít")
+                    self.assertEqual(self._kb(), "open" if st in OPEN_STATES else "inactive", (first, last, st))
 
     def test_layout_switch_keeps_the_x(self):
         bar = osk_proxy.BarState()
@@ -197,51 +154,31 @@ class BarTest(RuntimeCase):
         an._disconnect()
         self.assertIsNone(an.guard_size)
 
-    def test_neighbours_do_not_move(self):
-        """Az app X-e a sáv belső szélén van: eltűnésekor a külső gombok a helyükön maradnak."""
-        for align in ("left", "center", "right"):
-            c = design.build_waybar_config(2 / 3, align, bar_close=True)
-            side = c["modules-left"] if align == "right" else c["modules-right"]
-            inner = side[-1] if align == "right" else side[0]
-            self.assertEqual(inner, "custom/close", align)
+    def test_keyboard_button_shows_that_it_closes(self):
         for theme in ("light", "dark"):
             css = design.build_waybar_css(2 / 3, theme)
             self.assertIn("#custom-kb.open", css)
-            self.assertIn("nav_kb_close.svg", css)
+            self.assertIn("nav_keyboard_hide.svg", css)
 
     @unittest.skipIf(os.name == "nt", "SIGUSR1 csak Linuxon")
-    def test_live_watchers_follow_the_signal_and_the_x_returns_late(self):
-        """A valódi waybar_nav.py watch folyamatok: jelzésre váltanak, az X magától, késve jön vissza."""
-        env = dict(os.environ, PTH_TEST_TOPLEVELS="chromium|x|active")
+    def test_live_watcher_follows_the_signal(self):
+        """A valódi waybar_nav.py watch folyamat jelzésre vált."""
+        env = dict(os.environ)
         env.pop("WAYLAND_DISPLAY", None)
-        procs = {}
-        for kind in ("kb", "close"):
-            procs[kind] = subprocess.Popen(
-                [sys.executable, os.path.join(_helpers.SRC, "waybar_nav.py"), "watch", kind],
-                stdout=subprocess.PIPE, env=env)
-            self.addCleanup(procs[kind].stdout.close)
-            self.addCleanup(procs[kind].wait)
-            self.addCleanup(procs[kind].kill)
+        proc = subprocess.Popen([sys.executable, os.path.join(_helpers.SRC, "waybar_nav.py"), "watch", "kb"], stdout=subprocess.PIPE, env=env)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
 
-        def nxt(kind, timeout=8.0):
-            if not select.select([procs[kind].stdout], [], [], timeout)[0]:
-                return None
-            return json.loads(procs[kind].stdout.readline())["class"]
+        def nxt(timeout=8.0):
+            return json.loads(proc.stdout.readline())["class"] if select.select([proc.stdout], [], [], timeout)[0] else None
 
-        def tell(**kw):
-            osk_proxy.write_osk_state(**kw)
-            for p in procs.values():
-                p.send_signal(signal.SIGUSR1)
-
-        self.assertEqual((nxt("kb"), nxt("close")), ("inactive", "visible"))
-        tell(shown=True, kb_h=240)
-        self.assertEqual((nxt("kb"), nxt("close")), ("open", "hidden"))
-        t0 = time.monotonic()
-        tell(shown=True, kb_h=240, is_open=False, closed_at=t0)
-        self.assertEqual(nxt("kb"), "inactive")
-        self.assertEqual(nxt("close"), "visible")
-        self.assertGreaterEqual(time.monotonic() - t0, waybar_nav.APP_X_RETURN_S - 0.01)
-        self.assertLess(time.monotonic() - t0, waybar_nav.APP_X_RETURN_S + 1.0)
+        self.assertEqual(nxt(), "inactive")
+        for state, want in (({"shown": True, "kb_h": 240}, "open"),
+                            ({"shown": True, "kb_h": 240, "is_open": False, "closed_at": time.monotonic()}, "inactive")):
+            osk_proxy.write_osk_state(**state)
+            proc.send_signal(signal.SIGUSR1)
+            self.assertEqual(nxt(), want)
 
 
 class VariantChoiceTest(unittest.TestCase):

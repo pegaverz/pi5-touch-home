@@ -142,7 +142,9 @@ class PlaceCategory:
             for e in (self.e_name, self.e_lat, self.e_lon):
                 ds.disarm_entry(e)
             self.m.set_osk_visible(False)
-        if self.nav.current() == "root":
+
+    def on_return(self, page):
+        if page == "root":
             self._refresh_root()
 
     def tick(self):
@@ -211,8 +213,7 @@ class PlaceCategory:
         self.e_name.set_text(name)
         self.e_lat.set_text(_coord(lat))
         self.e_lon.set_text(_coord(lon))
-        ha = (self.m.SETTINGS.get("home_assistant_url") or locate.DEFAULT_HA).rstrip("/")
-        self.ask_ha.set_subtitle(f"Az otthon helye innen: {ha}")
+        self.ask_ha.set_subtitle(f"Az otthon helye innen: {pth_settings.ha_url(self.m.SETTINGS)}")
         self.place_page.set_status(f"Most: {name}")
 
     def _save_location(self, name, lat, lon, msg, manual=False):
@@ -224,6 +225,11 @@ class PlaceCategory:
         self.app._recolor()
         self._refresh_place()
         self.place_page.set_status(msg)
+        self._changed()
+
+    def _changed(self):
+        """A hely vagy az időzóna megváltozott (akár már a visszalépés után): a látszó lap és a bal sáv is kövesse."""
+        self.on_return(self.nav.current())
         self.f.refresh_rail()
 
     def _on_place_picked(self, name, lat, lon, tz, source):
@@ -248,7 +254,7 @@ class PlaceCategory:
         self._asking = True
         self.ask_ha_btn.set_sensitive(False)
         self.place_page.set_busy(True, "Lekérdezés: Home Assistant…")
-        url = self.m.SETTINGS.get("home_assistant_url") or locate.DEFAULT_HA
+        url = pth_settings.ha_url(self.m.SETTINGS)
 
         def done(res):
             self._asking = False
@@ -296,12 +302,14 @@ class PlaceCategory:
         say(f"Időzóna beállítása: {tz}…")
         if self.nav.current() == "idozona":
             self._refresh_tz()
+        self._changed()
 
         def done(rc, _o, err):
             if rc == 0:
                 os.environ["TZ"] = tz
                 if hasattr(time, "tzset"):
                     time.tzset()
+                self.app._tell_bar_look()
                 self.app._tick()
                 self.app._recolor()
                 say(f"Időzóna beállítva: {tz}")
@@ -310,5 +318,5 @@ class PlaceCategory:
                 say("Időzóna mentve, rendszerhiba: " + (e[-1] if e else "nincs jogosultság"))
             if self.nav.current() == "idozona":
                 self._refresh_tz()
-            self.f.refresh_rail()
+            self._changed()
         self.m.run_async(self.m.root_cmd("timezone", tz), done, 10)

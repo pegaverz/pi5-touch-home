@@ -128,6 +128,7 @@ printf '%s\\n' "$HERE_SRC" > "{posix(self.opt)}/source-dir"
     def installed_ver(self):
         return read(os.path.join(self.opt, "VERSION")).split()[0]
 
+    @_helpers.posix_only("a Git Bashben nincs flock")
     def test_branch_ancestry_and_no_downgrade(self):
         # 1. Upgrade v0.1.0 -> v0.2.0 on main: OK
         rc, _out, err = self.run_upd("stable", "v0.2.0")
@@ -192,6 +193,7 @@ class TestK3AndA2AndM7(unittest.TestCase):
             self.assertIn('realpath -e -- "$H"', txt, rel)
             self.assertIn('[ "$U" != "root" ]', txt, rel)
 
+    @_helpers.needs_symlink
     def test_k3_ssh_user_home_rejects_root_and_symlink(self):
         d = tempfile.mkdtemp(prefix="pth-k3-")
         self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
@@ -227,6 +229,7 @@ echo "OK"
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), "OK")
 
+    @_helpers.needs_symlink
     def test_m7_tiles_sync_rejects_symlink_settings_and_applications(self):
         d = tempfile.mkdtemp(prefix="pth-m7-")
         self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
@@ -313,6 +316,7 @@ class TestM8SmbHardening(unittest.TestCase):
         self.sb.add_bin("smbpasswd", "#!/bin/sh\ncat >/dev/null 2>&1 || true\nexit 0\n")
         self.sb.add_bin("testparm", "#!/bin/sh\nexit 0\n")
 
+    @_helpers.needs_symlink
     def test_rejects_symlink_library(self):
         evil = os.path.join(self.tmp, "evil")
         os.makedirs(evil)
@@ -444,21 +448,25 @@ class TestKO1AndKO13(unittest.TestCase):
         self.assertEqual(sb.run("speaker-fw", "on", "08124")[0], 64)
         self.assertEqual(sb.run("android-window", "apply", "Waydroid", "landscape", "0800", "600")[0], 64)
 
-    def test_ko13_fan_pwm_write_error_restores_policy_and_empty_cur_state(self):
+    def test_ko13_fan_pwm_write_error_restores_mode_and_empty_cur_state(self):
         d = tempfile.mkdtemp(prefix="pth-ko13-")
         self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
         write(os.path.join(d, "hwmon", "hwmon1", "name"), "pwmfan\n")
         pwm = os.path.join(d, "hwmon", "hwmon1", "pwm1")
         write(pwm, "0\n")
-        write(os.path.join(d, "tz", "available_policies"), "step_wise user_space\n")
-        pol = os.path.join(d, "tz", "policy")
-        write(pol, "step_wise\n")
+        mode = os.path.join(d, "tz", "mode")
+        write(mode, "enabled\n")
+        write(os.path.join(d, "tz", "temp"), "61000\n")
+        for idx, t_mc in ((1, 50000), (2, 60000), (3, 67500), (4, 75000)):
+            write(os.path.join(d, "tz", f"trip_point_{idx}_type"), "active\n")
+            write(os.path.join(d, "tz", f"trip_point_{idx}_temp"), f"{t_mc}\n")
         cdev = os.path.join(d, "cdev", "cooling_device0")
         write(os.path.join(cdev, "type"), "pwm-fan\n")
         write(os.path.join(cdev, "cur_state"), "\n")  # üres cur_state
+        write(os.path.join(cdev, "max_state"), "4\n")
 
         sb = _helpers.RootSandbox(
-            subs={"TZ": posix(os.path.join(d, "tz")), "SAVED": posix(os.path.join(d, "saved"))},
+            subs={"TZ": posix(os.path.join(d, "tz"))},
             raw=[
                 ("/sys/class/hwmon/hwmon*", posix(os.path.join(d, "hwmon")) + "/hwmon*"),
                 ("/sys/class/thermal/cooling_device*", posix(os.path.join(d, "cdev")) + "/cooling_device*"),
@@ -466,11 +474,12 @@ class TestKO1AndKO13(unittest.TestCase):
         )
         self.addCleanup(sb.cleanup)
 
-        # 1. fan auto üres cur_state mellett is hibátlanul visszaállítja a policy-t
-        write(pol, "user_space\n")
+        # 1. fan auto üres cur_state mellett is hibátlanul visszaállítja a mode-ot és a fokozatot
+        write(mode, "disabled\n")
         rc, _o, err = sb.run("fan", "auto")
         self.assertEqual(rc, 0, err)
-        self.assertEqual(read(pol).strip(), "step_wise")
+        self.assertEqual(read(mode).strip(), "enabled")
+        self.assertEqual(read(os.path.join(cdev, "cur_state")).strip(), "2")
 
         # 2. Nem írható pwm1 (csak nem-root folyamatban tesztelhető chmod 0444-gyel)
         if os.geteuid() != 0:
@@ -479,7 +488,7 @@ class TestKO1AndKO13(unittest.TestCase):
             rc, _o, err = sb.run("fan", "50")
             self.assertEqual(rc, 2)
             self.assertIn("visszaállítva", err)
-            self.assertEqual(read(pol).strip(), "step_wise", "pwm1 hiba után nem maradhat user_space-ben")
+            self.assertEqual(read(mode).strip(), "enabled", "pwm1 hiba után nem maradhat kikapcsolva a hőzóna")
 
 
 @needs_bash

@@ -9,19 +9,30 @@ viszont nem kapja meg őket (gtk4-layer-shell OVERLAY, exclusive_zone=-1, Keyboa
   nyissa ki az oldalsó menüjét, és a kéthasábos appban ne a bal hasáb kapja meg a fókuszt (onnan a
   Vissza hatástalan). Nyitott Android-billentyűzetnél csak annak a tetejéig: az app az érintésre maga
   csukná be a billentyűzetet, és a Vissza már az oldalról lépne el.
+- teljes méretű linuxos ablaknál a fejléc címe fölött, vékonyan: a felső szélről lehúzott ujj ne rántsa el az
+  ablakot a fejlécénél fogva. A csík alatt a cím húzható, a fejléc gombjait nem takarja.
 A saját billentyűzet alatt csak a felső csík marad: a két oldalon akkor az osk_proxy csíkjai állnak.
+
+Gesztusok módban (`nav_mode.py`) a két szélen mindig van egy pár képpontos csík az egérnek (VNC): onnan befelé húzva Vissza.
+Az ujj mozdulatát továbbra is a lisgd látja, a csíkok az érintésre nem csinálnak semmit.
 
 Teljes képernyőn az alsó csík legalsó sorára vitt egér (VNC) is kilép (`nav.py edge-mouse`); érintésre
 (`TOUCHSCREEN`) ez nem történik meg. Csík csak ezekben az állapotokban van.
 """
+import math
 import os
+import threading
 import time
 
+import bar_touch as pth_bar_touch
 import design as pth_design
+import edge_glow as pth_edge_glow
 import event_log as pth_event_log
 import fullscreen_watch as pth_fs
+import nav as pth_nav
 import settings as pth_settings
 import toplevels as pth_toplevels
+import waybar_nav as pth_waybar_nav
 
 try:
     import gi
@@ -43,7 +54,8 @@ except Exception:  # pragma: no cover - unit tesztek GTK nélkül
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TRIGGER_COOLDOWN_S = 0.8
-MOUSE_PX = 2      # az alsó csíknak ennyi sora lépteti ki az egeret
+TITLE_DP = 12     # a címsor fölötti csík
+MOUSE_PX = 2      # az alsó csíknak ennyi sora lépteti ki az egeret, és ilyen széles a két szélen az egér Vissza-csíkja
 
 
 def has_fullscreen_window(windows):
@@ -61,16 +73,31 @@ def has_fullscreen_window(windows):
 SIDES = ("left", "right")
 
 
-def wanted_strips(windows, sw, sh, bar_h, dock_h, ime_top=0, own_osk=False):
-    """A kellő csíkok: {szél: (vastagság, felső hely, magasság)}; a magasság None: a teljes él."""
+def wanted_strips(windows, sw, sh, bar_h, dock_h, ime_top=0, own_osk=False, title=None):
+    """A kellő csíkok: {szél: (vastagság, felső hely, magasság)}; a magasság None: a teljes él. `title`: a teljes méretű
+    ablak címe fölötti csík (vastagság, bal hely, jobb hely)."""
     w = pth_toplevels.edge_guard_width(sw)
     if has_fullscreen_window(windows):
         return dict.fromkeys(("top",) if own_osk else (*SIDES, "top", "bottom"), (w, 0, None))
     front = pth_toplevels.active_window(windows)
-    if own_osk or not front or not pth_toplevels.is_android_app_id(front.get("app_id")):
+    if own_osk or not front:
         return {}
+    if not pth_toplevels.is_android_app_id(front.get("app_id")):
+        return {"title": title} if title and front.get("maximized") else {}
     # Osztott nézetben Android-app nem lehet, ezért mindkét szél az övé
     return dict.fromkeys(SIDES, (w, bar_h, (ime_top if bar_h < ime_top < sh else sh - dock_h) - bar_h))
+
+
+def with_mouse_strips(strips, sh, dock_h):
+    """A két szél keskeny csíkja az egérnek ott, ahol amúgy nincs csík."""
+    full = "bottom" in strips
+    return {**{side: (MOUSE_PX, 0, None if full else sh - dock_h) for side in SIDES}, **strips}
+
+
+def mouse_back(side, dx, dy, k=1.0):
+    """Vissza-e az egér húzása a `side` szélről; ugyanaz az út és dőlés, mint ujjal. `k`: egy egység képpontban."""
+    inward = dx if side == "left" else -dx
+    return inward >= pth_bar_touch.GESTURE_MIN * k and abs(math.degrees(math.atan2(dy, inward))) <= pth_edge_glow.GESTURE_DEG
 
 
 def is_mouse_device(device):
@@ -85,6 +112,8 @@ def is_mouse_device(device):
 
 class FullscreenEdgeWatch:
     """0% CPU-s Wayland- és állapotfájl-figyelő + a szélső csíkok."""
+
+    _over = _made_over = None       # ami a csíkok fölé nyílhat; változásakor a csíkok újra legfelülre kerülnek
 
     def __init__(self, launcher):
         self.app = launcher
@@ -110,23 +139,40 @@ class FullscreenEdgeWatch:
         except GLib.Error:
             self._monitor = None
 
+    def _make_title_strip(self, thick, left, right):
+        win = self._new_strip(LS.Layer.TOP)
+        for e, margin in (("top", 0), ("left", left), ("right", right)):
+            LS.set_anchor(win, getattr(LS.Edge, e.upper()), True)
+            LS.set_margin(win, getattr(LS.Edge, e.upper()), margin)
+        win.set_child(Gtk.Box(height_request=thick, hexpand=True))
+        win.set_visible(True)
+        return win
+
+    def _new_strip(self, layer):
+        win = Gtk.Window(application=self.app, decorated=False, css_classes=["ds", "ds-edge-win"])
+        LS.init_for_window(win)
+        LS.set_layer(win, layer)
+        LS.set_exclusive_zone(win, -1)
+        LS.set_keyboard_mode(win, LS.KeyboardMode.NONE)
+        LS.set_namespace(win, "pi5-touch-home-fs-edge")
+        return win
+
     def _make_strip(self, edge, thick, top, height):
         """Friss, láthatatlan csík. Minden bekapcsoláskor új: ha a régit a mutató alatt rejtettük el,
         a GTK a következő megjelenéskor nem ad belépési / mozgási eseményt."""
-        win = Gtk.Window(application=self.app, decorated=False, css_classes=["ds", "ds-edge-win"])
-        LS.init_for_window(win)
-        LS.set_layer(win, LS.Layer.OVERLAY)
+        win = self._new_strip(LS.Layer.OVERLAY)
         ends = SIDES if edge in ("top", "bottom") else (("top",) if height else ("top", "bottom"))
         for e in (edge, *ends):
             LS.set_anchor(win, getattr(LS.Edge, e.upper()), True)
         LS.set_margin(win, LS.Edge.TOP, top)
-        LS.set_exclusive_zone(win, -1)
-        LS.set_keyboard_mode(win, LS.KeyboardMode.NONE)
-        LS.set_namespace(win, "pi5-touch-home-fs-edge")
         if edge in SIDES:
             win.set_child(Gtk.Box(width_request=thick, height_request=height or -1, vexpand=not height))
         else:
             win.set_child(Gtk.Box(height_request=thick, hexpand=True))
+        if edge in SIDES and self._mouse_mode():
+            drag = Gtk.GestureDrag(button=1)
+            drag.connect("drag-end", self._on_mouse_drag, edge)
+            win.add_controller(drag)
         if edge == "bottom":
             motion = Gtk.EventControllerMotion()
             motion.connect("enter", self._on_pointer, thick)
@@ -142,23 +188,56 @@ class FullscreenEdgeWatch:
             geo = Gdk.Display.get_default().get_monitors().get_item(0).get_geometry()
         except AttributeError:
             return          # a kijelző épp nincs meg (pl. felbontásváltás közben)
-        self._show(wanted_strips(
+        m = pth_design.wm_metrics(pth_ds.current_ui_scale())
+        slot = m["btn_w"] + m["gap"]
+        want = wanted_strips(
             self._cli.snapshot(), geo.width, geo.height,
             pth_ds.dp(pth_design.SIZE["wm_bar"]), pth_ds.dp(pth_design.SIZE["wb_height"]),
             pth_fs.read_state()["ime_top"], own_osk=bool(getattr(self.app, "_osk_visible", False)),
-        ))
+            title=(pth_ds.dp(TITLE_DP), m["pad_x"] + slot, m["pad_x"] + 6 * slot),
+        )
+        self._over = None
+        if self._mouse_mode():
+            want = with_mouse_strips(want, geo.height, pth_ds.dp(pth_design.SIZE["wb_height"]))
+            self._over = self._overlays()
+        self._show(want)
+
+    def _mouse_mode(self):
+        nav = getattr(self.app, "nav_mode", None)
+        return nav is not None and nav.on is True
+
+    def _overlays(self):
+        """Mi van most a csíkok fölött: a később nyíló panel eltakarná őket az egér elől."""
+        opened = [n for n in ("app_switcher", "quick_settings", "home_panel", "apps_panel")
+                  if getattr(self.app, n, None) is not None and getattr(self.app, n).is_visible()]
+        return (*opened, bool(getattr(self.app, "_osk_visible", False)))
+
+    def restack(self):
+        """Panel nyílt vagy csukódott: az egér csíkjai újra fölé kerülnek. Csak Gesztusok módban van dolga."""
+        if self._cli is not None and self._mouse_mode() and self._overlays() != self._made_over:
+            GLib.idle_add(lambda: (self.sync(), False)[1])
+
+    def _on_mouse_drag(self, gesture, dx, dy, side):
+        if not is_mouse_device(gesture.get_current_event_device()):
+            return
+        try:
+            k = Gdk.Display.get_default().get_monitors().get_item(0).get_geometry().height / 720.0
+        except AttributeError:
+            return
+        if mouse_back(side, dx, dy, k) and not pth_waybar_nav.frame_swallows_touch() and not pth_edge_glow.clean_locked():
+            threading.Thread(target=pth_nav.go_back, kwargs={"source": "mouse"}, name="mouse-back", daemon=True).start()
 
     def _show(self, want):
-        if want == self._want:
+        if want == self._want and self._over == self._made_over:
             return
-        self._want = want
+        self._want, self._made_over = want, self._over
         old, self.strips = self.strips, {}
         for win in old.values():
             win.set_visible(False)
             win.destroy()
         for edge, spec in want.items():
             try:
-                self.strips[edge] = self._make_strip(edge, *spec)
+                self.strips[edge] = self._make_title_strip(*spec) if edge == "title" else self._make_strip(edge, *spec)
             except Exception:
                 pth_event_log.log_event("ui", "edge_guard", "fullscreen_edge", ok=False, edge=edge)
 

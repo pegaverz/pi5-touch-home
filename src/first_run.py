@@ -31,6 +31,8 @@ from gi.repository import GLib, Gtk  # noqa: E402
 
 import design  # noqa: E402
 import ds  # noqa: E402
+import ha_service  # noqa: E402
+import ha_store  # noqa: E402
 import locate  # noqa: E402
 import place_search  # noqa: E402
 import settings as pth_settings  # noqa: E402
@@ -51,7 +53,7 @@ STEP_TITLES = {
 def should_show_first_run(cfg):
     if os.environ.get("PI5TH_FIRST_RUN") == "1" or os.environ.get("PTH_FIRST_RUN") == "1":
         return True
-    if os.environ.get("PTH_DEMO_PAGE") or os.environ.get("PTH_DEMO_POWER") or os.environ.get("PTH_DEMO_LONGPRESS"):
+    if os.environ.get("PTH_DEMO_PAGE") or os.environ.get("PTH_DEMO_LONGPRESS"):
         return False
     return not bool(cfg.get("setup_done", False))
 
@@ -100,7 +102,9 @@ class FirstRunWizard:
         rail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-rail"],
                        width_request=ds.dp(S["rail"]))
         rail.set_hexpand(False)
-        head = Gtk.Box(css_classes=["ds-rail-head"])
+        head = Gtk.Box(spacing=ds.dp(12), css_classes=["ds-rail-head"])
+        self.logo = ds.Logo(32)
+        head.append(self.logo.widget)
         head.append(ds.label("Első indítás", ("ds-rail-title",), valign=Gtk.Align.CENTER,
                              ellipsize=False))
         rail.append(head)
@@ -134,22 +138,27 @@ class FirstRunWizard:
 
     def set_theme(self, theme):
         """A launcher _recolor-ja hívja (ugyanaz a téma, mint a Beállításoké)."""
-        if theme == self.theme:
+        if theme != self.theme:
+            if self.theme:
+                self.page.remove_css_class(f"ds-{self.theme}")
+            self.theme = theme
+            self.page.add_css_class(f"ds-{theme}")
+        self.paint_logo()
+
+    def paint_logo(self):
+        if self.theme is None or getattr(self, "logo", None) is None:
             return
-        if self.theme:
-            self.page.remove_css_class(f"ds-{self.theme}")
-        self.theme = theme
-        self.page.add_css_class(f"ds-{theme}")
+        pal = design.palette(self.theme)
+        self.logo.set_colors(pal["fg"], pal["on"])
 
     def _build_rail_items(self):
         ds.clear_box(self.rail_list)
         self.rail_items = []
         for i, (_key, title) in enumerate(self.steps):
             b = Gtk.Button(css_classes=["ds-rail-item"])
-            hb = Gtk.Box(spacing=ds.dp(12))
-            hb.append(Gtk.Box(css_classes=["ds-rail-bar"], valign=Gtk.Align.FILL))
+            hb = Gtk.Box()
             vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=ds.dp(2), hexpand=True,
-                         valign=Gtk.Align.CENTER, margin_start=ds.dp(6))
+                         valign=Gtk.Align.CENTER)
             vb.append(ds.label(title, ("ds-rail-name",)))
             sub = ds.label("", ("ds-rail-sum",))
             vb.append(sub)
@@ -234,7 +243,7 @@ class FirstRunWizard:
         if gen != self._start_gen:
             return False    # közben újraindították: az elavult eredményt eldobjuk
         keys = ([] if has_net else ["wifi"]) + ["location", "ha", "tiles", "power"]
-        self.steps = [(k, STEP_TITLES[k]) for k in keys]
+        self.steps = [(k, "Appok az alsó sávon" if k == "tiles" and self.app.dock.on else STEP_TITLES[k]) for k in keys]
         self._build_rail_items()
 
         env_step = os.environ.get("PI5TH_FIRST_RUN_STEP")
@@ -279,11 +288,8 @@ class FirstRunWizard:
         if key == "location":
             pass  # a közös PlaceSearchWidget azonnal frissíti a draft["location"] / draft["timezone"] értéket
         elif key == "ha" and hasattr(self, "fr_ha_url"):
-            url = self.fr_ha_url.get_text().strip().rstrip("/")
-            if url and not url.startswith(("http://", "https://")):
-                url = "http://" + url
-            if url:
-                self.draft["home_assistant_url"] = url
+            self.draft["home_assistant_url"] = (ha_store.normalize_address(self.fr_ha_url.get_text())
+                                                or pth_settings.ha_url(self.draft))
 
     def _render_step(self):
         key, title = self.steps[self.step_idx]
@@ -409,13 +415,14 @@ class FirstRunWizard:
             self._wifi_scroll_bounds(True)
             self.cur_page.set_section_visible(self.fr_pw_plate, True)
             self.cur_page.scroll_top()
-            self.fr_pw_entry.grab_focus()
+            ds.arm_entry(self.fr_pw_entry, self._osk)
         else:
             self._fr_wifi_connect(ssid, None)
 
     def _fr_pw_cancel(self):
         self._wifi_pw_ssid = None
         self.fr_pw_entry.set_text("")
+        ds.disarm_entry(self.fr_pw_entry)
         self.cur_page.set_section_visible(self.fr_pw_plate, False)
         self._wifi_note.set_visible(True)
         self._wifi_scroll_bounds(False)
@@ -485,15 +492,15 @@ class FirstRunWizard:
     # ---------- Home Assistant címe ----------
     def _render_ha(self, page):
         page.note("Ha használsz Home Assistantot a helyi hálózaton, add meg a címét. Ha nincs, "
-                  "hagyd ki: később a Beállítások › Kezdőlap alatt is beállítható.")
+                  "hagyd ki: később a Szolgáltatások › Home Assistant alatt is beállítható.")
         plate = page.section("Cím")
         self.fr_ha_url = ds.entry(locate.DEFAULT_HA,
-                                  str(self.draft.get("home_assistant_url") or locate.DEFAULT_HA),
+                                  pth_settings.ha_url(self.draft),
                                   purpose=Gtk.InputPurpose.URL)
         self.fr_ha_url.connect("activate", lambda *_: (self._osk(False),
                                                        self.cur_page.scroll.grab_focus()))
         plate.append(ds.entry_cell("A Home Assistant címe", self.fr_ha_url,
-                                   "Az Otthon csempe ezt a címet nyitja meg"))
+                                   "Az Otthon csempe és az eszközök közös címe"))
         self._watch(page, self.fr_ha_url)
 
         has_ha = any(t.get("id") == "home_assistant" and t.get("enabled", True)
@@ -512,7 +519,7 @@ class FirstRunWizard:
 
     # ---------- Kezdőlapi csempék ----------
     def _render_tiles(self, page):
-        page.note("Mely csempék legyenek a kezdőlapon? Legalább 1, legfeljebb "
+        page.note(f"Mely csempék legyenek {self.app.dock.where()}? Legalább 1, legfeljebb "
                   f"{pth_settings.MAX_TILES}; az „Összes” gomb mindig ott van. Később a "
                   "Beállítások › Kezdőlap alatt szerkesztheted vagy bővítheted őket.")
         self.fr_tiles_plate = page.section("Csempék")
@@ -529,7 +536,7 @@ class FirstRunWizard:
 
     def _fr_tiles_status(self):
         n = sum(1 for t in self.draft.get("tiles", []) if t.get("enabled", True))
-        self.say(f"{n} csempe a kezdőlapon")
+        self.say(f"{n} csempe {self.app.dock.where()}")
         self._paint_rail()
 
     def _fr_toggle_tile(self, idx, on):
@@ -594,6 +601,8 @@ class FirstRunWizard:
         self.m.SETTINGS.clear()
         self.m.SETTINGS.update(self.draft)
         pth_settings.save(self.m.SETTINGS)
+        if getattr(self.app, "ha", None) is not None:      # újra futtatva: a kapcsolat az új címmel menjen
+            ha_service.start(self.app, self.m.SETTINGS, getattr(self.m, "log_text", None))
 
         # Alkalmazás: időzóna, táp (ha nem gyári), hangszóró, csempék
         tz = self.draft.get("timezone", "Europe/Budapest")

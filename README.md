@@ -1,23 +1,35 @@
-# Pi5 Touch Home
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/logo/logo.svg">
+    <img src="docs/logo/logo.svg" alt="Pi5 Touch Home" width="120" height="120">
+  </picture>
+</p>
 
-Érintőkijelzőre tervezett, tablet-szerű kezdőlap és felület **Raspberry Pi 5** számítógépre (**Raspberry Pi OS Lite 64-bit / Debian 13 trixie** + Wayland / `labwc` + GTK4).
+<h1 align="center">Pi5 Touch Home</h1>
+
+<p align="center">
+  Érintőkijelzőre tervezett, tablet-szerű kezdőlap és felület <strong>Raspberry Pi 5</strong> számítógépre (<strong>Raspberry Pi OS Lite 64-bit / Debian 13 trixie</strong> + Wayland / <code>labwc</code> + GTK4).
+</p>
 
 ![Kezdőlap](docs/screenshots/kezdolap.png)
 ![Beállítások – Megjelenés](docs/screenshots/beallitasok.png)
 
 ## Fő funkciók
 
-- **Tablet-elrendezésű kezdőlap és finom animációk:** teljes képernyős, előre elmosott hátterek (beépített témák és saját fotók `~/Könyvtár/Képek` alól), nagy óra, időjárás- és időzítő üvegkártya, testreszabható alkalmazásdokk (`1–12` csempe; friss telepítésen az *Otthon*, az Android *YouTube* és a *Böngésző* alapcsempékkel, ahol a hiányzó Android/app esetén a csempe halványul és koppintásra rövid értesítést ad), felfelé húzással megnyíló kereshető *Összes app* oldal és kikapcsolható 60 FPS-es animációk (*Beállítások › Megjelenés › Animációk*).
+- **Widgetes Kezdőlap és élő égbolt:** a napszakot követő égbolt és dombok (valamint beépített hátterek és saját fotók a `~/Könyvtár/Képek` alól), ujjal rendezhető widgetrács (óra valódi nap- és holdállással, Home Assistant-időjárással és 12 órás / 5 napos előrejelzéssel), testreszabható appsor (`1–12` csempe, amely igény szerint az alsó sávra is áthelyezhető), és a Kezdőlapon felfelé húzással megnyíló kereshető *Összes app* panel.
+- **Otthon ablak (Home Assistant):** közvetlen kapcsolat a lakás eszközeivel bármelyik app fölött – Kedvencek, szobák, csoportok, valódi lámpaszínek, klíma, Hőmérséklet-oldal 6/12/24 órás görbével és kinti hőfokkal, valamint riasztások és égő lámpák száma az alsó sávon.
 - **Képkeret:** tétlenség után a `~/Könyvtár/Képek/Képkeret` mappa fotói (almappákkal) teljes képernyőn, órával és időjárással; érintésre eltűnik. Üres mappánál a beépített háttérképek mennek. Beállítás: *Beállítások › Megjelenés › Képkeret*.
 - **Négy méret:** Kicsi, Normál, Nagy és Extra nagy (*Beállítások › Kijelző*); a Kezdőlap, a böngésző, a Linux-appok és az Android szövege együtt változik.
 - **Képernyőkép gomb:** a Gyorsbeállításokból egy koppintás, a kép a `~/Könyvtár/Képek/Képernyőkép` mappába kerül.
-- **Két paneles Beállítások és rendszerszintű sötét mód:** világos / sötét / automatikus (napkelte–napnyugta) téma, amely szinkronizálódik a GTK-alkalmazásokkal, a Chromiummal és az Androiddal is.
-- **Központi navigáció, ablakpárok és tabletes Appváltó:** érintésre méretezett `44 dp`-s ablakfejléc, kétablakos osztott nézet áthúzható elválasztóval és megjegyzett ablakpárokkal, valódi teljes képernyő, vízszintes 16:9 kártyás Appváltó élő előnézetekkel, egységes indítókép és animált kilépési takaróréteg.
-- **Szélmozdulatok:** alulról felhúzva Kezdőlap, balról vagy jobbról behúzva Vissza, felülről lehúzva kilépés a teljes képernyőből.
-- **Koppintás-alapú magyar képernyő-billentyűzet (`squeekboard`):** csak szövegmezőre koppintásra vagy az alsó sáv gombjára nyílik meg, a kijelző kb. egyharmadát foglalja el. Bezárja a Vissza gomb, a billentyűzet lefelé nyila és az alsó sáv billentyűzet-gombja (nyitva X). Két kiosztás közül választhatsz: Széles vagy Középső (*Megjelenés › Billentyűzet*, vagy a billentyűzet-gomb hosszú nyomása).
-- **Gyorsbeállítások és takarítási zár:** alulról nyíló hangerő- és (támogatott kijelzőn) fényerő-csúszka, WiFi/Bluetooth/Némítás/Képernyőkép/Képkeret gyorsgombok, médialejátszó (*Most szól*) és 30 másodperces képernyő-takarítási zár.
+- **Két paneles Beállítások, öt szín és rendszerszintű sötét mód:** világos / sötét / automatikus (napkelte–napnyugta) téma és öt választható kiemelőszín (fekete-fehér, bordó, kobalt, petrol, szilva), amely szinkronizálódik a GTK-alkalmazásokkal, a Chromiummal, az alsó sávval, a billentyűzettel és az Androiddal is.
+- **Központi navigáció, mozgó ablakok és tabletes Appváltó:** érintésre méretezett `44 dp`-s ablakfejléc kisebb ablak gombbal (2/3 méret, megjegyzett hellyel), kétablakos osztott nézet áthúzható elválasztóval és megjegyzett ablakpárokkal, valódi teljes képernyő, vízszintes 16:9 kártyás Appváltó élő előnézetekkel és folyamatos ablakmozgásokkal.
+- **Saját alsó sáv (Gombok és Gesztusok):** külön folyamatban futó sáv Vissza, Kezdőlap, Appváltó, Összes app, billentyűzet és Otthon gombbal, a jobb szélén az idővel és a kapcsolatokkal. Az Összes app panel bármelyik app fölött kinyílik, keresővel és szűrővel. Két gombelrendezés (Gombok jobbra / Gombok balra), opcionális appsor a sávon, vagy **Gesztusok** mód gombok nélkül (*Megjelenés › Navigációs sáv*).
+- **Szélmozdulatok:** alulról felhúzva Kezdőlap, felhúzva és megállva Appváltó, balról vagy jobbról behúzva Vissza, felülről lehúzva kilépés a teljes képernyőből (egérrel / VNC-n is).
+- **Koppintás-alapú magyar képernyő-billentyűzet (`squeekboard`):** csak szövegmezőre koppintásra vagy az alsó sáv gombjára nyílik meg, a kijelző kb. egyharmadát foglalja el. Bezárja a Vissza gomb, a billentyűzet lefelé nyila és az alsó sáv billentyűzet-gombja (nyitva lefelé nyíllal). Két kiosztás közül választhatsz: Széles vagy Középső (*Megjelenés › Billentyűzet*, vagy a billentyűzet-gomb hosszú nyomása).
+- **Gyorsbeállítások és takarítási zár:** alulról nyíló panel felül médialejátszóval (*Most szól*), WiFi, Bluetooth, Időzítő (tekerhető dobokkal), Képernyőkép, Képkeret és 30 másodperces takarítási zár csempékkel, alatta hangerő- és (támogatott kijelzőn) fényerő-csúszkával, némítás- és sötétmód-gombbal, belső WiFi-, Bluetooth-, Időzítő-, Hang- és Megjelenés-lapokkal, valamint kikapcsoló menüvel és Beállítások gombbal.
 - **Fix Android-kijelző és több párhuzamos app (Waydroid):** az Android rögzített kijelzőmérettel fut a `44 dp`-s fejléc és az alsó sáv között; ha az app teljes képernyőre vált (pl. videónál), a rendszer követi, és a sávok simán kicsúsznak. Több párhuzamosan futó Android-app háttérben tartással, követhető letöltéssel és elakadás-figyeléssel, külön megerősített törléssel a *Beállítások › Android* oldalon, automatikus hálózat-ellenőrzéssel, biztonságos `~/Könyvtár` megosztással és alvó fagyasztással.
-- **Szolgáltatások és diagnosztika:** hálózati hangbemondás (`:8124`), SMB fájlmegosztás (`Könyvtár` – a **Beállítások › Szolgáltatások** oldalon kapcsolható be), önjavító VNC csak SSH-alagúton, SSH-kulcskezelés, beépített stabil/dev frissítő visszaállítással, biztonsági mód, valamint *Hibanapló mentése* a *Beállítások › Rendszer* menüben (`pi5-touch-home-events`).
+- **Szolgáltatások és diagnosztika:** hálózati hangbemondás képernyő-felirattal (`:8124`), SMB fájlmegosztás (`Könyvtár` – a **Beállítások › Szolgáltatások** oldalon kapcsolható be), önjavító VNC csak SSH-alagúton, SSH-kulcskezelés, beépített stabil/dev frissítő visszaállítással, biztonsági mód, valamint *Hibanapló mentése* a *Beállítások › Rendszer* menüben (`pi5-touch-home-events`).
 
 ---
 
@@ -110,7 +122,7 @@ Az első grafikus induláskor egy rövid varázsló végigvezet:
 5. táptípus és hálózati hangszóró-szolgáltatás beállítása.
 
 ### 7. Android (Waydroid) beállítása
-- Az Android letöltése, haladásának követése, indítása, leállítása, beállításai és törlése a **Beállítások › Android** oldalon érhetők el (megszakítással és újrapróbálással; törléskor a `~/Könyvtár`, a Chromium, a Linux-appok, a beállítások és a csempék megmaradnak). A jobb felső sarokban nyíló **Kikapcsolás menü** Android gombja szintén indítja/leállítja.
+- Az Android letöltése, haladásának követése, indítása, leállítása, beállításai és törlése a **Beállítások › Android** oldalon érhetők el (megszakítással és újrapróbálással; törléskor a `~/Könyvtár`, a Chromium, a Linux-appok, a beállítások és a csempék megmaradnak). A **Gyorsbeállítások** kikapcsoló menüjének Android gombja szintén indítja/leállítja.
 - Ha újraindítás után az Android még nincs befejezve, indítsd el egyszer a **Beállítások › Android** oldalról – az automatikus hangolás, a magyar nyelv és a `~/Könyvtár` megosztás magától beáll.
 - **Google Play tanúsítás (ha a Play Áruház „nem tanúsított eszköz” üzenetet ad):**
   1. Kérdezd le az Android GSF azonosítóját a Pi-n (elindított Waydroidnál):
@@ -127,7 +139,7 @@ Az első grafikus induláskor egy rövid varázsló végigvezet:
 - **Biztonsági mód:** ha a fő felület indításkor egymás után **3 alkalommal** leállna, automatikusan elindul a *Biztonságos mód*, ahonnan elérhető a *Frissítés*, az utolsó hibanapló, a *Normál mód újrapróbálása* és az *Újraindítás*.
 - **Vészhelyzeti frissítés és ellenőrzés SSH-n:**
   ```bash
-  sudo /opt/pi5-touch-home/pi5-touch-home-root app-update stable v0.6.2 "$USER"
+  sudo /opt/pi5-touch-home/pi5-touch-home-root app-update stable v0.7.0 "$USER"
   pi5-touch-home-check
   ```
   *(Fejlesztői csatornához: `sudo /opt/pi5-touch-home/pi5-touch-home-root app-update dev dev "$USER"`.)*

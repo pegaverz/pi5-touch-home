@@ -6,6 +6,8 @@ helyi hálózati TTS / hangfájl lejátszást fogad:
 
   GET  /status   {"status":"ok","state":"SPEAKER_READY" | "STATE_PLAYING_TTS" | "STATE_PAUSED"}
   POST /play     {"media_url": "...", "volume": 80, "expect_reply": false}
+                 nem kötelező: "text" (a képernyőre kiírandó szöveg), "title", "level" (info | normal |
+                 critical); a feliratot a Kezdőlap teszi ki (announce.py), a szöveg naplóba nem kerül
   POST /pause, /resume, /stop
   POST /volume   {"volume": 60}
   POST /listen   -> 403 (nincs mikrofon)
@@ -18,6 +20,8 @@ Bemondás alatt a többi hang (YouTube, rádió...) a beállítás szerint:
   "pause": a lejátszók (MPRIS: Chromium, mpv...) megállnak, utána folytatják;
            ha nincs megállítható lejátszó, a többi hang lehalkul.
   "duck":  minden más hang a duck_level százalékára halkul, utána visszaáll.
+A bemondás közben induló hang is lehalkul. A hangerők megjegyzése és visszaállítása a
+stream_volume.py dolga; a Kezdőlap is azt használja, így kikapcsolt szolgáltatásnál is visszaáll minden.
 
 Hangfájlt csak helyi címről fogad (privát IP, .local/.lan vagy egytagú név). Ha más néven
 érkezik a cím, azt az "allowed_hosts" listába kell írni. Loopback, link-local és multicast
@@ -25,7 +29,7 @@ cím soha nem fogadható el. A hangfájlt a szolgáltatás maga tölti le (minde
 lépés és a feloldott IP-cím is ellenőrizve), az mpv csak csövön kapja meg a hangot.
 
 Beállítás: ~/.config/pi5-touch-home/speaker.json
-  {"port": 8124, "token": "", "duck_mode": "pause", "duck_level": 10, "volume": 80, "allowed_hosts": []}
+  {"port": 8124, "token": "", "duck_mode": "pause", "duck_level": 50, "volume": 80, "allowed_hosts": []}
 Napló: journalctl --user -u pi5-touch-home-speaker -f
 Próbahang parancssorból (Home Assistant nélkül, a kiválasztott kimeneten, lehalkítással):
   python3 /opt/pi5-touch-home/speaker.py --test
@@ -41,6 +45,7 @@ import math
 import os
 import signal
 import re
+import select
 import socket
 import ssl
 import stat
@@ -55,16 +60,29 @@ import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urljoin, urlsplit
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import announce as pth_announce  # noqa: E402
+import announce_timing as pth_timing  # noqa: E402
+import stream_volume as pth_stream_volume  # noqa: E402
+
 CONFIG_PATH = os.environ.get("PTH_SPEAKER_CONFIG",
                              os.path.expanduser("~/.config/pi5-touch-home/speaker.json"))
 LAST_PLAY_PATH = os.environ.get("PTH_SPEAKER_LAST",
                                 os.path.expanduser("~/.cache/pi5-touch-home/speaker-last.json"))
 TEST_WAV = os.path.expanduser("~/.cache/pi5-touch-home/speaker-test-v1.wav")
+DUCK_LEVEL_MIN = 20
+DUCK_LEVEL_MAX = 80
+DUCK_LEVEL_DEFAULT = 50
+LEGACY_DUCK_LEVEL_DEFAULT = 10
+# Dinamikus beszéd-kiegyenlítés (~−12 LUFS) és csúcskorlátozó (−1,4 dBTP) az mpv-ben,
+# ~5 ms többletkéséssel, felirat-csúszás nélkül; a hangerő-csúszka ez után hat.
+SPEECH_AF = ("lavfi=[dynaudnorm=f=75:g=5:p=0.92:m=40:r=0.40:t=0.01,"
+             "alimiter=limit=0.85:attack=5:release=60:level=false]")
 DEFAULTS = {
     "port": 8124,
     "token": "",
     "duck_mode": "pause",
-    "duck_level": 10,
+    "duck_level": DUCK_LEVEL_DEFAULT,
     "volume": 80,
     "allowed_hosts": [],
     "tls_verify": None,
@@ -81,6 +99,9 @@ MAX_MEDIA_BYTES = 64 * 1024 * 1024
 # Egy bemondás legfeljebb ennyi ideig szólhat: egy beragadt (pl. el nem záródó
 # hálózati) lejátszás se tartsa a többi hangot a végtelenségig lehalkítva.
 MAX_PLAY_SECONDS = 300
+# A felirat időzítéséhez legfeljebb ekkora hangfájlt nézünk át (nagyobbnál marad a becslés)
+MAX_ANALYZE_BYTES = 16 * 1024 * 1024
+ANALYZE_RATE = 8000
 
 log = logging.getLogger("speaker")
 
@@ -147,14 +168,28 @@ def _atomic_write(path, text, mode=None):
         raise
 
 
+def normalize_duck_level(raw, migrate=False):
+    """Lehalkítási szint 20–80% közé igazítva. Régi beállítófájlból (migrate=True)
+    a korábbi 10%-os alap az új 50%-os alapra kerül; más 20% alatti érték 20 lesz."""
+    try:
+        val = int(round(float(raw)))
+    except (TypeError, ValueError):
+        return DUCK_LEVEL_DEFAULT
+    if migrate and val == LEGACY_DUCK_LEVEL_DEFAULT:
+        return DUCK_LEVEL_DEFAULT
+    return max(DUCK_LEVEL_MIN, min(DUCK_LEVEL_MAX, val))
+
+
 def load_config(path=None):
     p = path or CONFIG_PATH
     cfg = dict(DEFAULTS)
+    has_duck = False
     try:
         with open(p, encoding="utf-8") as f:
             data = json.load(f)
         if not isinstance(data, dict):
             raise ValueError("a gyökérelem nem objektum")
+        has_duck = "duck_level" in data
         cfg.update(data)
     except FileNotFoundError:
         try:
@@ -170,10 +205,7 @@ def load_config(path=None):
         cfg["port"] = 8124
     cfg["token"] = str(cfg.get("token") or "").strip()
     cfg["duck_mode"] = "duck" if cfg.get("duck_mode") == "duck" else "pause"
-    try:
-        cfg["duck_level"] = max(0, min(100, int(round(float(cfg.get("duck_level", 10))))))
-    except (TypeError, ValueError):
-        cfg["duck_level"] = 10
+    cfg["duck_level"] = normalize_duck_level(cfg.get("duck_level"), migrate=has_duck)
     try:
         cfg["volume"] = max(5, min(100, int(round(float(cfg.get("volume", 80))))))
     except (TypeError, ValueError):
@@ -191,7 +223,7 @@ def save_config(cfg, path=None):
     clean["port"] = max(1024, min(65535, int(clean.get("port", 8124))))
     clean["token"] = str(clean.get("token") or "").strip()
     clean["duck_mode"] = "duck" if clean.get("duck_mode") == "duck" else "pause"
-    clean["duck_level"] = max(0, min(100, int(round(float(clean.get("duck_level", 10))))))
+    clean["duck_level"] = normalize_duck_level(clean.get("duck_level"), migrate=False)
     clean["volume"] = max(5, min(100, int(round(float(clean.get("volume", 80))))))
     clean["allowed_hosts"] = [str(h).lower() for h in (clean.get("allowed_hosts") or [])]
     tv = clean.get("tls_verify", None)
@@ -211,7 +243,7 @@ def record_last_play(ip, kind="play", path=None):
     }
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        _atomic_write(p, json.dumps(entry, ensure_ascii=False, indent=2) + "\n")
+        _atomic_write(p, json.dumps(entry, ensure_ascii=False, indent=2) + "\n", 0o600)
     except OSError as e:
         log.warning("Utolsó bemondás mentése sikertelen: %s", e)
     return entry
@@ -548,11 +580,54 @@ def looks_like_audio(head):
 
 
 # ---------------- a többi hang kezelése bemondás alatt ----------------
+NEW_STREAM_WAIT_S = 0.2       # ennyi idő alatt az új hangfolyam megkapja a megjegyzett hangerejét
+
+
+def _paused_stream_matcher(paused):
+    """Visszaad egy predikátumot, amely felismeri a megállított MPRIS lejátszók saját hangfolyamát."""
+    pids = set()
+    names = set()
+    for player in paused or ():
+        p = str(player or "").strip().lower()
+        if not p:
+            continue
+        m = re.search(r"\.instance(\d+)$", p)
+        if m:
+            pids.add(m.group(1))
+        base = p.split(".", 1)[0]
+        if base:
+            names.add(base)
+
+    def matches(stream):
+        if stream.get("android"):
+            return False
+        pid = str(stream.get("pid") or "").strip()
+        if pid and pid in pids:
+            return True
+        app = str(stream.get("app") or "").strip().lower()
+        binary = str(stream.get("binary") or "").strip().lower()
+        key = str(stream.get("key") or "").strip().lower()
+        candidates = (app, binary, key.split(":", 1)[-1] if ":" in key else key)
+        for name in names:
+            if any(c == name or c.startswith(name + "-") or c.startswith(name + " ") for c in candidates if c):
+                return True
+        return False
+
+    return matches
+
+
 class Ducker:
+    """A lejátszók megállítása vagy a többi hang lehalkítása a bemondás idejére, és a visszaállítás.
+    A bemondás közben induló hangot eseményből tudja meg; a figyelő csak a halkítás idejére fut."""
+
     def __init__(self, mode, level):
-        self.mode, self.level = mode, level
+        self.mode = mode
+        # „Szünetel” módban a nem megállítható lejátszó teljesen elhalkul, nem a csúszka szerint.
+        self.level = 0 if mode == "pause" else level
         self.paused = []   # MPRIS lejátszók, amiket mi állítottunk meg
-        self.ducked = {}   # sink-input index -> eredeti hangerő (%)
+        self._ducking = pth_stream_volume.Ducking(self.level)
+        self._over = threading.Event()
+        self._events = None
 
     def start(self):
         if self.mode == "pause":
@@ -562,41 +637,51 @@ class Ducker:
                 if rc == 0 and st.strip() == "Playing":
                     if sh(["playerctl", "-p", player, "pause"])[0] == 0:
                         self.paused.append(player)
-            if self.paused:
-                log.info("Megállítva bemondás idejére: %s", ", ".join(self.paused))
-                return
-        self._duck()
-
-    def _duck(self):
-        rc, out = sh(["pactl", "-f", "json", "list", "sink-inputs"])
-        if rc != 0:
-            return
+        if self.paused:
+            log.info("Megállítva bemondás idejére: %s", ", ".join(self.paused))
+        # „Szünetel” módban a megállított lejátszó saját hangfolyama érintetlen marad,
+        # de a mellette szóló, nem megállítható hangok (pl. Android) teljesen elhalkulnak.
+        skip = _paused_stream_matcher(self.paused) if self.paused else None
+        self._log_ducked(self._ducking.begin(skip=skip))
         try:
-            streams = json.loads(out or "[]")
-        except ValueError:
+            self._events = subprocess.Popen(
+                ["pactl", "subscribe"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, env=dict(os.environ, LC_ALL="C"))
+        except OSError as e:
+            log.warning("A közben induló hangok nem figyelhetők: %s", e)
             return
-        for s in streams:
-            try:
-                props = s.get("properties") or {}
-                if props.get("application.name") == "pi5-touch-home-speaker":
-                    continue
-                idx = s["index"]
-                vols = [int(str(ch["value_percent"]).rstrip("%")) for ch in s["volume"].values()]
-            except (KeyError, ValueError, AttributeError):
-                continue
-            orig = max(vols) if vols else 100
-            new = max(0, round(orig * self.level / 100))
-            if sh(["pactl", "set-sink-input-volume", str(idx), f"{new}%"])[0] == 0:
-                self.ducked[idx] = orig
-        if self.ducked:
-            log.info("Lehalkítva %d hang (%d%%-ra)", len(self.ducked), self.level)
+        threading.Thread(target=self._follow, args=(self._events,), daemon=True).start()
+
+    def _log_ducked(self, n):
+        if n:
+            log.info("Lehalkítva %d hang (%d%%-ra)", n, self.level)
+
+    def _follow(self, proc):
+        with proc:
+            fd = proc.stdout.fileno()
+            new = True                        # ami a feliratkozásig indult
+            while True:
+                if new:
+                    if self._over.wait(NEW_STREAM_WAIT_S):
+                        return
+                    # a várakozás alatt érkezett események is ebbe az egy ellenőrzésbe olvadnak
+                    while select.select([fd], [], [], 0)[0] and os.read(fd, 65536):
+                        pass
+                    self._log_ducked(self._ducking.duck_new())
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    return
+                new = b"'new' on sink-input" in chunk
 
     def stop(self):
-        for idx, orig in self.ducked.items():
-            sh(["pactl", "set-sink-input-volume", str(idx), f"{orig}%"])
+        self._over.set()
+        if self._events is not None:
+            self._events.terminate()
+            self._events = None
+        self._ducking.end()
         for player in self.paused:
             sh(["playerctl", "-p", player, "play"])
-        self.ducked, self.paused = {}, []
+        self.paused = []
 
 
 # ---------------- lejátszás (mpv) ----------------
@@ -624,6 +709,131 @@ def _safe_log_url(url):
     if p.query:
         out += "?[REJTVE:query]"
     return out
+
+
+def analyze_sound(data):
+    """(teljes hossz, csendek) a felirat időzítéséhez, vagy None. Az mpv alacsony elsőbbséggel, a
+    lejátszástól függetlenül, valós időnél sokkal gyorsabban bontja ki a hangot."""
+    cmd = ["nice", "-n", "10", "mpv", "--no-config", "--no-video", "--no-terminal", "--really-quiet",
+           "--load-unsafe-playlists=no", "--ytdl=no", "--ao=pcm", "--ao-pcm-file=/dev/stdout",
+           "--ao-pcm-waveheader=no", "--audio-format=s16", f"--audio-samplerate={ANALYZE_RATE}",
+           "--audio-channels=mono", f"--length={MAX_PLAY_SECONDS}", "--", "-"]
+    try:
+        r = subprocess.run(cmd, input=data, capture_output=True, timeout=20)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
+    except (OSError, subprocess.SubprocessError):
+        return None
+    pcm = array.array("h")
+    pcm.frombytes(r.stdout[:len(r.stdout) // 2 * 2])
+    if r.returncode != 0 or len(pcm) < ANALYZE_RATE // 20:
+        return None
+    return pth_timing.find_silences(pcm, ANALYZE_RATE)
+
+
+class SoundFollow:
+    """A bemondás feliratának követése: a tényleges megszólalás, a hang állása és a szünetek, az mpv
+    vezérlőcsatornájáról. Csak akkor üzen a Kezdőlapnak, ha a hang nem ott tart, ahol várható."""
+
+    POLL_START_S = 0.04
+    POLL_S = 0.2
+    DRIFT_S = 0.05
+    NO_IPC_S = 4.0          # ennyi idő után vezérlőcsatorna nélkül is kint a felirat
+
+    def __init__(self, card, path=None):
+        self.card = card
+        self.path = path
+        self.started = False
+        self.timing = None          # analyze_sound eredménye, amint kész
+        self._timing_sent = False
+        self._sock = None
+        self._buf = b""
+        self._answered = False      # él-e a vezérlőcsatorna
+        self._t0 = time.monotonic()
+        self._last = None           # (állás, mikor, áll-e) az utoljára elküldött
+        self._seen = None           # az előző lekérdezés
+
+    def analyze(self, data):
+        self.timing = analyze_sound(data)
+
+    def wait_s(self):
+        return self.POLL_S if self.started else self.POLL_START_S
+
+    def _query(self):
+        """(állás mp-ben, mikor, szünetel-e), vagy None, ha még nem szól."""
+        if not self.path:
+            return None
+        try:
+            if self._sock is None:
+                self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self._sock.settimeout(0.3)
+                self._sock.connect(self.path)
+            t0 = time.monotonic()
+            self._sock.sendall(b'{"command":["get_property","audio-pts"],"request_id":1}\n'
+                               b'{"command":["get_property","pause"],"request_id":2}\n')
+            got = {}
+            while len(got) < 2:
+                line, sep, rest = self._buf.partition(b"\n")
+                if not sep:
+                    chunk = self._sock.recv(4096)
+                    if not chunk:
+                        raise OSError("lezárva")
+                    self._buf += chunk
+                    continue
+                self._buf = rest
+                msg = json.loads(line)
+                if msg.get("request_id") in (1, 2):       # a többi sor az mpv saját eseménye
+                    got[msg["request_id"]] = msg.get("data")
+        except (OSError, ValueError, AttributeError):
+            self.close()
+            return None
+        self._answered = True
+        if not isinstance(got[1], (int, float)):
+            return None
+        return float(got[1]), (t0 + time.monotonic()) / 2, got[2] is True
+
+    def _start(self):
+        self.started = True
+        pth_announce.send("start", self.card)
+
+    def poll(self):
+        now = self._query()
+        if not self.started:
+            if now is not None and now[0] >= -self.POLL_START_S:
+                self._start()
+            elif not self._answered and time.monotonic() - self._t0 > self.NO_IPC_S:
+                self._start()
+            else:
+                return
+        if self.timing is not None and not self._timing_sent:
+            self._timing_sent = True
+            pth_announce.send("audio", self.card, dur=self.timing[0], silences=self.timing[1])
+        if now is None:
+            return
+        pos, at, paused = now
+        # Akadozó letöltésnél a hang szünet nélkül is állhat
+        paused = paused or (self._seen is not None and at - self._seen[1] > 0.1 and abs(pos - self._seen[0]) < 0.005)
+        self._seen = now
+        if self._last is not None and self._last[2] == paused:
+            due = self._last[0] + (0.0 if paused else at - self._last[1])
+            if abs(pos - due) < self.DRIFT_S:
+                return
+        self._last = (pos, at, paused)
+        pth_announce.send("pos", self.card, pos=round(pos, 3), t=round(at, 3), paused=paused)
+
+    def finish(self, sound_ok, cancelled):
+        """A hang véget ért: a felirat ideje innentől számít (hang nélkül hosszabb)."""
+        self.close()
+        if not self.started and sound_ok and not cancelled:
+            self._start()                                 # annyira rövid, hogy közben nem láttuk szólni
+        if self.started and (sound_ok or cancelled):
+            pth_announce.send("end", self.card)
+        elif not cancelled or self.card["level"] == "critical":
+            pth_announce.send("fail", self.card)
+
+    def close(self):
+        if self._sock is not None:
+            self._sock.close()
+            self._sock = None
+        self._buf = b""
 
 
 class Player:
@@ -664,13 +874,21 @@ class Player:
             self._active_resp = None
         self._kill()
 
-    def play(self, url, volume, raw_volume=False, local_file=False):
+    @staticmethod
+    def _drop(job):
+        """Hang nélkül maradt kérés: a leváltott, meg sem szólalt kritikus szövege akkor is látsszon."""
+        card = job[5] if job is not None else None
+        if card is not None and card["level"] == "critical":
+            pth_announce.send("fail", card)
+
+    def play(self, url, volume, raw_volume=False, local_file=False, card=None):
         with self._cond:
+            self._drop(self._pending)
             self._stopping = False
             self.gen += 1
             gen = self.gen
             self._cancel_active_locked()
-            self._pending = (gen, url, volume, raw_volume, local_file)
+            self._pending = (gen, url, volume, raw_volume, local_file, card)
             self.state = "STATE_PLAYING_TTS"
             if self._worker is None or not self._worker.is_alive():
                 t = threading.Thread(target=self._worker_loop, daemon=True)
@@ -691,6 +909,7 @@ class Player:
                     job = self._pending
                     self._pending = None
                     if job is None or job[0] != self.gen:
+                        self._drop(job)
                         continue
                     cancel_ev = threading.Event()
                     self._active_cancel = cancel_ev
@@ -712,12 +931,19 @@ class Player:
                     self._worker = None
 
     @staticmethod
-    def _mpv_cmd(eff_vol, source):
+    def _mpv_env():
+        """A WirePlumber a hangerőt szerep szerint jegyzi meg, és minden mpv szerepe „Music”: enélkül a bemondás a mellette
+        szóló, épp lehalkított mpv hangerejét kapná meg („Szünetel” módban a nullát)."""
+        return {**os.environ, "PIPEWIRE_PROPS": "{ state.restore-props = false }"}
+
+    @staticmethod
+    def _mpv_cmd(eff_vol, source, use_ipc=True):
         cmd = ["mpv", "--no-video", "--no-terminal", "--really-quiet",
                "--audio-client-name=pi5-touch-home-speaker",
+               f"--af={SPEECH_AF}",
                # lejátszási listából semmi ne töltődjön be, youtube-dl / yt-dlp se fusson
                "--load-unsafe-playlists=no", "--ytdl=no"]
-        if IPC_PATH:
+        if use_ipc and IPC_PATH:
             cmd.append(f"--input-ipc-server={IPC_PATH}")
         if source == "-":
             # a csőből előre olvas, így szünet alatt sem akad el a letöltés
@@ -725,9 +951,12 @@ class Player:
         cmd += [f"--volume={eff_vol}", "--", source]
         return cmd
 
-    def _feed(self, gen, resp, head, proc):
-        """A letöltött hangot csövön adja az mpv-nek (méret- és időkorláttal)."""
+    def _feed(self, gen, resp, head, proc, follow=None):
+        """A letöltött hangot csövön adja az mpv-nek (méret- és időkorláttal). Ha felirat is van hozzá,
+        a teljes hangot a végén átnézi az időzítéshez."""
         total = len(head)
+        kept = [head] if follow is not None else None
+        whole = False
         try:
             proc.stdin.write(head)
             while total < MAX_MEDIA_BYTES:
@@ -736,8 +965,13 @@ class Player:
                         break
                 chunk = resp.read(64 * 1024)
                 if not chunk:
+                    whole = True
                     break
                 total += len(chunk)
+                if kept is not None:
+                    kept.append(chunk)
+                    if total > MAX_ANALYZE_BYTES:
+                        kept = None
                 proc.stdin.write(chunk)
             else:
                 log.warning("A hangfájl túl nagy (> %d MB), a többit nem töltöm le",
@@ -751,14 +985,18 @@ class Player:
                     c.close()
                 except (OSError, ValueError, http.client.HTTPException):
                     pass
+        if whole and kept:
+            threading.Thread(target=follow.analyze, args=(b"".join(kept),), daemon=True).start()
 
-    def _run_one(self, gen, url, volume, raw_volume=False, local_file=False, cancel_ev=None):
+    def _run_one(self, gen, url, volume, raw_volume=False, local_file=False, card=None, cancel_ev=None):
         ducker = None
         ducked = False
         resp = None
         proc = None
         feed_t = None
         err_t = None
+        sound_ok = False
+        follow = SoundFollow(card, IPC_PATH) if card is not None else None
 
         def reg_sock(s):
             with self.lock:
@@ -814,14 +1052,14 @@ class Player:
                     return
                 self.proc = subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                     cmd, stdin=(subprocess.DEVNULL if local_file else subprocess.PIPE),
-                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=self._mpv_env())
                 proc = self.proc
             log.info("Bemondás: %s (hangerő %s%%)", _safe_log_url(url), eff_vol)
             errs = []
             err_t = threading.Thread(target=lambda: errs.append(proc.stderr.read()), daemon=True)
             err_t.start()
             if not local_file:
-                feed_t = threading.Thread(target=self._feed, args=(gen, resp, head, proc), daemon=True)
+                feed_t = threading.Thread(target=self._feed, args=(gen, resp, head, proc, follow), daemon=True)
                 feed_t.start()
                 resp = None   # innentől a _feed zárja
             deadline = time.monotonic() + MAX_PLAY_SECONDS
@@ -842,17 +1080,23 @@ class Player:
                     proc.wait()
                     break
                 try:
-                    proc.wait(timeout=min(0.25, rem))
+                    proc.wait(timeout=min(0.25 if follow is None else follow.wait_s(), rem))
                 except subprocess.TimeoutExpired:
+                    if follow is not None:
+                        follow.poll()
                     continue
+            sound_ok = True
             if not timed_out:
                 err_t.join(2)
                 if proc.returncode not in (0, -signal.SIGTERM, -signal.SIGKILL):
+                    sound_ok = False
                     err = b"".join(e for e in errs if e)
                     log.warning("mpv hiba (%s): %s", proc.returncode, err.decode(errors="replace")[-300:])
         except OSError as e:
             log.error("Nem indult a lejátszás: %s", e)
         finally:
+            if follow is not None:
+                follow.finish(sound_ok, cancelled=gen != self.gen or (cancel_ev is not None and cancel_ev.is_set()))
             if resp is not None:
                 try:
                     resp.close()
@@ -900,6 +1144,7 @@ class Player:
     def stop(self):
         with self._cond:
             self.gen += 1
+            self._drop(self._pending)
             self._pending = None
             self._cancel_active_locked()
             self.state = "SPEAKER_READY"
@@ -914,6 +1159,7 @@ class Player:
         with self._cond:
             self._stopping = True
             self.gen += 1
+            self._drop(self._pending)
             self._pending = None
             self._cancel_active_locked()
             self.state = "SPEAKER_READY"
@@ -924,19 +1170,15 @@ class Player:
 
 
 def play_test_sample(cfg=None):
-    """Rövid próbahang lejátszása közvetlenül a kiválasztott kimeneten, lehalkítással."""
+    """Rövid próbahang lejátszása ugyanazon az úton, mint a valódi bemondás, lehalkítással."""
     c = cfg if cfg is not None else load_config()
     wav = make_test_wav()
     vol = max(5, min(100, int(c.get("volume", 80))))
     ducker = Ducker(c["duck_mode"], c["duck_level"])
     ducker.start()
     try:
-        cmd = [
-            "mpv", "--no-video", "--no-terminal", "--really-quiet",
-            "--audio-client-name=pi5-touch-home-speaker",
-            f"--volume={vol}", wav,
-        ]
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
+        cmd = Player._mpv_cmd(vol, wav, use_ipc=False)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=15, env=Player._mpv_env())  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
         if r.returncode != 0:
             err = (r.stderr or "").strip().splitlines()
             return False, err[-1] if err else f"mpv hiba ({r.returncode})"
@@ -1005,12 +1247,15 @@ def make_handler(cfg, player):
                     "status": "ok",
                     "state": player.state,
                     "method": method,
-                    "last": load_last_play(),
+                    "last": {k: v for k, v in (load_last_play() or {}).items() if k != "ip"} or None,      # a küldő címe nem tartozik másra
                 })
             if method != "POST":
                 return self._send(200, {"status": "ok", "info": "Pi5 Touch Home hangszóró", "state": player.state})
             if path == "/play":
                 url = str(body.get("media_url") or body.get("audio_url") or "").strip()
+                card = pth_announce.from_request(body)
+                if card is not None and not (url and local_url(url, cfg["allowed_hosts"])):
+                    pth_announce.send("fail", card)      # hang nem lesz, a szöveg akkor is látsszon
                 if not url:
                     return self._send(200, {"status": "error", "message": "Hiányzó media_url mező"})
                 if not local_url(url, cfg["allowed_hosts"]):
@@ -1018,7 +1263,8 @@ def make_handler(cfg, player):
                     return self._send(400, {"status": "error", "message": "Csak helyi hálózati hangfájl-cím fogadható el"})
                 vol = body.get("volume")
                 record_last_play(self.client_address[0], kind="play")
-                player.play(url, int(vol) if isinstance(vol, (int, float)) else None)
+                player.play(url, int(vol) if isinstance(vol, (int, float)) else None,
+                            **({"card": card} if card is not None else {}))
             elif path == "/test":
                 wav = make_test_wav()
                 record_last_play(self.client_address[0], kind="test")
@@ -1097,6 +1343,7 @@ def main():
             sys.exit(0)
         print(msg, file=sys.stderr)
         sys.exit(1)
+    pth_stream_volume.restore()    # ami egy félbeszakadt bemondásból lehalkítva maradt
     player = Player(cfg)
     server = SpeakerHTTPServer(("0.0.0.0", int(cfg["port"])), make_handler(cfg, player))  # noqa: S104  # LAN hangszóró HTTP szerver, tűzfal védi  # nosec B104
     log.info("Hangszóró fut a :%s porton (%s, hangerő: %d%%, bemondás alatt: %s %d%%)", cfg["port"],

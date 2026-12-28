@@ -1,11 +1,13 @@
 #!/bin/bash
 # A launcher próbaidő-őrének próbája a Pi-n (fej nélkül, root NÉLKÜL):
+# Nincs a CI-ben: fej nélküli labwc és a Pi vcgencmd parancsa kell hozzá.
 #   test-trial.sh                          → mindkét eset (trial-ok.png, trial-fail.png)
 #   test-trial.sh kep.png "sleep 4" [ok]   → sikeres próba (bevált)
 #   test-trial.sh kep.png "false"  [fail]  → a terhelésteszt hibát jelez → vissza
 # A várt kimenet (ok / fail) a 3. paraméter; ha hiányzik: "false" → fail, más → ok.
 # Kilépési kód: 0 = minden rendben, 1 = volt hiba. Utolsó sor: „Eredmény: N OK, M HIBA”.
 set -euo pipefail
+[ -n "${PTH_PROBE:-}" ] || exec python3 "$(dirname "$0")/probe.py" -- bash "$0" "$@"
 K=$HOME/.cache/pi5-touch-home-test; T=$K/trial
 PASS=0; FAIL=0
 ok() { PASS=$((PASS + 1)); echo "  OK: $1"; }

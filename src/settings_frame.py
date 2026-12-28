@@ -14,8 +14,12 @@ A régi oldalak és a „Régi Beállítások nézet” megszűntek (docs/DESIGN
 A látható kategória 5 mp-enként frissül (tick), amíg a Beállítások látszik.
 
 Egy kategória-objektum (impl) felülete: .nav (ds.NavStack), on_show(), on_sub(név),
-tick(), és opcionálisan on_leave(név) (aloldal elhagyásakor) és on_status() (a kezdőlap
-állapotsorának frissülésekor).
+tick(), és opcionálisan on_leave(név) (aloldal elhagyásakor), on_return(név) és on_status() (a
+kezdőlap állapotsorának frissülésekor).
+
+on_return(név): visszalépéskor a `név` lap került elő (a gyökér is). A lapot a már ismert adatokkal rajzolja újra,
+még a becsúszás első képkockája előtt; keresést és lekérést nem indít, a görgetéshez és a beírt szöveghez nem nyúl.
+Akinek aloldala van, annak kötelező. Ami háttérszálon készül el, az a végén maga frissíti a látszó lapot.
 """
 import json
 import os
@@ -25,7 +29,8 @@ import time
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gio, GLib, Gtk  # noqa: E402
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 import android_ui  # noqa: E402
 import design  # noqa: E402
@@ -34,6 +39,7 @@ try:
 except Exception:
     pth_bright = None
 import ds  # noqa: E402
+import nav_mode as pth_nav_mode  # noqa: E402
 import netops  # noqa: E402
 import osk_layout as pth_osk_layout  # noqa: E402
 import settings as pth_settings  # noqa: E402
@@ -46,7 +52,6 @@ import settings_place  # noqa: E402
 import settings_services  # noqa: E402
 import settings_sound  # noqa: E402
 import settings_system  # noqa: E402
-import theme as pth_theme  # noqa: E402
 import wallpaper as pth_wallpaper  # noqa: E402
 
 # (kulcs, név) – a sáv sorrendje
@@ -63,10 +68,13 @@ CATEGORIES = [
     ("fejlesztoi", "Fejlesztői"),
 ]
 
+# A kiemelőszínek mintái a közös design modulból jönnek (a gyorspanel is ugyanezt használja)
+ACCENT_ROWS = design.ACCENT_ROWS
 PREBUILD_DELAY_MS = 4000   # induláskor ennyi után kezdi a lusta kategóriák felépítését
 PREBUILD_GAP_MS = 250
 TICK_SEC = 5
 CLEAN_SECONDS = 30
+MODE_WAIT_S = 20           # felbontásváltás után ennyi idő alatt indul újra a felület
 # A Kijelző és a Megjelenés itt épül fel; a többi kategória saját modulban, lustán
 IMPLS = {
     "halozat": settings_net.NetworkCategory,
@@ -91,6 +99,13 @@ def _pct(v):
     return f"{int(v)}%"
 
 
+def _note_clean_lock(frame):
+    """A takarítási zár elindult vagy véget ért: a bemondás felirata közben nem érinthető."""
+    card = getattr(getattr(frame, "app", None), "announce", None)
+    if card is not None:
+        card.on_clean_lock()
+
+
 class SettingsFrame:
     def __init__(self, app, m):
         self.app = app
@@ -100,6 +115,7 @@ class SettingsFrame:
         self.current = None
         self._disp_cur = None
         self._disp_modes_sig = None
+        self._disp_want = None   # (a most kért felbontás, meddig várunk rá)
         self._anim_on = True
         self._tick_src = 0
         self._clean_src = 0
@@ -107,9 +123,13 @@ class SettingsFrame:
         self.clean_return = "settings"
         self.widget = Gtk.Box(css_classes=["ds"], hexpand=True, vexpand=True)
         self.widget.append(self._build_rail())
-        self.sheet = Gtk.Stack(css_classes=["ds-sheet"], hexpand=True, vexpand=True,
-                               hhomogeneous=True, vhomogeneous=True)
-        self.widget.append(self.sheet)
+        self.sheet = Gtk.Stack(css_classes=["ds-sheet", "ds-settings-sheet"], hexpand=True,
+                               vexpand=True, hhomogeneous=True, vhomogeneous=True)
+        self.sheet_overlay = Gtk.Overlay(hexpand=True, vexpand=True)
+        self.sheet_overlay.set_child(self.sheet)
+        self.close_btn, self.close_icon = self._build_close_btn()
+        self.sheet_overlay.add_overlay(self.close_btn)
+        self.widget.append(self.sheet_overlay)
         for key, _title in CATEGORIES:
             impl = None
             if key == "kijelzo":
@@ -140,6 +160,8 @@ class SettingsFrame:
         self.sheet.add_named(impl.nav.stack, key)
         impl.nav.duration = design.MOTION["subpage"] if self._anim_on else 0
         c["impl"], c["nav"] = impl, impl.nav
+        if self.theme is not None and hasattr(impl, "paint_icons"):
+            impl.paint_icons(self.theme)
 
     def _prebuild_next(self):
         """Induláskor tétlen időben egyenként felépíti a még lusta kategóriákat, hogy az
@@ -158,6 +180,64 @@ class SettingsFrame:
             GLib.idle_add(lambda: (done(res), False)[1])
         threading.Thread(target=run, daemon=True).start()
 
+    # ------------------------------------------------------------------ bezáró gomb
+    def _build_close_btn(self):
+        btn = Gtk.Button(css_classes=["ds-settings-close"],
+                         halign=Gtk.Align.END, valign=Gtk.Align.START)
+        btn.set_can_focus(False)
+        btn.update_property([Gtk.AccessibleProperty.LABEL], ["Bezárás"])
+        dot = Gtk.Box(css_classes=["ds-settings-close-dot"],
+                      width_request=ds.dp(44), height_request=ds.dp(44),
+                      halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
+                      can_target=False)
+        icon = ds.Icon("nav_close", size_dp=22)
+        ds.center_in_frame(dot, icon.widget)
+        btn.set_child(dot)
+        btn.connect("clicked", lambda *_: self._close_to_home())
+        return btn, icon
+
+    def _close_to_home(self):
+        if ds.any_modal_open():
+            return
+        stack = getattr(self.app, "stack", None)
+        if stack is not None and stack.get_visible_child_name() != "settings":
+            return
+        now = time.monotonic()
+        if now - getattr(self, "_close_ts", 0.0) < 0.45:
+            return
+        self._close_ts = now
+        self._arm_home_tap_guard()
+        if getattr(self.app, "nav", None) is not None:
+            self.app.nav.go_home(reason="settings_close")
+        else:
+            self.app.show("home", push=False)
+
+    def _arm_home_tap_guard(self):
+        """Dupla koppintás az X gombon ne indítson el semmit az alatta megjelenő Kezdőlapon."""
+        home = getattr(self.app, "home_page", None)
+        if home is None:
+            return
+        if not getattr(self, "_home_guard_ctl", None):
+            ctl = Gtk.EventControllerLegacy()
+            ctl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+            ctl.connect("event", self._on_home_guard_event)
+            home.add_controller(ctl)
+            self._home_guard_ctl = ctl
+        self._home_guard_until = time.monotonic() + 0.45
+
+    def _on_home_guard_event(self, ctl, event=None):
+        if time.monotonic() >= getattr(self, "_home_guard_until", 0.0):
+            return False
+        ev = event if event is not None else ctl.get_current_event()
+        if ev is None:
+            return False
+        if ev.get_event_type() in (
+            Gdk.EventType.BUTTON_PRESS, Gdk.EventType.BUTTON_RELEASE,
+            Gdk.EventType.TOUCH_BEGIN, Gdk.EventType.TOUCH_UPDATE, Gdk.EventType.TOUCH_END,
+        ):
+            return True
+        return False
+
     # ------------------------------------------------------------------ sáv
     def _build_rail(self):
         S = design.SIZE
@@ -174,7 +254,6 @@ class SettingsFrame:
         for key, title in CATEGORIES:
             b = Gtk.Button(css_classes=["ds-rail-item"])
             hb = Gtk.Box(spacing=ds.dp(12))
-            hb.append(Gtk.Box(css_classes=["ds-rail-bar"], valign=Gtk.Align.FILL))
             icon = ds.Icon(key)
             hb.append(icon.widget)
             vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=ds.dp(2), hexpand=True,
@@ -266,7 +345,19 @@ class SettingsFrame:
         impl = self.cats[self.current].get("impl")
         if impl is not None and hasattr(impl, "on_leave"):
             impl.on_leave(left)
+        self.repaint_page()
         return True
+
+    def repaint_page(self):
+        """Az épp látszó lap és a bal sáv a mostani adatokkal (lásd on_return a modul leírásában)."""
+        page, impl = self.cats[self.current]["nav"].current(), self.cats[self.current].get("impl")
+        if self.current == "kijelzo":
+            self._display_paint()
+        elif self.current == "megjelenes":
+            self._appearance_refresh()
+        elif impl is not None and hasattr(impl, "on_return"):
+            impl.on_return(page)
+        self.refresh_rail()
 
     def _leave_all(self, key):
         """A kategória elhagyásakor a nyitott aloldalak on_leave-je (pl. billentyűzet le)
@@ -322,30 +413,38 @@ class SettingsFrame:
 
     def set_theme(self, theme):
         if theme == self.theme:
+            self.paint_icons()           # a kiemelés színe a témától függetlenül is válthat
             return
         if self.theme:
             self.widget.remove_css_class(f"ds-{self.theme}")
         self.theme = theme
         self.widget.add_css_class(f"ds-{theme}")
         self.paint_icons()
-        if hasattr(self, "theme_note"):
-            self._appearance_refresh()
+        if self.current and self.app.stack.get_visible_child_name() == "settings":
+            self.repaint_page()          # a lapok saját színű ikonjai is váltsanak; a többi lap megnyitáskor frissül
 
     def paint_icons(self):
-        """A sáv ikonjainak színe a témához, a kiemelőszínhez és a kiválasztáshoz
-        (a textúrák gyorsítótárból jönnek, váltáskor csak a kép cserélődik)."""
+        """A sáv ikonjainak, a bezáró gombnak és a lapok saját színű elemeinek színe a témához
+        és a kiválasztáshoz (a textúrák gyorsítótárból jönnek, váltáskor csak a kép cserélődik)."""
         if self.theme is None:
             return
-        base, sel = design.icon_colors(self.theme, self._accent_setting())
+        base, sel = design.icon_colors(self.theme)
         for k, c in self.cats.items():
             icon = c.get("icon")
             if icon is not None:
                 icon.set_color(sel if k == self.current else base)
+            impl = c.get("impl")
+            if impl is not None and hasattr(impl, "paint_icons"):
+                impl.paint_icons(self.theme)
+        if getattr(self, "close_icon", None) is not None:
+            self.close_icon.set_color(design.palette(self.theme)["fg"])
 
     # ------------------------------------------------------------------ frissítés
     def on_show(self):
         self.refresh_rail()
         self._on_category(self.current)
+        if self.cats[self.current]["nav"].current() != self.cats[self.current]["nav"].root:
+            self.repaint_page()          # aloldalon maradt nyitva, és közben más is változhatott
         self.scroll_rail_to(self.current)
         if not self._tick_src:
             self._tick_src = GLib.timeout_add_seconds(TICK_SEC, self._tick_timer)
@@ -418,7 +517,8 @@ class SettingsFrame:
         bt = lbl("st_bt")
         net = wifi if bt in ("…", "Nincs csatlakoztatva", "nincs csatlakoztatva", "") else f"{wifi}, {bt}"
         ds_ = self.m.display_state()
-        mode = str(ds_.get("mode", "1280x720")).replace("x", "×")
+        mode = ("{}×{}".format(*self._disp_want[0]) if self._disp_want
+                else str(ds_.get("mode", "1280x720")).replace("x", "×"))
         mode_name = dict(design.THEME_MODES).get(design.theme_mode(cfg), "")
         if design.theme_mode(cfg) == "auto":
             mode_name += f", most {'világos' if self.theme == 'light' else 'sötét'}"
@@ -482,10 +582,7 @@ class SettingsFrame:
         plate.append(cell)
 
         self.bright_plate = page.section("Fényerő")
-        self.bright_cell = ds.LevelCell(
-            "Fényerő", 0, 100, 5, 100, fmt=_pct,
-            on_change=self._bright_changed,
-            subtitle="Aktív módszer: felismerés…")
+        self.bright_cell = ds.SliderCell("Fényerő", 0, 100, 5, 100, icon="qs_bright", on_change=self._bright_changed)
         self.bright_plate.append(self.bright_cell.widget)
         self.bright_unsupported_row = ds.Row("Ez a kijelző nem támogatja a fényerő állítását.")
         self.bright_plate.append(self.bright_unsupported_row.widget)
@@ -525,10 +622,16 @@ class SettingsFrame:
         self.res_page.set_section_visible(self.res_hz_plate, ok)
 
     def _display_refresh(self):
-        st = self.m.display_state()
-        self.size_choice.set_selected(pth_settings.snap_size(st.get("scale_factor")))
-        self.sync_brightness_ui()
+        self._display_paint()
         self._disp_read()
+
+    def _display_paint(self):
+        """A Kijelző lapja a már ismert adatokból; a kért, de még nem élő felbontás is a sorban áll."""
+        self.size_choice.set_selected(pth_settings.snap_size(self.m.display_state().get("scale_factor")))
+        self.sync_brightness_ui()
+        mode = self._disp_want[0] if self._disp_want else self._disp_cur
+        if mode is not None:
+            self.res_row.set_value("{}×{}".format(*mode))
 
     def sync_brightness_ui(self):
         bctl = getattr(self.app, "brightness_ctl", None)
@@ -538,8 +641,8 @@ class SettingsFrame:
         self.bright_cell.widget.set_visible(has_bright)
         self.bright_unsupported_row.widget.set_visible(not has_bright)
         if has_bright:
-            self.bright_cell.set_value(bctl.brightness)
-            self.bright_cell.set_subtitle("Aktív módszer: " + pth_bright.method_label(bctl.method))
+            self.bright_cell.slider.set_value(bctl.brightness)
+            self.bright_cell.slider.show(sub=pth_bright.method_label(bctl.method))
 
     def _bright_changed(self, v):
         bctl = getattr(self.app, "brightness_ctl", None)
@@ -570,7 +673,10 @@ class SettingsFrame:
             return
         w, h, r = cur
         self._disp_cur = (w, h)
-        self.res_row.set_value(f"{w}×{h}")
+        if self._disp_want and (self._disp_want[0] == (w, h) or time.monotonic() > self._disp_want[1]):
+            self._disp_want = None
+            self._disp_modes_sig = None      # a sorok újra választhatók
+        self._display_paint()
         self._show_hz(r)
         modes = d.get("modes") or []
         sig = ((w, h), tuple((mi["w"], mi["h"]) for mi in modes))
@@ -597,6 +703,7 @@ class SettingsFrame:
         for k, rr in self.res_radios.items():
             rr.set_selected(k == key)
             rr.widget.set_sensitive(False)
+        self._disp_want = (key, time.monotonic() + MODE_WAIT_S)
         self.res_page.set_status(f"Váltás {mi['w']}×{mi['h']}-ra, a felület újraindul…")
         self.m.spawn(["python3", self.m.DISPLAY_SCRIPT, "set", f"{mi['w']}x{mi['h']}"])
 
@@ -644,19 +751,18 @@ class SettingsFrame:
             if os.path.isfile(script):
                 import subprocess
                 import sys
-                preset = (self.m.SETTINGS.get("display") or {}).get("accent") or pth_theme.DEFAULT_ACCENT
                 ui_sc = float(getattr(self.m, "UI_SCALE", 2.0 / 3.0))
                 cmd = [
                     sys.executable, script,
                     "--seconds", str(CLEAN_SECONDS),
                     "--theme", self.theme or "dark",
-                    "--accent", preset,
                     "--ui-scale", f"{ui_sc:.4f}",
                 ]
                 try:
                     self._clean_proc_t0 = time.monotonic()
                     proc = subprocess.Popen(cmd, start_new_session=True)  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                     self._clean_proc = proc
+                    _note_clean_lock(self)
 
                     def _wait_clean(p=proc):
                         try:
@@ -671,12 +777,16 @@ class SettingsFrame:
                     pass
         self._start_clean_page_fallback()
 
+    def clean_lock_on(self):
+        proc = getattr(self, "_clean_proc", None)
+        return self.app.stack.get_visible_child_name() == "clean" or (proc is not None and proc.poll() is None)
+
     def _start_clean_page_fallback(self):
-        for t in ("light", "dark"):
-            ds.set_class(self.clean_page, f"ds-{t}", t == (self.theme or "light"))
+        ds.set_theme_class(self.clean_page, self.theme or "light")
         self._clean_left = CLEAN_SECONDS
         self._clean_paint()
         self.app.show("clean")
+        _note_clean_lock(self)
         if self._clean_src:
             GLib.source_remove(self._clean_src)
         self._clean_src = GLib.timeout_add_seconds(1, self._clean_tick)
@@ -684,6 +794,7 @@ class SettingsFrame:
     def _on_clean_proc_done(self, proc, rc):
         if getattr(self, "_clean_proc", None) is proc:
             self._clean_proc = None
+            _note_clean_lock(self)
         dt = time.monotonic() - getattr(self, "_clean_proc_t0", 0.0)
         if rc != 0 and dt < 5.0:
             self._start_clean_page_fallback()
@@ -732,6 +843,7 @@ class SettingsFrame:
     def _clean_finish(self):
         target, self.clean_return = self.clean_return, "settings"
         self.app.show(target, push=False)
+        _note_clean_lock(self)
         if target == "settings":
             self.open("kijelzo")
             self.disp_page.set_status("Érintészár feloldva")
@@ -743,43 +855,43 @@ class SettingsFrame:
         plate = page.section("Téma")
         cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
                        spacing=ds.dp(10))
-        self.theme_choice = ds.Choice(design.THEME_MODES, design.theme_mode(self.m.SETTINGS),
-                                      self._theme_set)
+        self.appearance = ds.AppearancePicker(self.m.SETTINGS, self._theme_set, self._accent_set)
+        self.theme_choice = self.appearance.theme_choice
         cell.append(self.theme_choice.widget)
         self.theme_note = ds.text("", ("ds-row-sub",))
         cell.append(self.theme_note)
         plate.append(cell)
 
-        plate = page.section("Kiemelőszín")
-        cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
-                       spacing=ds.dp(10))
-        opts = []
-        for key, (day, _night, name) in pth_theme.ACCENT_PRESETS.items():
-            opts.append((key, name.replace(" (alapértelmezett)", ""), day))
-        self.accent_choice = ds.Choice(opts, self._accent_key(), self._accent_set)
-        cell.append(self.accent_choice.widget)
-        cell.append(ds.text("A kiválasztott és bekapcsolt elemek színe az egész felületen; "
-                            "az időzítő narancsa nem változik.", ("ds-row-sub",)))
+        plate = page.section("Kiemelés")
+        cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"], spacing=ds.dp(10))
+        self.accents = self.appearance.accents
+        cell.append(self.accents.widget)
+        cell.append(ds.text("Ezzel a színnel telik meg, ami be van kapcsolva vagy ki van választva.", ("ds-row-sub",)))
         plate.append(cell)
 
         plate = page.section("Navigációs sáv")
         cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
                        spacing=ds.dp(10))
-        cell.append(ds.label("Navigációs gombok helye", ("ds-row-title",), ellipsize=False))
-        self.nav_align_choice = ds.Choice(design.NAV_ALIGNS, self._nav_align_key(),
-                                          self._nav_align_set)
-        cell.append(self.nav_align_choice.widget)
-        cell.append(ds.text(
-            "A Vissza, Kezdőlap és Appváltó gombok helyzete az alsó sávban; "
-            "a Billentyűzet és a Gyorsbeállítások mindig a másik szélre kerülnek.",
-            ("ds-row-sub",)))
+        self.nav_choice = ds.Choice(design.NAV_MODES, "buttons", self._nav_mode_set)
+        self.nav_note = ds.text("", ("ds-row-sub",))
+        cell.append(self.nav_choice.widget)
+        cell.append(self.nav_note)
         plate.append(cell)
-        self.bar_close_row = ds.SwitchRow(
-            "App bezárása gomb az alsó sávon",
-            "Az appot a fejléc X-ével és az Appváltóban is bezárhatod",
-            on_toggle=self._bar_close_set,
-        )
-        plate.append(self.bar_close_row.widget)
+        cell = self.bar_cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
+                                       spacing=ds.dp(10))
+        side = design.bar_layout_mode(self.m.SETTINGS)
+        self.bar_choice = ds.Choice(design.BAR_LAYOUTS, side, self._bar_layout_set)
+        self.ha_choice = ds.Choice(design.BAR_HA_PLACES, side, self._bar_layout_set)     # ugyanaz a beállítás, gombok nélkül
+        self.bar_note = ds.text("", ("ds-row-sub",))
+        for w in (self.bar_choice.widget, self.ha_choice.widget, self.bar_note):
+            cell.append(w)
+        plate.append(cell)
+        self.app.nav_mode.listeners.append(self._nav_refresh)
+        self._nav_refresh()
+        self.bar_apps_row = ds.SwitchRow(
+            "Appok az alsó sávon", "Az appsor a Kezdőlapról az alsó sávra kerül, így app fölött is elérhető.",
+            on_toggle=self._bar_apps_set)
+        plate.append(self.bar_apps_row.widget)
 
         plate = page.section("Billentyűzet")
         cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
@@ -815,7 +927,7 @@ class SettingsFrame:
                           spacing=ds.dp(10))
         wp_grid = Gtk.Grid(column_spacing=ds.dp(10), row_spacing=ds.dp(10),
                            column_homogeneous=True)
-        for idx, b in enumerate(pth_wallpaper.BUILTINS):
+        for idx, b in enumerate((pth_wallpaper.SKY, *pth_wallpaper.BUILTINS)):
             card, pic = self._wp_card_widget(b["key"], b["title"])
             self._wp_cards[b["key"]] = card
             self._wp_builtin_thumbs[b["key"]] = pic
@@ -855,7 +967,7 @@ class SettingsFrame:
         if k.startswith("picture:"):
             base = os.path.basename(k[len("picture:"):])
             return os.path.splitext(base)[0].replace("_", " ").replace("-", " ")[:24] or base
-        return pth_wallpaper.BUILTIN_MAP[pth_wallpaper.DEFAULT_WALLPAPER]["title"]
+        return pth_wallpaper.SKY["title"]
 
     def _wp_refresh_thumbs(self):
         tw, th = ds.dp(224), ds.dp(126)
@@ -904,28 +1016,15 @@ class SettingsFrame:
         for k, card in self._wp_cards.items():
             ds.set_class(card, "is-sel", k == key)
         if hasattr(self.app, "apply_wallpaper"):
-            self.app.apply_wallpaper(force=True)
+            self.app.apply_wallpaper()
         self.refresh_rail()
         self.app_page.set_status("Háttérkép: " + title)
 
-    def _accent_setting(self):
-        """A mentett kiemelőszín (None, ha nincs: akkor a theme.py a PTH_ACCENT-et nézi)."""
-        k = (self.m.SETTINGS.get("display") or {}).get("accent")
-        return k if k in pth_theme.ACCENT_PRESETS else None
-
-    def _accent_key(self):
-        k = self._accent_setting() or os.environ.get("PTH_ACCENT")
-        return k if k in pth_theme.ACCENT_PRESETS else pth_theme.DEFAULT_ACCENT
-
-    def _nav_align_key(self):
-        return design.nav_align_mode(self.m.SETTINGS)
-
     def _appearance_refresh(self):
         mode = design.theme_mode(self.m.SETTINGS)
-        self.theme_choice.set_selected(mode)
-        self.accent_choice.set_selected(self._accent_key())
-        self.nav_align_choice.set_selected(self._nav_align_key())
-        self.bar_close_row.set_active(design.bar_close_on(self.m.SETTINGS))
+        self.appearance.refresh(self.m.SETTINGS)
+        self._nav_refresh()
+        self.bar_apps_row.set_active(bool(self.m.SETTINGS["display"].get("bar_apps")))
         self.kb_choice.set_selected(pth_osk_layout.variant())
         if mode == "auto":
             rise, sset = self.m.sun_events(self.m.now().date())
@@ -954,11 +1053,8 @@ class SettingsFrame:
     def _accent_set(self, key):
         self.m.SETTINGS.setdefault("display", {})["accent"] = key
         pth_settings.save(self.m.SETTINGS)
-        # a dizájnrendszer CSS-e a kiemelőszínnel együtt épül újra (ritka művelet)
-        GLib.idle_add(lambda: (self.app.apply_design_css(), self.app._recolor(),
-                               self.paint_icons(), False)[3])
-        self.app_page.set_status("Kiemelőszín: " + pth_theme.ACCENT_PRESETS[key][2]
-                                 .replace(" (alapértelmezett)", ""))
+        self.app._recolor()
+        self.app_page.set_status("Kiemelés: " + design.accent_name(key))
 
     def _kb_set(self, name):
         try:
@@ -975,16 +1071,39 @@ class SettingsFrame:
             self.kb_choice.set_selected(name)
             self.app_page.set_status("Billentyűzet: " + dict(pth_osk_layout.VARIANT_NAMES)[name])
 
-    def _bar_close_set(self, on):
-        self.m.SETTINGS.setdefault("display", {})["bar_close"] = bool(on)
+    def _bar_apps_set(self, on):
+        self.m.SETTINGS.setdefault("display", {})["bar_apps"] = bool(on)
         pth_settings.save(self.m.SETTINGS)
-        self.app.apply_nav_align()
-        self.app_page.set_status("App bezárása gomb: " + ("az alsó sávon" if on else "kikapcsolva"))
+        self.app.dock.moved(asked=True)
+        self.refresh_rail()
+        self.app_page.set_status("Az appok az alsó sávon vannak" if on else "Az appok a Kezdőlapon vannak")
 
-    def _nav_align_set(self, align):
-        self.m.SETTINGS.setdefault("display", {})["nav_align"] = align
+    def _nav_refresh(self):
+        """A navigáció választói: Gesztusoknál a második az okosotthon gombjáé, és csak akkor látszik, ha van ilyen gomb."""
+        cfg, nav = self.m.SETTINGS, self.app.nav_mode
+        side, choices = design.bar_layout_mode(cfg), pth_nav_mode.place_choices(cfg, nav.touch, self.app.home_panel is not None)
+        self.nav_choice.set_selected("gestures" if nav.on else "buttons")
+        self.nav_choice.opts["gestures"].set_sensitive(nav.touch)
+        self.nav_note.set_label(pth_nav_mode.hint(cfg, nav.touch))
+        for choice, on in ((self.bar_choice, not nav.on), (self.ha_choice, nav.on)):
+            choice.set_selected(side)
+            choice.widget.set_visible(on)
+        self.bar_note.set_label(
+            "Az Összes app mindig középen, az idő és a kapcsolatok a jobb szélen vannak." if not nav.on else
+            "Az okosotthon gombjának helye az alsó sávon.")
+        self.bar_cell.set_visible(choices is not None)
+
+    def _nav_mode_set(self, key):
+        self.app.nav_mode.choose(key)
+        self.refresh_rail()
+        self.app_page.set_status("Navigáció: " + dict(design.NAV_MODES)[key])
+
+    def _bar_layout_set(self, key):
+        disp = self.m.SETTINGS.setdefault("display", {})
+        disp["bar_layout"] = key
+        if (disp.get("nav_align") == "left") != (key == "left"):       # a tartalék sáv is ezen az oldalon legyen
+            disp["nav_align"] = "left" if key == "left" else "center"
         pth_settings.save(self.m.SETTINGS)
         if hasattr(self.app, "apply_nav_align"):
             self.app.apply_nav_align()
-        self._appearance_refresh()
-        self.app_page.set_status("Navigációs gombok helye: " + dict(design.NAV_ALIGNS)[align])
+        self.app_page.set_status("Navigációs sáv: " + dict(design.BAR_HA_PLACES if self.app.nav_mode.on else design.BAR_LAYOUTS)[key])

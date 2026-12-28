@@ -4,11 +4,11 @@ leírás: docs/DESIGN.md.
 
 Egységes elemek: Page (oldalváz fejléccel, állapotsorral, görgethető tartalommal),
 section + plate (szakaszcím + sorlemez), Row / nav_row / switch_row / action_row,
-Level (főzőlap-csúszka), Choice (választó), RadioRow, button, NavStack (aloldalak),
+Slider (csúszka), Choice (választó), RadioRow, button, NavStack (aloldalak),
 Icon (saját vonalas ikonkészlet: src/icons, színezve, pontos képpontméretben).
 Használat előtt: ds.init(ui_scale) – a launcher UI_SCALE-jével.
 """
-import math
+import functools
 import os
 import time
 import weakref
@@ -17,7 +17,9 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
+gi.require_version("Graphene", "1.0")
+gi.require_version("Gsk", "4.0")
+from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
 
 import design  # noqa: E402
 import edge_glow as pth_edge_glow  # noqa: E402
@@ -79,6 +81,19 @@ def text(txt="", css=("ds-note",), **kw):
     return lb
 
 
+@functools.lru_cache(maxsize=256)
+def _ink(color):
+    attrs = Pango.AttrList()
+    if color:
+        attrs.insert(Pango.attr_foreground_new(*(int(color[i:i + 2], 16) * 257 for i in (1, 3, 5))))
+    return attrs
+
+
+def set_ink(lb, color):
+    """Egy címke szövegszíne a stílusáé helyett; None: a stílusé."""
+    lb.set_attributes(_ink(color))
+
+
 def set_class(w, cls, on):
     if on:
         w.add_css_class(cls)
@@ -86,18 +101,111 @@ def set_class(w, cls, on):
         w.remove_css_class(cls)
 
 
+def set_theme_class(w, theme):
+    """A widget `ds-light` / `ds-dark` osztálya. A többi osztálya (kiemelőszín, no-anim) másé, ezért marad."""
+    for t in ("light", "dark"):
+        set_class(w, f"ds-{t}", t == theme)
+
+
+def set_accent_class(win, key):
+    """Az ablak kiemelőszínének osztálya. A GTK a stílusokat az osztálynevek szerint tárolja: enélkül a még nem látott
+    lapokon a régi színt venné elő. Ablak teljes osztálylistáját ezért sehol nem szabad felülírni."""
+    for c in win.get_css_classes():
+        if c.startswith("accent-") and c != f"accent-{key}":
+            win.remove_css_class(c)
+    win.add_css_class(f"accent-{key}")
+
+
+def theme_of(w):
+    """Melyik témában áll a widget: a legközelebbi ős `ds-light` / `ds-dark` osztálya."""
+    while w is not None:
+        for t in ("light", "dark"):
+            if w.has_css_class(f"ds-{t}"):
+                return t
+        w = w.get_parent()
+    return "light"
+
+
+# ------------------------------------------------------------------ rajz
+def rgba(color, alpha=1.0):
+    """Gdk.RGBA „#rrggbb” szövegből vagy (r, g, b) hármasból (0–255)."""
+    c = Gdk.RGBA()
+    if isinstance(color, str):
+        c.parse(color)
+    else:
+        c.red, c.green, c.blue = (v / 255 for v in color)
+    c.alpha = alpha
+    return c
+
+
+def rect(x, y, w, h):
+    return Graphene.Rect().init(x, y, w, h)
+
+
+def rounded(x, y, w, h, r):
+    shape = Gsk.RoundedRect()
+    shape.init_from_rect(rect(x, y, w, h), r)
+    return shape
+
+
+def zoom(k):
+    """Egy mozgó nagyítás fél százalékos lépésekben. A GTK minden új nagyításhoz külön betűkészletet készít, és meg is
+    tartja: folytonos nagyításnál a rajta lévő felirat képkockánként új memóriát foglalna."""
+    return round(k * 200) / 200
+
+
+class Texts:
+    """Feliratok rajzolása elrendezés nélkül. A kész szövegek megmaradnak: mozgás közben ugyanazok a számok
+    jönnek elő újra meg újra."""
+    MAX = 500
+
+    def __init__(self, widget):
+        self.widget, self.made = widget, {}
+
+    def layout(self, text, size, weight, width=0, tight=0.0):
+        """`size`: dp; `width`: ennél hosszabb szöveg végét levágja (képpont); `tight`: betűköz-szűkítés (em)."""
+        key = (text, dp(size), weight, width, tight)
+        lay = self.made.get(key)
+        if lay is None:
+            if len(self.made) >= self.MAX:
+                self.made.clear()
+            lay = self.made[key] = self.widget.create_pango_layout(text)
+            f = Pango.FontDescription()
+            f.set_family("Inter Variable, Inter, Ubuntu")
+            f.set_weight(Pango.Weight(weight))
+            f.set_absolute_size(key[1] * Pango.SCALE)
+            lay.set_font_description(f)
+            attrs = Pango.AttrList()
+            attrs.insert(Pango.attr_font_features_new("tnum=1"))      # egyforma széles számjegyek
+            if tight:
+                attrs.insert(Pango.attr_letter_spacing_new(int(-tight * key[1] * Pango.SCALE)))
+            lay.set_attributes(attrs)
+            if width:
+                lay.set_width(int(width) * Pango.SCALE)
+                lay.set_ellipsize(Pango.EllipsizeMode.END)
+        return lay
+
+    @staticmethod
+    def put(snap, lay, x, y, color, align=0.0):
+        """`align`: 0: az `x`-nél kezdődik, 0.5: köré igazodik."""
+        if align:
+            x -= lay.get_pixel_size()[0] * align
+        snap.save()
+        snap.translate(Graphene.Point().init(x, y))
+        snap.append_layout(lay, color)
+        snap.restore()
+
+
 # ------------------------------------------------------------------ ikonok
+ICON_TEXTURES = 800          # bőven több, mint ami egyszerre látszik; a kint lévő ikon a sajátját úgyis tartja
 _ICON_SRC = {}
-_ICON_TEX = {}
 
 
+@functools.lru_cache(maxsize=ICON_TEXTURES)
 def icon_texture(name, color, size):
     """Színezett, pontosan size×size képpontos textúra (gyorsítótárazva). A GTK saját
     symbolic újraszínezése csak a kitöltést cseréli, a vonalat nem – ezért a színt az
     SVG szövegébe írjuk, és a librsvg pontosan a kért méretben rajzolja meg."""
-    key = (name, color, size)
-    if key in _ICON_TEX:
-        return _ICON_TEX[key]
     src = _ICON_SRC.get(name)
     if src is None:
         try:
@@ -113,12 +221,11 @@ def icon_texture(name, color, size):
             tex = Gdk.Texture.new_from_bytes(GLib.Bytes.new(data))
         except (GLib.Error, ValueError):
             tex = None
-    _ICON_TEX[key] = tex
     return tex
 
 
 class Icon:
-    """Egy ikon a saját készletből; a színe téma / kiemelőszín / kiválasztás szerint
+    """Egy ikon a saját készletből; a színe téma és kiválasztás szerint
     cserélhető (set_color). Hiányzó fájlnál üres marad, a felület nem törik el."""
 
     def __init__(self, name, size_dp=None):
@@ -151,6 +258,40 @@ class Icon:
             self.widget.clear()
 
 
+@functools.lru_cache(maxsize=64)
+def logo_texture(stroke, dot, size):
+    """A Pi5 Touch Home logója két színnel, pontosan size×size képpontos textúraként."""
+    try:
+        data = design.logo_svg(stroke, dot, size).encode()
+        return Gdk.Texture.new_from_bytes(GLib.Bytes.new(data))
+    except (GLib.Error, ValueError):
+        return None
+
+
+class Logo:
+    """A Pi5 Touch Home közös, két színnel (vonal, pont) festhető logója, minden méretben éles."""
+
+    def __init__(self, size_dp, stroke=None, dot=None):
+        self.px = dp(size_dp)
+        self.stroke = None
+        self.dot = None
+        self.widget = Gtk.Image(pixel_size=self.px, css_classes=["ds-logo"], can_target=False,
+                                halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        self.widget.set_size_request(self.px, self.px)
+        if stroke is not None and dot is not None:
+            self.set_colors(stroke, dot)
+
+    def set_colors(self, stroke, dot):
+        if stroke == self.stroke and dot == self.dot:
+            return
+        self.stroke, self.dot = stroke, dot
+        tex = logo_texture(stroke, dot, self.px)
+        if tex is not None:
+            self.widget.set_from_paintable(tex)
+        else:
+            self.widget.clear()
+
+
 # ------------------------------------------------------------------ oldalváz
 class Page:
     """Egy jobb oldali lap: fejléc (cím, jobbra az állapotsor, opcionálisan
@@ -161,7 +302,8 @@ class Page:
         S = design.SIZE
         self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-page"],
                               hexpand=True, vexpand=True)
-        head = Gtk.Box(spacing=dp(12), margin_start=dp(S["sheet_pad_x"]),
+        head = Gtk.Box(spacing=dp(12), css_classes=["ds-page-head"],
+                       margin_start=dp(S["sheet_pad_x"]),
                        margin_end=dp(S["sheet_pad_x"]), margin_top=dp(S["sheet_pad_top"]),
                        margin_bottom=dp(10), valign=Gtk.Align.CENTER)
         self.title = label(title, ("ds-title",), hexpand=False, ellipsize=False)
@@ -279,6 +421,11 @@ def notify_osk_visible(visible):
             cb(bool(visible))
         except Exception:
             pass
+
+
+def watch_osk(fn):
+    """`fn(látszik)`: a billentyűzet megjelent vagy eltűnt. A hívó tartsa életben a függvényt."""
+    _OSK_LISTENERS.add(fn)
 
 
 def keep_above_keyboard(scroll, content, ent):
@@ -409,6 +556,18 @@ class Row:
         set_class(self.widget, "has-sub", bool(text))
 
 
+def split_row(row, side):
+    """Koppintható sor, mellette saját gombokkal. A gomb nem lehet a sorgombon belül: a GTK-ban
+    a külső gomb elvinné a koppintását."""
+    line = Gtk.Box(css_classes=["ds-split"])
+    line.set_overflow(Gtk.Overflow.HIDDEN)        # a lemez kerek sarka a sorra is érvényes
+    row.widget.set_hexpand(True)
+    side.add_css_class("ds-side")
+    line.append(row.widget)
+    line.append(side)
+    return line
+
+
 def clear_box(box):
     c = box.get_first_child()
     while c is not None:
@@ -468,8 +627,27 @@ class SwitchRow(Row):
             self.switch.set_active(bool(on))
 
 
+class SwitchButton:
+    """A kapcsoló önmagában (fejlécben, gombsorban), legalább 48 dp-s érintési hellyel. `label_too`: előtte a neve is látszik."""
+
+    def __init__(self, name, on_toggle, label_too=False):
+        self.switch = Gtk.Switch(css_classes=["ds-switch"], can_target=False, can_focus=False, valign=Gtk.Align.CENTER)
+        self.widget = Gtk.Button(css_classes=["ds-switch-btn"], valign=Gtk.Align.CENTER)
+        line = Gtk.Box(spacing=dp(12), halign=Gtk.Align.CENTER)
+        if label_too:
+            line.append(label(name, ("ds-row-title",), ellipsize=False))
+        line.append(self.switch)
+        self.widget.set_child(line)
+        self.widget.update_property([Gtk.AccessibleProperty.LABEL], [name])
+        self.widget.connect("clicked", lambda *_: (self.set_active(not self.switch.get_active()), on_toggle(self.switch.get_active())))
+
+    def set_active(self, on):
+        if self.switch.get_active() != bool(on):
+            self.switch.set_active(bool(on))
+
+
 def button(text, on_tap=None, kind="secondary", **kw):
-    """Gomb: secondary (semleges), primary (kiemelőszín), danger (piros)."""
+    """Gomb: secondary (semleges), primary (a kiemelés színe), danger (piros, figyelmeztető ikonnal)."""
     b = Gtk.Button(css_classes=["ds-btn"] + ([f"is-{kind}"] if kind != "secondary" else []),
                    **kw)
     b.set_child(label(text, xalign=0.5, ellipsize=False))
@@ -565,21 +743,34 @@ def disarm_entry(ent):
     _set_entry_focusable(ent, False)
 
 
-def tap_only_entry(ent, on_tap_osk=None):
+def free_gestures(widget):
+    """Egy végleg eldobott, saját rajzú elem mozdulatfigyelői: az elem tartja őket, a kezelőik meg az elemet, és ezt a
+    kört (a fele a GTK-ban van) a Python szemétgyűjtője nem látja, ezért magától bent maradna."""
+    for gesture in list(widget.observe_controllers()):
+        widget.remove_controller(gesture)
+
+
+def arm_entry(ent, on_osk=None):
+    """A mező használatba vétele: kurzor és billentyűzet. Koppintásra, vagy ha a felhasználó olyat választott, amihez
+    rögtön írnia kell (jelszavas hálózat). Vissza: disarm_entry()."""
+    _set_entry_focusable(ent, True)
+    ent.grab_focus()
+    if callable(on_osk) and not os.environ.get("PTH_TEST"):
+        on_osk(True)
+
+
+def tap_only_entry(ent, on_tap_osk=None, before=None):
     """Beviteli mező, amely SOHA nem kap automatikus fókuszt oldalváltáskor (így a
-    képernyő-billentyűzet csak akkor jelenik meg, ha a felhasználó valóban bele koppint)."""
+    képernyő-billentyűzet csak akkor jelenik meg, ha a felhasználó valóban bele koppint).
+    `before(kész)`: ami a billentyűzet előtt történik (a panel félreáll); a végén hívja a `kész()`-t."""
     _set_entry_focusable(ent, False)
 
     click = Gtk.GestureClick()
     click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
 
-    def on_press(*_):
-        _set_entry_focusable(ent, True)
-        ent.grab_focus()
-        if callable(on_tap_osk) and not os.environ.get("PTH_TEST"):
-            on_tap_osk(True)
-
-    click.connect("pressed", on_press)
+    def arm():
+        arm_entry(ent, on_tap_osk)
+    click.connect("pressed", lambda *_: before(arm) if before is not None else arm())
     ent.add_controller(click)
 
     fc = Gtk.EventControllerFocus()
@@ -679,7 +870,7 @@ class Progress:
             set_class(s, "is-cur", i == cur)
 
 
-# ------------------------------------------------------------------ főzőlap-csúszka
+# ------------------------------------------------------------------ csúszka
 H_DRAG_HOLD_S = 0.8     # a kézmozdulat-figyelő ennyin belül szól az ujj felemelése után
 _h_drag_ts = -1e9
 
@@ -695,143 +886,291 @@ def h_drag_recent(now=None):
     return (time.monotonic() if now is None else now) - _h_drag_ts < H_DRAG_HOLD_S
 
 
-class Level:
-    """Szegmenses csúszka, mint egy indukciós főzőlap teljesítményskálája: minden
-    fokozat egy szegmens, a világítók a beállított szintig érnek, az aktuális magasabb.
-    Koppintás vagy húzás a sávon. on_change(érték) minden változáskor (húzás közben is)."""
+def percent(v):
+    return f"{int(round(v))}%"
 
-    def __init__(self, lo, hi, step, value, on_change=None, on_drag_state=None,
-                 css=(), height_dp=None):
-        self.lo, self.hi, self.step = lo, hi, step
-        self.on_change = on_change
-        self.on_drag_state = on_drag_state
-        n = design.level_count(lo, hi, step)
-        self.widget = Gtk.Box(css_classes=["ds-level", *css], hexpand=True,
-                              height_request=dp(height_dp or design.SIZE["level"]))
-        self._row = Gtk.Box(spacing=dp(design.SIZE["seg_gap"]), homogeneous=True, hexpand=True,
-                            valign=Gtk.Align.CENTER, can_target=False)
-        self.segs = []
-        for _ in range(n):
-            s = Gtk.Box(css_classes=["ds-seg"], valign=Gtk.Align.CENTER)
-            self.segs.append(s)
-            self._row.append(s)
-        self.widget.append(self._row)
-        self.value = design.level_snap(value, lo, hi, step)
-        self._paint()
-        click = Gtk.GestureClick()
-        click.connect("pressed", self._click_press)
-        click.connect("released", lambda *_a: self._drag_state(False))
-        click.connect("cancel", lambda *_a: self._drag_state(False))
-        self.widget.add_controller(click)
+
+class Slider(Gtk.Widget):
+    """A felület egyetlen csúszkája: egy tömör sáv, benne az ikon, a név, halványan a `sub`, jobbra az érték. A bal
+    oldala az értékig a kiemelés színével van kitöltve, és a feliratok színe pontosan a kitöltés szélén vált.
+
+    Bárhol megfogható; koppintásra oda áll. Amíg nem dől el, hogy az ujj koppint, húz vagy a lapot görgeti, az érték
+    nem mozdul. `on_change(érték)`: minden új fokozatnál, húzás közben is; `on_drag_state(bool)`: megfogták, elengedték;
+    `on_icon`: koppintás az ikonra (némítás). `well`: sorlemezen áll, ezért az üres része a lap színe."""
+
+    PAD, ICON, GAP = 22, 26, 14
+
+    VALUE_HIDE_MS = 1200
+    VALUE_FADE_MS = 220
+
+    def __init__(self, name, lo, hi, step, value, icon=None, sub="", fmt=percent, on_change=None, on_drag_state=None,
+                 on_icon=None, well=False, auto_hide_value=False):
+        super().__init__(css_classes=["ds-slider"], hexpand=True, accessible_role=Gtk.AccessibleRole.SLIDER)
+        self.name, self.lo, self.hi, self.step = name, lo, hi, step
+        self.icon, self.sub, self.fmt, self.well = icon, sub, fmt, well
+        self.auto_hide_value = bool(auto_hide_value)
+        self._val_alpha = 0.0 if self.auto_hide_value else 1.0
+        self._val_hide_tid = 0
+        self._val_fade_tid = 0
+        self._val_fade_t0 = 0.0
+        self.on_change, self.on_drag_state, self.on_icon = on_change, on_drag_state, on_icon
+        self.value = design.slider_snap(value, lo, hi, step)
+        self.muted = self.dragging = self.passive = False
+        self._passive_val = None
+        self._passive_lo, self._passive_hi = lo, hi
+        self._texts = Texts(self)
+        self.update_property([Gtk.AccessibleProperty.LABEL, Gtk.AccessibleProperty.VALUE_MIN,
+                              Gtk.AccessibleProperty.VALUE_MAX], [name, float(lo), float(hi)])
+        self._tell()
+        tap = Gtk.GestureClick()
+        tap.connect("released", self._tap)
+        self.add_controller(tap)
         drag = Gtk.GestureDrag()
-        drag.connect("drag-begin", lambda *_a: self._drag_state(True))
         drag.connect("drag-update", self._drag)
-        drag.connect("drag-end", self._drag_end)
-        drag.connect("cancel", lambda *_a: self._drag_state(False))
-        self.widget.add_controller(drag)
+        drag.connect("drag-end", lambda *_a: self._release())
+        drag.connect("cancel", lambda *_a: self._release())
+        self.add_controller(drag)
 
-    def _drag_end(self, _g, dx, dy):
-        if abs(dx) > abs(dy):
-            note_h_drag()
-        self._drag_state(False)
+    # -------------------------------------------------- érték
+    def _shown_value(self):
+        if self.passive and self._passive_val is not None:
+            return self._passive_val, self._passive_lo, self._passive_hi
+        return self.value, self.lo, self.hi
 
-    def _drag_state(self, active):
-        if self.on_drag_state is not None:
-            self.on_drag_state(bool(active))
+    def _tell(self):
+        val, _lo, _hi = self._shown_value()
+        self.update_property([Gtk.AccessibleProperty.VALUE_NOW, Gtk.AccessibleProperty.VALUE_TEXT],
+                             [float(val), self._value_text()])
 
-    def _click_press(self, _g, _n, x, _y):
-        self._drag_state(True)
-        self._at(x)
+    def _value_text(self):
+        return "Némítva" if self.muted else self.fmt(self._shown_value()[0])
+
+    def set_value(self, v):
+        v = design.slider_snap(v, self.lo, self.hi, self.step)
+        if v != self.value:
+            self.value = v
+            self._tell()
+            self.queue_draw()
+
+    def set_passive(self, on, value=None, lo=0, hi=100):
+        """Csak olvasható, nem aktív állapot: nem húzható, halvány kitöltés, opcionálisan kerekítetlen érték."""
+        on = bool(on)
+        rv = max(lo, min(hi, float(value))) if (on and value is not None) else None
+        changed = (on != self.passive or rv != self._passive_val
+                   or (on and (lo != self._passive_lo or hi != self._passive_hi)))
+        self.passive = on
+        self._passive_val = rv
+        self._passive_lo, self._passive_hi = lo, hi
+        if on and self.dragging:
+            self._release()
+        self.set_can_target(not on)
+        if changed:
+            self._tell()
+            self.queue_draw()
+
+    def show(self, **look):
+        """A név, ikon, `sub` vagy a némítás cseréje; csak akkor rajzol újra, ha valóban más lett."""
+        if any(getattr(self, k) != v for k, v in look.items()):
+            for k, v in look.items():
+                setattr(self, k, v)
+            self._tell()
+            self.queue_draw()
+
+    def reveal_value(self, schedule_hide=True):
+        """A % megjelenítése (auto_hide_value esetén); opcionálisan késleltetett elhalványítással."""
+        if not self.auto_hide_value:
+            return
+        self._cancel_value_timers()
+        changed = self._val_alpha != 1.0
+        self._val_alpha = 1.0
+        if changed:
+            self.queue_draw()
+        if schedule_hide and not self.dragging:
+            self._schedule_value_hide()
+
+    def hide_value_now(self):
+        if not self.auto_hide_value:
+            return
+        self._cancel_value_timers()
+        if self._val_alpha != 0.0:
+            self._val_alpha = 0.0
+            self.queue_draw()
+
+    def _cancel_value_timers(self):
+        if self._val_hide_tid:
+            GLib.source_remove(self._val_hide_tid)
+            self._val_hide_tid = 0
+        if self._val_fade_tid:
+            self.remove_tick_callback(self._val_fade_tid)
+            self._val_fade_tid = 0
+
+    def _schedule_value_hide(self):
+        if self._val_hide_tid:
+            GLib.source_remove(self._val_hide_tid)
+        self._val_hide_tid = GLib.timeout_add(self.VALUE_HIDE_MS, self._start_value_fade)
+
+    def _start_value_fade(self):
+        self._val_hide_tid = 0
+        if not self.auto_hide_value or self.dragging:
+            return False
+        root = self.get_root()
+        if not self.get_mapped() or (root is not None and root.has_css_class("no-anim")):
+            self._val_alpha = 0.0
+            self.queue_draw()
+            return False
+        self._val_fade_t0 = GLib.get_monotonic_time()
+        if not self._val_fade_tid:
+            self._val_fade_tid = self.add_tick_callback(self._value_fade_tick)
+        return False
+
+    def _value_fade_tick(self, _w, clock):
+        t = (clock.get_frame_time() - self._val_fade_t0) / (self.VALUE_FADE_MS * 1000.0)
+        if t >= 1.0:
+            self._val_alpha = 0.0
+            self._val_fade_tid = 0
+            self.queue_draw()
+            return False
+        self._val_alpha = max(0.0, 1.0 - max(0.0, t))
+        self.queue_draw()
+        return True
+
+    def _user_value(self, x):
+        old = self.value
+        self.set_value(design.slider_value_at(x, self.get_width(), self.lo, self.hi, self.step))
+        self.reveal_value(schedule_hide=not self.dragging)
+        if self.value != old and self.on_change is not None:
+            self.on_change(self.value)
+
+    # -------------------------------------------------- érintés
+    def _tap(self, _g, _n, x, _y):
+        if self.passive:
+            return
+        if self.on_icon is not None and x < dp(self.PAD + self.ICON + self.GAP):
+            self.on_icon()
+        else:
+            self._user_value(x)
 
     def _drag(self, g, dx, dy):
-        if abs(dx) > max(8.0, abs(dy)):
-            pth_edge_glow.note_h_drag()
+        if self.passive:
+            return
+        if not self.dragging:
+            if abs(dx) < dp(8) or abs(dx) < abs(dy):
+                return
+            g.set_state(Gtk.EventSequenceState.CLAIMED)      # innentől a lap nem görgethető vele, és koppintás sem lesz belőle
+            self.dragging = True
+            if self.on_drag_state is not None:
+                self.on_drag_state(True)
+        pth_edge_glow.note_h_drag()
         ok, sx, _sy = g.get_start_point()
         if ok:
-            self._at(sx + dx)
+            self._user_value(sx + dx)
 
-    def _at(self, x):
-        v = design.level_value_at(x, self.widget.get_width(), self.lo, self.hi, self.step)
-        if v != self.value:
-            self.value = v
-            self._paint()
-            if self.on_change is not None:
-                self.on_change(v)
+    def _release(self):
+        if self.dragging:
+            self.dragging = False
+            note_h_drag()
+            if self.auto_hide_value:
+                self._schedule_value_hide()
+            if self.on_drag_state is not None:
+                self.on_drag_state(False)
 
-    def set_value(self, v):
-        v = design.level_snap(v, self.lo, self.hi, self.step)
-        if v != self.value:
-            self.value = v
-            self._paint()
+    # -------------------------------------------------- rajz
+    def do_measure(self, orientation, _for_size):
+        if orientation == Gtk.Orientation.VERTICAL:
+            h = dp(design.SIZE["slider_h"])
+            return h, h, -1, -1
+        return dp(200), dp(320), -1, -1
 
-    def _paint(self):
-        lit = design.level_lit(self.value, self.lo, self.hi, self.step)
-        for i, s in enumerate(self.segs):
-            set_class(s, "is-on", i < lit)
-            set_class(s, "is-cur", i == lit - 1)
+    def do_snapshot(self, snap):
+        if self.get_width() > 0:
+            self._draw(snap, self.get_width(), self.get_height(), self.value)
+
+    def _draw(self, snap, w, h, value):
+        pal = design.palette(theme_of(self))
+        if self.passive:
+            val, lo, hi = self._shown_value()
+            edge = round(w * design.slider_share(val, lo, hi))
+            fill = ("slider_idle", "rail_icon", "rail_icon")
+            rest = ("sheet" if self.well else "plate", "rail_icon", "dim")
+        else:
+            edge = round(w * design.slider_share(value, self.lo, self.hi))
+            fill = ("on_mute", "fg", "fg") if self.muted else ("on", "on_fg", "on_dim")
+            rest = ("sheet" if self.well else "plate", "fg", "dim")
+        parts = [(rect(x0, 0, x1 - x0, h), look) for x0, x1, look in
+                 ((0, edge, fill), (edge, w, rest)) if x1 > x0]
+        snap.push_rounded_clip(rounded(0, 0, w, h, dp(design.RADIUS["slider"])))
+        for part, (bg, _fg, _dim) in parts:
+            snap.append_color(rgba(pal[bg]), part)
+        snap.pop()
+        for part, (_bg, fg, dim) in parts:          # a sarkok vágásán kívül: a szövegnek így nem kell külön videokártya-program
+            snap.push_clip(part)
+            self._face(snap, w, h, pal[fg], pal[dim])
+            snap.pop()
+
+    def prepare(self, w, renderer):
+        """A `w` széles csúszka egyszer a képernyőn kívül kirajzolva: a betűi, az ikonjai és a videokártya programjai így
+        nem az első megjelenéskor töltődnek be."""
+        snap, h = Gtk.Snapshot(), dp(design.SIZE["slider_h"])
+        self._draw(snap, w, h, (self.lo + self.hi) / 2)
+        renderer.render_texture(snap.to_node(), rect(0, 0, w, h))
+
+    def _face(self, snap, w, h, fg, dim):
+        """A feliratok egy színnel; a kitöltés két oldalára kétszer rajzolva."""
+        put, layout, ink = self._texts.put, self._texts.layout, rgba(fg)
+        x, gap = dp(self.PAD), dp(self.GAP)
+        if self.icon:
+            px = dp(self.ICON)
+            tex = icon_texture(self.icon, fg, px)
+            if tex is not None:
+                snap.append_texture(tex, rect(x, (h - px) // 2, px, px))
+            x += px + gap
+        num = layout(self._value_text(), *((19, 500) if self.muted else (30, 300, 0, 0.03)))
+        num_w, num_h = num.get_pixel_size()
+        if self._val_alpha > 0.0:
+            put(snap, num, w - dp(self.PAD) - num_w, (h - num_h) / 2, rgba(fg, self._val_alpha))
+        # A számnak mindig a legszélesebb helye marad ki, így húzás közben a `sub` vége nem ugrál
+        wide = 0 if (self.auto_hide_value and self._val_alpha <= 0.0) else max(
+            num_w, *(layout(self.fmt(v), 30, 300, 0, 0.03).get_pixel_size()[0] for v in (self.lo, self.hi)))
+        room = w - dp(self.PAD) - (wide + gap if wide else 0) - x
+        name = layout(self.name, 19, 600)
+        name_w, name_h = name.get_pixel_size()
+        if name_w > room:
+            name = layout(self.name, 19, 600, max(1, room))
+        put(snap, name, x, (h - name_h) / 2, ink)
+        room -= name_w + gap
+        if self.sub and room > dp(40):
+            sub = layout(self.sub, 15, 500, room)
+            base = (h - name_h) / 2 + (name.get_baseline() - sub.get_baseline()) / Pango.SCALE
+            put(snap, sub, x + name_w + gap, base, rgba(dim))
 
 
-class LevelCell:
-    """Csúszka-cella egy sorlemezben: cím + nagy érték, alatta a főzőlap-skála,
-    alatta opcionális gombsor és megjegyzés."""
+class SliderCell:
+    """Csúszka egy sorlemezben, alatta nem kötelező magyarázó sor."""
 
-    def __init__(self, title, lo, hi, step, value, fmt=str, on_change=None, subtitle=None):
-        self.fmt = fmt
-        self._user_cb = on_change
-        self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"])
-        top = Gtk.Box(spacing=dp(12))
-        texts, self.title, self.sub = _row_texts(title, subtitle)
-        top.append(texts)
-        self.value_lbl = label(fmt(value), ("ds-value-big",), xalign=1.0, ellipsize=False,
-                               valign=Gtk.Align.CENTER)
-        top.append(self.value_lbl)
-        self.widget.append(top)
-        self.level = Level(lo, hi, step, value, self._changed)
-        self.widget.append(self.level.widget)
-        self.actions = Gtk.Box(spacing=dp(8), margin_top=dp(4))
-        self.widget.append(self.actions)
-        self.actions.set_visible(False)
+    def __init__(self, name, lo, hi, step, value, note="", **kw):
+        self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell", "is-slider"], spacing=dp(8))
+        self.slider = Slider(name, lo, hi, step, value, well=True, **kw)
+        self.widget.append(self.slider)
+        self.note = text("", ("ds-row-sub",), margin_start=dp(8))
+        self.widget.append(self.note)
+        self.set_note(note)
 
-    def _changed(self, v):
-        self.value_lbl.set_label(self.fmt(v))
-        if self._user_cb is not None:
-            self._user_cb(v)
-
-    def set_value(self, v):
-        self.level.set_value(v)
-        self.value_lbl.set_label(self.fmt(self.level.value))
-
-    def set_subtitle(self, txt):
-        self.sub.set_label(txt or "")
-        self.sub.set_visible(bool(txt))
-
-    def add_action(self, w):
-        self.actions.append(w)
-        self.actions.set_visible(True)
-        return w
+    def set_note(self, note):
+        self.note.set_label(note)
+        self.note.set_visible(bool(note))
 
 
 # ------------------------------------------------------------------ választó
 class Choice:
-    """Szegmentált választó (2–4 lehetőség). options: [(kulcs, felirat[, színminta])]."""
+    """Szegmentált választó (2–4 lehetőség). options: [(kulcs, felirat)]."""
 
     def __init__(self, options, selected=None, on_select=None, homogeneous=True):
         self.on_select = on_select
         self.widget = Gtk.Box(css_classes=["ds-choice"], spacing=dp(2), homogeneous=homogeneous,
                               halign=Gtk.Align.START)
         self.opts = {}
-        for opt in options:
-            key, text = opt[0], opt[1]
-            has_sw = len(opt) > 2 and bool(opt[2])
-            css = ["ds-choice-opt", "has-swatch"] if has_sw else ["ds-choice-opt"]
-            b = Gtk.Button(css_classes=css)
-            hb = Gtk.Box(spacing=dp(8), halign=Gtk.Align.CENTER)
-            if has_sw:
-                sw = Gtk.Box(css_classes=["ds-swatch"], valign=Gtk.Align.CENTER)
-                _swatch(sw, opt[2])
-                hb.append(sw)
-            hb.append(label(text, xalign=0.5, ellipsize=False))
-            b.set_child(hb)
+        for key, text in options:
+            b = Gtk.Button(css_classes=["ds-choice-opt"], child=label(text, xalign=0.5, ellipsize=False))
             b.connect("clicked", lambda _b, k=key: self._pick(k))
             self.opts[key] = b
             self.widget.append(b)
@@ -851,24 +1190,87 @@ class Choice:
             set_class(b, "is-sel", k == key)
 
 
-_SWATCH_PROVIDERS = {}
+class Swatches:
+    """Színminták egy sorban, a nevükkel; a kiválasztott körül gyűrű. rows: [(kulcs, név, színek)], két szín: fele-fele."""
+
+    def __init__(self, rows, selected, on_select):
+        self.on_select, self.selected = on_select, selected
+        self.widget = Gtk.Box(spacing=dp(8))
+        self.dots = {}
+        for key, name, colors in rows:
+            b = Gtk.Button(css_classes=["ds-swatch"], width_request=dp(96))
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=dp(6))
+            dot = self.dots[key] = Swatch(colors)
+            box.append(dot)
+            box.append(label(name, ("ds-swatch-name",), xalign=0.5, ellipsize=False))
+            b.set_child(box)
+            b.connect("clicked", lambda _b, k=key: self._pick(k))
+            self.widget.append(b)
+        self.set_selected(selected)
+
+    def _pick(self, key):
+        if key != self.selected:
+            self.set_selected(key)
+            self.on_select(key)
+
+    def set_selected(self, key):
+        self.selected = key
+        for k, dot in self.dots.items():
+            dot.pick(k == key)
 
 
-def _swatch(w, color):
-    """Színminta: egyedi osztály a színnel (egyszer betöltött apró CSS)."""
-    from gi.repository import Gdk
-    cls = "ds-sw-" + color.lstrip("#")
-    if cls not in _SWATCH_PROVIDERS:
-        p = Gtk.CssProvider()
-        css = f".{cls} {{ background: {color}; }}"
-        if hasattr(p, "load_from_string"):
-            p.load_from_string(css)
-        else:
-            p.load_from_data(css.encode())
-        Gtk.StyleContext.add_provider_for_display(
-            Gdk.Display.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 3)
-        _SWATCH_PROVIDERS[cls] = p
-    w.add_css_class(cls)
+class AppearancePicker:
+    """Közös téma- és kiemelőszín-választó a Beállítások és a gyorspanel Megjelenés lapjához."""
+
+    def __init__(self, settings, on_theme, on_accent, homogeneous_theme=True, compact=False):
+        self.theme_choice = Choice(
+            design.THEME_MODES, design.theme_mode(settings), on_theme, homogeneous=homogeneous_theme)
+        self.accents = Swatches(design.ACCENT_ROWS, design.accent_mode(settings), on_accent)
+        if compact:
+            self.theme_choice.widget.set_halign(Gtk.Align.FILL)
+            self.theme_choice.widget.set_hexpand(True)
+            self.accents.widget.set_homogeneous(True)
+            self.accents.widget.set_halign(Gtk.Align.FILL)
+            self.accents.widget.set_hexpand(True)
+            ch = self.accents.widget.get_first_child()
+            while ch is not None:
+                ch.set_size_request(-1, -1)
+                ch.set_hexpand(True)
+                ch = ch.get_next_sibling()
+
+    def refresh(self, settings):
+        self.theme_choice.set_selected(design.theme_mode(settings))
+        self.accents.set_selected(design.accent_mode(settings))
+
+
+class Swatch(Gtk.Widget):
+    """Egy kerek színminta; kiválasztva gyűrű van körülötte."""
+    RING, AIR = 3, 3
+
+    def __init__(self, colors):
+        side = dp(design.SIZE["swatch"] + 2 * (self.RING + self.AIR))
+        super().__init__(css_classes=["ds-swatch-dot"], halign=Gtk.Align.CENTER, width_request=side, height_request=side,
+                         can_target=False)
+        self.colors, self.on = colors, False
+
+    def pick(self, on):
+        if on != self.on:
+            self.on = on
+            self.queue_draw()
+
+    def do_snapshot(self, snap):
+        side, d, line = self.get_width(), dp(design.SIZE["swatch"]), dp(self.RING)
+        x, y = (side - d) / 2, (self.get_height() - d) / 2
+        pal = design.palette(theme_of(self))
+        snap.push_rounded_clip(rounded(x, y, d, d, d / 2))
+        part = d / len(self.colors)
+        for i, color in enumerate(self.colors):
+            snap.append_color(rgba(color), rect(x + i * part, y, part + 1, d))
+        snap.pop()
+        edge = rgba(pal["track_off"])           # a lemezzel egyező színű félnek is legyen széle
+        snap.append_border(rounded(x, y, d, d, d / 2), [1] * 4, [edge] * 4)
+        if self.on:
+            snap.append_border(rounded(0, (self.get_height() - side) / 2, side, side, side / 2), [line] * 4, [rgba(pal["fg"])] * 4)
 
 
 class RadioRow(Row):
@@ -891,10 +1293,11 @@ class RadioRow(Row):
 
 # ------------------------------------------------------------------ aloldalak
 class NavStack:
-    """Egy kategória lapjai: gyökér + aloldalak. Előre: az új lap rácsúszik jobbról,
-    vissza: a felső lap jobbra elcsúszik (180 ms, csak áttolás, nincs elmosás)."""
+    """Egy lapcsalád: gyökér + aloldalak. A két lap egymás mellett csúszik: előre jobbról jön az új, vissza balról a régi.
+    A GTK (4.18) az egymás fölé csúszó áttűnésnél (OVER, UNDER) minden váltáskor bent hagyna kb. 13 kB-ot."""
 
     def __init__(self, root_name, root_widget):
+        self.fore, self.rear = Gtk.StackTransitionType.SLIDE_LEFT, Gtk.StackTransitionType.SLIDE_RIGHT
         self.stack = Gtk.Stack(hexpand=True, vexpand=True, hhomogeneous=True,
                                vhomogeneous=True, interpolate_size=False)
         self.stack.add_named(root_widget, root_name)
@@ -909,13 +1312,13 @@ class NavStack:
         if self.path[-1] == name:
             return
         self.path.append(name)
-        self._go(name, Gtk.StackTransitionType.OVER_LEFT, animate)
+        self._go(name, self.fore, animate)
 
     def pop(self, animate=True):
         if len(self.path) <= 1:
             return False
         self.path.pop()
-        self._go(self.path[-1], Gtk.StackTransitionType.UNDER_RIGHT, animate)
+        self._go(self.path[-1], self.rear, animate)
         return True
 
     def reset(self):
@@ -939,158 +1342,12 @@ class NavStack:
         self.stack.set_visible_child_name(name)
 
 
-# ------------------------------------------------------------ háttérkép + üveg
-def _rounded_rect(cr, x, y, w, h, r):
-    r = max(0.0, min(float(r), min(w, h) / 2.0))
-    cr.new_sub_path()
-    cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
-    cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
-    cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
-    cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
-    cr.close_path()
-
-
-class WallpaperView:
-    """Teljes képernyős, gyorsítótárazott éles vagy elmosott háttérkép-felület."""
-
-    def __init__(self, use_blur=False):
-        self.use_blur = bool(use_blur)
-        self.widget = Gtk.DrawingArea(hexpand=True, vexpand=True)
-        self.widget.set_draw_func(self._draw)
-        self.sharp = None
-        self.blur = None
-        self.theme = "dark"
-        self.alarm = False
-        self._cards = weakref.WeakSet()
-
-    def register_card(self, card):
-        self._cards.add(card)
-
-    def _notify_cards(self):
-        for c in list(self._cards):
-            try:
-                c.queue_draw()
-            except Exception:
-                pass
-
-    def set_surfaces(self, sharp, blur, theme="dark"):
-        self.sharp = sharp
-        self.blur = blur
-        self.theme = theme if theme in ("light", "dark") else "dark"
-        self.widget.queue_draw()
-        self._notify_cards()
-
-    def set_alarm(self, on):
-        on = bool(on)
-        if self.alarm == on:
-            return
-        self.alarm = on
-        self.widget.queue_draw()
-        self._notify_cards()
-
-    def _draw(self, _area, cr, w, h):
-        if self.alarm:
-            cr.set_source_rgb(1.0, 0.357, 0.122)  # coil #ff5b1f
-            cr.paint()
-            return
-        surf = self.blur if self.use_blur else self.sharp
-        if surf is None:
-            surf = self.sharp
-        if surf is not None:
-            sw, sh = surf.get_width(), surf.get_height()
-            if sw > 0 and sh > 0:
-                if sw != w or sh != h:
-                    cr.save()
-                    cr.scale(w / sw, h / sh)
-                    cr.set_source_surface(surf, 0, 0)
-                    cr.paint()
-                    cr.restore()
-                else:
-                    cr.set_source_surface(surf, 0, 0)
-                    cr.paint()
-                return
-        # Tartalék háttér, amíg a gyorsítótár felépül
-        cr.set_source_rgb(0.08, 0.12, 0.18)
-        cr.paint()
-
-
 class GlassCard:
-    """18 dp-re kerekített áttetsző „üveg” kártya, amely az előre elmosott háttérkép
-    pontos képernyőrészletét rajzolja ki nulla futásidejű elmosási költséggel."""
+    """Áttetsző kártya a háttéren (`.ds-glass`); a tartalma a `body`-ba kerül."""
 
-    def __init__(self, wallpaper_view=None, radius_dp=None, css=(),
-                 orientation=Gtk.Orientation.VERTICAL, spacing=0):
-        self._wp = wallpaper_view
-        self._radius_dp = design.RADIUS["glass"] if radius_dp is None else radius_dp
-        self.overlay = Gtk.Overlay(css_classes=["ds-glass-wrap"])
-        self.overlay.set_overflow(Gtk.Overflow.HIDDEN)
-        self.overlay.set_hexpand(False)
-        self.overlay.set_vexpand(False)
-        self.area = Gtk.DrawingArea()
-        self.area.set_draw_func(self._draw)
-        self.overlay.set_child(self.area)
-        self.body = Gtk.Box(orientation=orientation, spacing=spacing,
-                            css_classes=["ds-glass-body"] + list(css))
-        self.overlay.add_overlay(self.body)
-        self.overlay.set_measure_overlay(self.body, True)
-        self.widget = self.overlay
-        if wallpaper_view is not None:
-            wallpaper_view.register_card(self)
-
-    def queue_draw(self):
-        self.area.queue_draw()
-
-    def _draw(self, area, cr, w, h):
-        if w <= 0 or h <= 0:
-            return
-        rad = min(float(dp(self._radius_dp)), min(w, h) / 2.0)
-        wp = self._wp
-        if wp is not None and wp.alarm:
-            _rounded_rect(cr, 0, 0, w, h, rad)
-            cr.set_source_rgba(1.0, 0.357, 0.122, 1.0)
-            cr.fill_preserve()
-            cr.set_source_rgba(0.067, 0.067, 0.067, 0.28)
-            cr.set_line_width(1.0)
-            cr.stroke()
-            return
-
-        theme = wp.theme if wp is not None else "dark"
-        blur = wp.blur if wp is not None else None
-        cr.save()
-        _rounded_rect(cr, 0, 0, w, h, rad)
-        cr.clip()
-        drew = False
-        if blur is not None and wp is not None:
-            try:
-                ok, rect = area.compute_bounds(wp.widget)
-            except Exception:
-                ok, rect = False, None
-            if ok and rect is not None:
-                rx = rect.get_x() if hasattr(rect, "get_x") else rect.origin.x
-                ry = rect.get_y() if hasattr(rect, "get_y") else rect.origin.y
-                ww = wp.widget.get_width()
-                wh = wp.widget.get_height()
-                bw, bh = blur.get_width(), blur.get_height()
-                if bw > 0 and bh > 0:
-                    if ww > 0 and wh > 0 and (bw != ww or bh != wh):
-                        cr.scale(ww / bw, wh / bh)
-                        cr.set_source_surface(blur, -rx * (bw / ww), -ry * (bh / wh))
-                    else:
-                        cr.set_source_surface(blur, -rx, -ry)
-                    cr.paint()
-                    drew = True
-        if not drew:
-            rgb, alpha = design.GLASS_TINT.get(theme, design.GLASS_TINT["dark"])
-            cr.set_source_rgba(rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0,
-                               min(0.92, alpha + 0.08))
-            cr.paint()
-        cr.restore()
-
-        br, bg_, bb, ba = design.GLASS_BORDER.get(theme, design.GLASS_BORDER["dark"])
-        _rounded_rect(cr, 0.5, 0.5, max(0.0, w - 1.0), max(0.0, h - 1.0), max(0.0, rad - 0.5))
-        cr.set_source_rgba(br / 255.0, bg_ / 255.0, bb / 255.0, ba)
-        cr.set_line_width(1.0)
-        cr.stroke()
+    def __init__(self, css=(), spacing=0):
+        self.widget = self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing,
+                                          css_classes=["ds-glass", *css])
 
 
 # ------------------------------------------------------------ egységes felugró párbeszédablak
@@ -1171,8 +1428,7 @@ class Modal:
             self.close()
 
     def set_theme(self, ds_theme):
-        for t in ("light", "dark"):
-            set_class(self.backdrop, f"ds-{t}", t == ds_theme)
+        set_theme_class(self.backdrop, ds_theme)
 
     def set_animations(self, on):
         set_class(self.backdrop, "no-anim", not bool(on))

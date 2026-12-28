@@ -82,9 +82,80 @@ def _match_wildcard_webapp(la, match, url):
     return True
 
 
-def is_tile_running(tile_cfg, cfg, toplevels, android_active_pkg=None, demo_tokens=None,
-                    exact_only=False):
-    """Igaz, ha a csempe / app éppen fut a megadott ablaklista (vagy demó-jelölő) alapján."""
+# Mennyire biztos, hogy az ablak a csempéé: (fajta, a leírt betűk száma); a nagyobb nyer
+EXACT, SAME_APP, PATTERN = 3, 2, 1
+
+
+def _host_of(app_id):
+    """A `chrome-<gép>_<útvonal>_-Profil` ablak webcímének gépe, vagy üres."""
+    return app_id[len("chrome-"):].split("_", 1)[0].removeprefix("www.") if app_id.startswith("chrome-") else ""
+
+
+def _letters(pattern):
+    return len(pattern.replace("*", "").replace("?", ""))
+
+
+def tile_rank(tile, cfg, app_id, android_active_pkg=None, loose=False):
+    """Mennyire illik az `app_id` ablak a csempére, vagy None, ha nem az övé. Ha egy azonosító benne van egy másikéban, a
+    pontosabb egyezés a nagyobb. `loose`: Linux-appnál a névminta is elég (a mozgás céljához)."""
+    t, la = tile or {}, str(app_id or "").strip().lower()
+    ttype = t.get("type", "webapp")
+    if not la:
+        return None
+    if ttype == "android":
+        pkg = str(t.get("package") or "").strip().lower()
+        own = la == f"waydroid.{pkg}" or la == "waydroid" and str(android_active_pkg or "").lower() == pkg
+        return (EXACT, len(pkg)) if pkg and own else None
+
+    if ttype == "webapp":
+        url = pth_settings.resolve_tile_url(t, cfg or {})
+        did = str(t.get("desktop_id") or "").strip().removesuffix(".desktop").lower()
+        names = {str((pth_settings.webapp_app_id(url) if url else None) or "").lower(), did}
+        if did.startswith("chrome-"):
+            core = did[len("chrome-"):].rsplit("-", 1)[0]
+            if core and "_" not in core and "." not in core:
+                names.add(f"crx_{core}")
+        if la in names:
+            return EXACT, len(la)
+        match = str(pth_settings.tile_match(t, cfg or {}) or "").lower()
+        if not _match_wildcard_webapp(la, match, url):
+            return None
+        host = _letters(match)
+        if t.get("match") and t.get("id") != "home_assistant":
+            return PATTERN, host
+        # A címből lett minta: a gépnév egésze számít, egy másik cím részeként nem
+        return (SAME_APP, host) if _host_of(la) == match.strip("*").removeprefix("www.") else None
+
+    if ttype == "browser":
+        if la in ("chromium", "chromium-browser", "google-chrome"):
+            return EXACT, len(la)
+        return (PATTERN, len("chromium")) if la.startswith("chromium") else None
+
+    if ttype == "app":
+        did = str(t.get("desktop_id") or "").strip().removesuffix(".desktop").lower()
+        if la == did:
+            return EXACT, len(la)
+        if _matches_desktop_app_id(la, did):
+            return SAME_APP, min(len(la), len(did))
+        match = str(pth_settings.tile_match(t, cfg or {}) or "").lower()
+        if loose and match and fnmatch.fnmatchcase(la, match):
+            return PATTERN, _letters(match)
+    return None
+
+
+def best_ranks(tiles, cfg, toplevels, android_active_pkg=None):
+    """Ablakonként a csempék legpontosabb egyezése (`is_tile_running`, `best`)."""
+    out = {}
+    for aid in {aid for aid, _title in toplevels or ()}:
+        got = [r for r in (tile_rank(t, cfg, aid, android_active_pkg) for t in tiles) if r is not None]
+        if got:
+            out[aid] = max(got)
+    return out
+
+
+def is_tile_running(tile_cfg, cfg, toplevels, android_active_pkg=None, demo_tokens=None, best=None):
+    """Igaz, ha a csempe / app éppen fut a megadott ablaklista (vagy demó-jelölő) alapján. `best`: a többi csempével együtt
+    (`best_ranks`): az ablak csak azé, amelyikre a legpontosabban illik."""
     t = tile_cfg or {}
     if demo_tokens is None:
         demo_tokens = demo_running_tokens()
@@ -98,60 +169,8 @@ def is_tile_running(tile_cfg, cfg, toplevels, android_active_pkg=None, demo_toke
         )
         if any(k and k in demo_tokens for k in keys):
             return True
-
-    if not toplevels:
-        return False
-
-    ttype = t.get("type", "webapp")
-    if ttype == "android":
-        pkg = str(t.get("package") or "").strip()
-        if not pkg:
-            return False
-        target_aid = f"waydroid.{pkg}".lower()
-        for aid, _title in toplevels:
-            la = aid.lower()
-            if la == target_aid:
-                return True
-            if la == "waydroid" and android_active_pkg and android_active_pkg.lower() == pkg.lower():
-                return True
-        return False
-
-    if ttype == "webapp":
-        url = pth_settings.resolve_tile_url(t, cfg or {})
-        app_id = pth_settings.webapp_app_id(url) if url else None
-        did = str(t.get("desktop_id") or "").strip().removesuffix(".desktop").lower()
-        crx_id = ""
-        if did.startswith("chrome-"):
-            core = did[len("chrome-"):].rsplit("-", 1)[0]
-            if core and "_" not in core and "." not in core:
-                crx_id = f"crx_{core}"
-        match = pth_settings.tile_match(t, cfg or {})
-        for aid, _title in toplevels:
-            la = aid.lower()
-            if app_id and la == app_id.lower():
-                return True
-            if did and la == did:
-                return True
-            if crx_id and la == crx_id:
-                return True
-            if not exact_only and _match_wildcard_webapp(la, match, url):
-                return True
-        return False
-
-    if ttype == "browser":
-        for aid, _title in toplevels:
-            la = aid.lower()
-            if la in ("chromium", "chromium-browser", "google-chrome"):
-                return True
-            if la.startswith("chromium") and not la.startswith("chrome-"):
-                return True
-        return False
-
-    if ttype == "app":
-        did = t.get("desktop_id")
-        for aid, _title in toplevels:
-            if _matches_desktop_app_id(aid, did):
-                return True
-        return False
-
+    for aid, _title in toplevels or ():
+        rank = tile_rank(t, cfg, aid, android_active_pkg)
+        if rank is not None and (best is None or rank >= best.get(aid, rank)):
+            return True
     return False

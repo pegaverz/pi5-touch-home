@@ -61,8 +61,9 @@ def has_gnome_desktop():
     return bool(shutil.which("gnome-session"))
 ANDROID_SLEEP_OPTIONS = (0, 5, 10, 30)
 THEME_MODES = ("light", "dark", "auto")            # design.THEME_MODES kulcsai
-ACCENT_KEYS = ("sage", "slate_blue", "teal")       # theme.ACCENT_PRESETS kulcsai
-NAV_ALIGNS = ("left", "center", "right")           # alsó navigációs gombok helye
+BAR_LAYOUTS = ("left", "right")                    # az alsó sáv elrendezése (Gombok balra | jobbra)
+DEFAULT_BAR_LAYOUT = "right"
+NAV_ALIGNS = ("left", "center", "right")           # a tartalék sáv (waybar) gombjainak helye
 DEFAULT_NAV_ALIGN = "left"
 
 # Képkeret (photo_frame.py): választható értékek és alapbeállítás
@@ -110,6 +111,9 @@ DEFAULT_TILES = [
 ]
 
 
+DEFAULT_HA_URL = "http://homeassistant.local:8123"
+
+
 def settings_path(path=None):
     if path:
         return os.path.expanduser(path)
@@ -117,6 +121,21 @@ def settings_path(path=None):
     if env:
         return os.path.expanduser(env)
     return os.path.expanduser("~/.config/pi5-touch-home/settings.json")
+
+
+def ha_token_path(path=None):
+    """A Home Assistant kulcsának helye (a tartalmát csak a ha_store.py olvassa)."""
+    return os.path.join(os.path.dirname(settings_path(path)), "ha-token.json")
+
+
+def has_ha_token(path=None):
+    """Van-e mentett kulcs: enélkül se kapcsolat, se gomb a sávon."""
+    return os.path.isfile(ha_token_path(path))
+
+
+def ha_url(cfg):
+    """A Home Assistant egyetlen közös címe."""
+    return str((cfg or {}).get("home_assistant_url") or DEFAULT_HA_URL).rstrip("/")
 
 
 def detect_power_supply(fw_path=None):
@@ -141,7 +160,7 @@ def defaults(fw_path=None):
             "lon": 19.0402,
         },
         "timezone": "Europe/Budapest",
-        "home_assistant_url": "http://homeassistant.local:8123",
+        "home_assistant_url": DEFAULT_HA_URL,   # az Otthon csempe és az eszközök közös címe
         "power_supply": detect_power_supply(fw_path),
         "audio": {
             "keyclick_enabled": True,
@@ -153,14 +172,21 @@ def defaults(fw_path=None):
         "display": {
             "animations": True,
             "theme": "auto",          # light | dark | auto (napkelte–napnyugta)
+            "accent": "mono",         # kiemelőszín: a theme.ACCENTS egy sorának kulcsa
+            "bar_layout": DEFAULT_BAR_LAYOUT,
+            "bar_apps": False,        # az appsor a Kezdőlapról az alsó sávra
+            "nav_mode": "buttons",    # buttons | gestures: a navigációs gombok a sávon, vagy csak mozdulatok
+            "nav_told": False,        # a mozdulatokat egyszer már elmondtuk
             "nav_align": DEFAULT_NAV_ALIGN,
-            "bar_close": False,       # az appot bezáró X az alsó sávon
-            "wallpaper": "builtin:konyha_hajnali",
+            "bar_waybar": False,      # a saját alsó sáv helyett a tartalék (Fejlesztői)
+            "wallpaper": "builtin:egbolt",
             "brightness": 100,
+            "cpu_graph": False,       # a processzor grafikonja a Kezdőlap felső sávján
         },
         "photo_frame": dict(PHOTO_FRAME_DEFAULTS),
         "speaker": {
             "enabled": False,
+            "show_text": True,        # a bemondás szövege kártyán is megjelenik
         },
         "smb": {
             "enabled": False,
@@ -206,6 +232,14 @@ def coord(v, limit):
     if not math.isfinite(v):
         return None
     return max(-limit, min(limit, v))
+
+
+def _bar_layout(disp, set_up):
+    """Az alsó sáv elrendezése; a régi Bal / Közép / Jobb választásból is. Aki azt sosem állította, annál a bal volt."""
+    if disp.get("bar_layout") in BAR_LAYOUTS:
+        return disp["bar_layout"]
+    old = disp.get("nav_align") if disp.get("nav_align") in NAV_ALIGNS else DEFAULT_NAV_ALIGN if set_up else "center"
+    return "left" if old == "left" else "right"
 
 
 def _merge(base, data):
@@ -258,18 +292,24 @@ def _merge(base, data):
             out["display"]["animations"] = disp["animations"]
         if disp.get("theme") in THEME_MODES:
             out["display"]["theme"] = disp["theme"]
-        if disp.get("accent") in ACCENT_KEYS:
-            out["display"]["accent"] = disp["accent"]
+        if isinstance(disp.get("accent"), str) and re.fullmatch(r"[a-z]{2,16}", disp["accent"]):
+            out["display"]["accent"] = disp["accent"]      # ismeretlen kulcsra a design.accent_mode az alapot adja
         if disp.get("nav_align") in NAV_ALIGNS:
             out["display"]["nav_align"] = disp["nav_align"]
-        if isinstance(disp.get("bar_close"), bool):
-            out["display"]["bar_close"] = disp["bar_close"]
+        out["display"]["bar_layout"] = _bar_layout(disp, bool(data.get("setup_done")))
+        if disp.get("nav_mode") in ("buttons", "gestures"):
+            out["display"]["nav_mode"] = disp["nav_mode"]
+        for key in ("bar_apps", "bar_waybar", "nav_told", "cpu_graph"):
+            if isinstance(disp.get(key), bool):
+                out["display"][key] = disp[key]
         if isinstance(disp.get("brightness"), (int, float)) and not isinstance(disp.get("brightness"), bool):
             out["display"]["brightness"] = max(0, min(100, int(round(disp["brightness"]))))
         wp = disp.get("wallpaper")
         if isinstance(wp, str):
             wp = wp.strip()
-            if (wp.startswith("builtin:") and len(wp) > 8
+            if wp == "builtin:konyha_hajnali":       # a 42. körig ez volt az alap: aki nem választott mást, az Égboltot kapja
+                pass
+            elif (wp.startswith("builtin:") and len(wp) > 8
                     and "/" not in wp and "\\" not in wp and ".." not in wp):
                 out["display"]["wallpaper"] = wp
             elif (wp.startswith("picture:") and len(wp) > 8
@@ -289,6 +329,8 @@ def _merge(base, data):
     for sec in ("speaker", "smb", "vnc"):
         if isinstance(data.get(sec), dict) and isinstance(data[sec].get("enabled"), bool):
             out[sec]["enabled"] = data[sec]["enabled"]
+    if isinstance(data.get("speaker"), dict) and isinstance(data["speaker"].get("show_text"), bool):
+        out["speaker"]["show_text"] = data["speaker"]["show_text"]
     upd = data.get("updates")
     if isinstance(upd, dict) and isinstance(upd.get("dev_channel"), bool):
         out["updates"]["dev_channel"] = upd["dev_channel"]
@@ -358,7 +400,12 @@ def load(path=None, fw_path=None):
         sys.stderr.write(f"pi5-touch-home: sérült beállítófájl, alapértékek ({LOAD_ERROR})\n")
         return base
     LOAD_ERROR = None
-    return _merge(base, data)
+    out = _merge(base, data)
+    # A korábbi, külön kapcsolati cím: ha kulcs is van hozzá, az a működő, ezért az lett a közös
+    old = data.get("home_assistant") if isinstance(data, dict) else None
+    if isinstance(old, dict) and safe_url(old.get("address")) and has_ha_token(p):
+        out["home_assistant_url"] = old["address"].rstrip("/")
+    return out
 
 
 def _keep_broken(p):
@@ -462,8 +509,7 @@ def tile_keybind_key(index):
 
 
 def resolve_tile_url(tile, cfg):
-    ha = cfg.get("home_assistant_url", "http://homeassistant.local:8123").rstrip("/")
-    url = str(tile.get("url") or "").replace("{home_assistant_url}", ha)
+    url = str(tile.get("url") or "").replace("{home_assistant_url}", ha_url(cfg))
     return url
 
 
@@ -554,7 +600,7 @@ def webapp_entries(cfg):
     """Engedélyezett webapp csempék adatai a dokk-ikonokhoz és .desktop fájlokhoz.
     Érvénytelen URL-ű csempe kimarad (a beállításokban megmarad, csak jelezzük)."""
     res = []
-    ha = cfg.get("home_assistant_url", "http://homeassistant.local:8123").rstrip("/")
+    ha = ha_url(cfg)
     for t in cfg.get("tiles", []):
         if not t.get("enabled", True) or t.get("type") != "webapp":
             continue

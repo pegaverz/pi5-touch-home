@@ -39,7 +39,7 @@ class TestStartConditions(unittest.TestCase):
 
     def test_every_listed_state_blocks(self):
         for key in ("first_run", "updating", "android_setup", "trial", "clean_lock",
-                    "power_menu", "question", "alarm", "launching"):
+                    "question", "alarm", "launching"):
             with self.subTest(key):
                 self.assertEqual(pf.start_block(dict(CALM, **{key: True})), key)
                 self.assertEqual(pf.start_block(dict(CALM, **{key: True}), manual=True), key)
@@ -49,7 +49,7 @@ class TestStartConditions(unittest.TestCase):
         self.assertEqual(pf.start_block(dict(CALM, enabled=False), manual=True), "")
 
     def test_closing_reasons_while_open(self):
-        for key in ("alarm", "question", "power_menu", "trial", "clean_lock"):
+        for key in ("alarm", "question", "trial", "clean_lock"):
             self.assertEqual(pf.closing_reason({key: True}), key)
         self.assertEqual(pf.closing_reason({"updating": True, "launching": True}), "")
 
@@ -314,7 +314,7 @@ class TestPrepare(unittest.TestCase):
         self.assertIsNone(pf.run_prepare(self.path("nincs.jpg"), 64, 36))
 
     def test_builtin_background(self):
-        self.assertEqual(len(pf.run_prepare(pf.pth_wallpaper.DEFAULT_WALLPAPER, 64, 36)), 64 * 36 * 3)
+        self.assertEqual(len(pf.run_prepare(pf.pth_wallpaper.BUILTINS[0]["key"], 64, 36)), 64 * 36 * 3)
 
 
 @unittest.skipUnless(hasattr(socket, "AF_UNIX") and os.name == "posix", "Unix-foglalat kell")
@@ -459,14 +459,14 @@ class TestController(unittest.TestCase):
         ns = _helpers.load_defs("photo_frame_ui.py", ["PhotoFrame"], extra)
         ns["threading"] = types.SimpleNamespace(Thread=Inline)
         ns["time"] = types.SimpleNamespace(monotonic=lambda: self.clock.t)
-        self.page = "home"
+        self.page, self.panel = "home", False
         self.wakes = 0
         self.app = types.SimpleNamespace(
-            _toplevel_monitor_wins=[], ask_trial=None, alarm_on=False, mpris=None,
-            power_menu=types.SimpleNamespace(visible=False), updates_panel=None, settings_frame=None,
+            _toplevel_monitor_wins=[], _tick=lambda: None, _pace=lambda: None, ask_trial=None, alarm_on=False, home_board=None, mpris=None,
+            updates_panel=None, settings_frame=None,
             stack=types.SimpleNamespace(get_visible_child_name=lambda: self.page),
             android_sleep=types.SimpleNamespace(wake_if_needed=self._wake),
-            _current_monitor_size=lambda: (1280, 720))
+            home_panel_open=lambda: self.panel, _current_monitor_size=lambda: (1280, 720))
         m = types.SimpleNamespace(SETTINGS={"photo_frame": {}}, DISPLAY_TRIAL="/nincs/a", CLOCK_TRIAL="/nincs/b")
         self.m = m
         p = mock.patch.object(pf, "update_running", return_value=False)
@@ -577,6 +577,12 @@ class TestController(unittest.TestCase):
         self.quiet(home=True)
         self.assertFalse(self.pf.is_open())
 
+    def test_open_home_panel_blocks(self):
+        self.panel = True
+        self.quiet(home=True, app=True)
+        self.assertFalse(self.pf.is_open())
+        self.assertEqual(pf.start_block(self.pf._state()), "home_panel")
+
     def test_blocking_states_of_the_launcher(self):
         def panel(**kw):
             return types.SimpleNamespace(**dict({"app_running": False, "running": False}, **kw))
@@ -586,7 +592,8 @@ class TestController(unittest.TestCase):
         cases = [
             ("updates_panel", panel(running=True)), ("updates_panel", panel(app_running=True)),
             ("ask_trial", {"new": "x"}), ("alarm_on", True),
-            ("power_menu", types.SimpleNamespace(visible=True)), ("android_splash", busy),
+            ("home_board", types.SimpleNamespace(arranging=True)),
+            ("android_splash", busy),
             ("app_exit", busy),
             ("settings_frame", types.SimpleNamespace(impl=lambda _k: andr, _clean_proc=None)),
             ("settings_frame", types.SimpleNamespace(impl=lambda _k: None, _clean_proc=proc)),

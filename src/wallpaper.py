@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – háttérképek, előre elmosott üvegréteg és gyorsítótár.
+"""Pi5 Touch Home – kész háttérképek és gyorsítótáruk (az Égboltot a backdrop.py rajzolja).
 
 Kódból generált, szabad (MIT/CC0) beépített hátterek és a ~/Könyvtár/Képek alól
-választott saját fotók kezelése. A GTK4-ben nincs futásidejű backdrop-blur, ezért
-háttér-, téma- vagy felbontásváltáskor egyszer elkészíti és gyorsítótárazza:
-  1. a képernyőre vágott éles képet beégetett olvashatósági sötétítő réteggel,
-  2. az elmosott, témához színezett „üveg” felületet a GlassCard elemekhez.
+választott saját fotók kezelése. Választáskor vagy felbontásváltáskor egyszer elkészíti és eltárolja:
+  1. a képernyőre vágott éles képet beégetett sötétítéssel (fent az állapotsor, alul az appsor nevei alatt),
+  2. ugyanezt kicsiben és elmosva: szöveg alá, az áttetsző felület színével fedve ezt mutatja a Paper.
 """
 import hashlib
 import importlib.util
@@ -19,35 +18,38 @@ try:
 except ImportError:  # pragma: no cover - Windows fejlesztői gép cairo nélkül
     cairo = None
 
-import design
 import settings
 
 HAS_PIL = importlib.util.find_spec("PIL") is not None
-Image = ImageChops = ImageDraw = ImageEnhance = ImageFilter = ImageOps = None
+Image = ImageFilter = ImageOps = None
 
 
 def _ensure_pil():
-    global Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps, HAS_PIL
+    global Image, ImageFilter, ImageOps, HAS_PIL
     if Image is not None:
         return True
     try:
-        from PIL import Image as _I, ImageChops as _IC, ImageDraw as _ID, ImageEnhance as _IE, ImageFilter as _IF, ImageOps as _IO
-        Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps = _I, _IC, _ID, _IE, _IF, _IO
+        from PIL import Image as _I, ImageFilter as _IF, ImageOps as _IO
+        Image, ImageFilter, ImageOps = _I, _IF, _IO
         HAS_PIL = True
         return True
     except ImportError:  # pragma: no cover
         HAS_PIL = False
         return False
 
-DEFAULT_WALLPAPER = "builtin:konyha_hajnali"
-_VER = 5
+SKY = {"key": "builtin:egbolt", "id": "egbolt", "title": "Égbolt"}
+DEFAULT_WALLPAPER = SKY["key"]
+OLD_DEFAULT = "builtin:konyha_hajnali"      # a 42. körig ez volt az alap; ma „Reggeli pára” néven külön választható
+SHADE_DP, SHADE = 170, 0.84                 # az alsó sötétítés magassága, és a széle az alján
+SHADE_RGB = (6, 11, 22)
+_VER = 6
 _IMG_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 SHOTS_FOLDER = "Képernyőkép"
 
 BUILTINS = (
     {
-        "key": "builtin:konyha_hajnali",
-        "id": "konyha_hajnali",
+        "key": "builtin:reggeli_para",
+        "id": "reggeli_para",
         "title": "Reggeli pára",
         "bg": (22, 38, 44),
         "stops": ((18, 30, 36), (34, 66, 68), (52, 86, 80)),
@@ -149,8 +151,8 @@ def list_user_pictures(pic_root=None):
 
 
 def resolve_spec(spec, pic_root=None):
-    """Érvényes (normalized_key, kind, payload) visszaadása. Ismeretlen vagy hiányzó
-    fájl esetén csendben az alap beépített háttérre esik vissza."""
+    """(kulcs, fajta, adat); a fajta: sky | builtin | picture. Ismeretlen kulcs, hiányzó fájl és a régi
+    alapértelmezés: Égbolt."""
     if isinstance(spec, str):
         s = spec.strip()
         if s in BUILTIN_MAP:
@@ -162,7 +164,7 @@ def resolve_spec(spec, pic_root=None):
                 cand = os.path.realpath(os.path.join(root, rel))
                 if cand.startswith(root + os.sep) and os.path.isfile(cand):
                     return f"picture:{rel}", "picture", cand
-    return DEFAULT_WALLPAPER, "builtin", BUILTIN_MAP[DEFAULT_WALLPAPER]
+    return SKY["key"], "sky", SKY
 
 
 def _atomic_write_png(img, dest):
@@ -242,9 +244,14 @@ def _load_picture_pil(path, w, h):
         return ImageOps.fit(im, (w, h), method=Image.Resampling.LANCZOS, centering=(0.5, 0.5))
 
 
-def _apply_readability_scrim_pil(base):
-    """Lágy, átmenetes sötétítő réteg a bal oldali óra, az időjárás-sor és a felső sáv
-    alatt – bármilyen világos fotón is ≥ 7:1 szövegkontrasztot ad."""
+def shade_at(up):
+    """Az alsó sötétítés átlátszatlansága `up` dp-vel a kép alja fölött."""
+    return SHADE * max(0.0, 1.0 - up / SHADE_DP) ** 1.1
+
+
+def _apply_readability_scrim_pil(base, k):
+    """Lágy sötétítés a felső sáv alatt és a bal oldalon, alul pedig az appsor nevei alatt, hogy szinte fehér
+    fotón is olvashatók maradjanak. `k`: egy dp képpontban."""
     w, h = base.size
     rgba = base.convert("RGBA")
     # Felső és bal oldali finom sötétítés egyetlen kisméretű alfa-rácsról felskálázva
@@ -261,23 +268,17 @@ def _apply_readability_scrim_pil(base):
             a = min(0.56, max(top_a, left_a, bot_a) + 0.14)
             px[x, y] = (10, 16, 24, int(round(a * 255)))
     scrim = scrim_small.resize((w, h), Image.Resampling.BICUBIC)
-    return Image.alpha_composite(rgba, scrim).convert("RGB")
+    out = Image.alpha_composite(rgba, scrim).convert("RGB")
+    low = min(h, round(SHADE_DP * k))
+    column = Image.new("L", (1, low))
+    column.putdata([round(255 * shade_at((low - y - 0.5) / k)) for y in range(low)])
+    out.paste(Image.new("RGB", (w, low), SHADE_RGB), (0, h - low), column.resize((w, low)))
+    return out
 
 
-def _make_blur_pil(base, w, h, theme):
-    dw = max(48, w // 5)
-    dh = max(27, h // 5)
-    small = base.resize((dw, dh), Image.Resampling.BILINEAR)
-    # Világos témában finomabb elmosás, hogy a háttérkép színfoltjai és fényei átlátszanak
-    blur_r = 3 if theme == "light" else 8
-    small = small.filter(ImageFilter.GaussianBlur(radius=blur_r))
-    blurred = small.resize((w, h), Image.Resampling.BICUBIC)
-    if theme == "light" and ImageEnhance is not None:
-        blurred = ImageEnhance.Color(blurred).enhance(1.45)
-        blurred = ImageEnhance.Brightness(blurred).enhance(1.38)
-    rgb, alpha = design.GLASS_TINT.get(theme, design.GLASS_TINT["dark"])
-    tint = Image.new("RGB", (w, h), rgb)
-    return Image.blend(blurred, tint, alpha)
+def _soften_pil(base, w, h):
+    small = base.resize((max(48, w // 5), max(27, h // 5)), Image.Resampling.BILINEAR)
+    return small.filter(ImageFilter.GaussianBlur(radius=8))
 
 
 def _render_builtin_cairo(spec, w, h):
@@ -302,7 +303,7 @@ def _render_builtin_cairo(spec, w, h):
     return surf
 
 
-def _cairo_scrim(base_surf):
+def _cairo_scrim(base_surf, k):
     w, h = base_surf.get_width(), base_surf.get_height()
     out = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
     cr = cairo.Context(out)
@@ -318,29 +319,24 @@ def _cairo_scrim(base_surf):
     lin_top.add_color_stop_rgba(1.0, 0.04, 0.06, 0.09, 0.0)
     cr.set_source(lin_top)
     cr.paint()
+    low = cairo.LinearGradient(0, h, 0, h - SHADE_DP * k)
+    for i in range(9):
+        low.add_color_stop_rgba(i / 8, *(v / 255 for v in SHADE_RGB), shade_at(SHADE_DP * i / 8))
+    cr.set_source(low)
+    cr.paint()
     return out
 
 
-def _cairo_blur(base_surf, theme):
+def _cairo_soften(base_surf):
     w, h = base_surf.get_width(), base_surf.get_height()
-    dw, dh = max(32, w // 12), max(18, h // 12)
+    dw, dh = max(32, w // 24), max(18, h // 24)
     small = cairo.ImageSurface(cairo.FORMAT_ARGB32, dw, dh)
-    scr = cairo.Context(small)
-    scr.scale(dw / w, dh / h)
-    scr.set_source_surface(base_surf, 0, 0)
-    scr.get_source().set_filter(cairo.FILTER_BILINEAR)
-    scr.paint()
-    out = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
-    cr = cairo.Context(out)
-    cr.scale(w / dw, h / dh)
-    cr.set_source_surface(small, 0, 0)
+    cr = cairo.Context(small)
+    cr.scale(dw / w, dh / h)
+    cr.set_source_surface(base_surf, 0, 0)
     cr.get_source().set_filter(cairo.FILTER_BILINEAR)
     cr.paint()
-    cr.identity_matrix()
-    rgb, alpha = design.GLASS_TINT.get(theme, design.GLASS_TINT["dark"])
-    cr.set_source_rgba(rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, alpha)
-    cr.paint()
-    return out
+    return small
 
 
 def _source_stamp(kind, payload):
@@ -353,68 +349,61 @@ def _source_stamp(kind, payload):
     return f"v{_VER}:builtin:{payload['id']}"
 
 
-def cache_paths(spec, width, height, theme="dark", cache_root=None, pic_root=None):
-    """Visszaadja: (sharp_path, blur_path, mindkettő_létezik_bool)."""
+def cache_paths(spec, width, height, k=1.0, cache_root=None, pic_root=None):
+    """(az éles kép útvonala, a kicsi elmosotté, mindkettő létezik-e). `k`: egy dp képpontban."""
     w = max(64, int(width))
     h = max(64, int(height))
-    theme = theme if theme in ("light", "dark") else "dark"
     key, kind, payload = resolve_spec(spec, pic_root=pic_root)
     stamp = _source_stamp(kind, payload)
-    img_hash = hashlib.sha256(f"{key}|{stamp}|{w}x{h}".encode("utf-8")).hexdigest()[:16]
+    img_hash = hashlib.sha256(f"{key}|{stamp}|{w}x{h}|{k:.3f}".encode()).hexdigest()[:16]
+    paths = [os.path.join(cache_dir(cache_root), f"{name}_{img_hash}.png") for name in ("sharp", "soft")]
+    return (*paths, all(map(os.path.isfile, paths)))
+
+
+def _drop_old(cache_root=None):
+    """A régi, témánként külön elmosott képek (a 42. körig) már senkinek nem kellenek."""
     cdir = cache_dir(cache_root)
-    sharp_path = os.path.join(cdir, f"sharp_{img_hash}.png")
-    blur_path = os.path.join(cdir, f"blur_{img_hash}_{theme}.png")
-    ready = os.path.isfile(sharp_path) and os.path.isfile(blur_path)
-    return sharp_path, blur_path, ready
+    for name in os.listdir(cdir):
+        if name.startswith("blur_"):
+            os.unlink(os.path.join(cdir, name))
 
 
-def ensure_cache(spec, width, height, theme="dark", cache_root=None, pic_root=None):
-    """Elkészíti (ha még nincs meg) és visszaadja a (sharp_png, blur_png) útvonalakat."""
+def ensure_cache(spec, width, height, k=1.0, cache_root=None, pic_root=None):
+    """Elkészíti, ha még nincs meg, és visszaadja az (éles, elmosott) kép útvonalát."""
     w = max(64, int(width))
     h = max(64, int(height))
-    theme = theme if theme in ("light", "dark") else "dark"
-    key, kind, payload = resolve_spec(spec, pic_root=pic_root)
-    sharp_path, blur_path, ready = cache_paths(
-        spec, w, h, theme=theme, cache_root=cache_root, pic_root=pic_root)
+    _key, kind, payload = resolve_spec(spec, pic_root=pic_root)
+    sharp_path, soft_path, ready = cache_paths(spec, w, h, k, cache_root=cache_root, pic_root=pic_root)
     if ready:
-        return sharp_path, blur_path
-
+        return sharp_path, soft_path
+    plain = payload if kind == "builtin" else BUILTINS[0]        # sérült képfájl vagy hiányzó Pillow helyett
     if _ensure_pil():
-        base = None
-        if kind == "picture":
-            try:
-                base = _load_picture_pil(payload, w, h)
-            except Exception:
-                # Sérült képfájl esetén visszaesés az alapértelmezett beépítettre
-                base = _render_builtin_pil(BUILTIN_MAP[DEFAULT_WALLPAPER], w, h)
-        else:
-            base = _render_builtin_pil(payload, w, h)
-        if not os.path.isfile(sharp_path):
-            _atomic_write_png(_apply_readability_scrim_pil(base), sharp_path)
-        if not os.path.isfile(blur_path):
-            _atomic_write_png(_make_blur_pil(base, w, h, theme), blur_path)
-        return sharp_path, blur_path
-
-    # Cairo tartalék ág (Pillow nélkül)
-    b_spec = payload if kind == "builtin" else BUILTIN_MAP[DEFAULT_WALLPAPER]
-    base_surf = _render_builtin_cairo(b_spec, w, h)
-    if not os.path.isfile(sharp_path):
-        _atomic_write_surface(_cairo_scrim(base_surf), sharp_path)
-    if not os.path.isfile(blur_path):
-        _atomic_write_surface(_cairo_blur(base_surf, theme), blur_path)
-    return sharp_path, blur_path
+        try:
+            base = _load_picture_pil(payload, w, h) if kind == "picture" else _render_builtin_pil(plain, w, h)
+        except Exception:
+            base = _render_builtin_pil(plain, w, h)
+        _atomic_write_png(_apply_readability_scrim_pil(base, k), sharp_path)
+        _atomic_write_png(_soften_pil(base, w, h), soft_path)
+    else:
+        base = _render_builtin_cairo(plain, w, h)
+        _atomic_write_surface(_cairo_scrim(base, k), sharp_path)
+        _atomic_write_surface(_cairo_soften(base), soft_path)
+    try:
+        _drop_old(cache_root)
+    except OSError:
+        pass
+    return sharp_path, soft_path
 
 
-def load_cairo_surfaces(spec, width, height, theme="dark", cache_root=None, pic_root=None):
-    """Visszaadja a (sharp_surface, blur_surface) Cairo kép-párt a cache-ből."""
-    if cairo is None:
-        raise RuntimeError("cairo nem elérhető")
-    sharp_path, blur_path = ensure_cache(
-        spec, width, height, theme=theme, cache_root=cache_root, pic_root=pic_root)
-    return (
-        cairo.ImageSurface.create_from_png(sharp_path),
-        cairo.ImageSurface.create_from_png(blur_path),
-    )
+def _sky_thumb(w, h):
+    """Az Égbolt kis képe: ugyanaz a jelenet szürkületkor, Cairóval."""
+    import backdrop_sky
+    from widget_clock_scene import paint
+    surf = cairo.ImageSurface(cairo.FORMAT_RGB24, w, h)
+    cr = cairo.Context(surf)
+    cr.scale(h / 360, h / 360)
+    paint(cr, w * 360 / h, 360, backdrop_sky.values(-4.0, 0.80), 0.0)
+    return surf
 
 
 def thumbnail_path(spec, width=256, height=144, cache_root=None, pic_root=None):
@@ -427,17 +416,19 @@ def thumbnail_path(spec, width=256, height=144, cache_root=None, pic_root=None):
     dest = os.path.join(cache_dir(cache_root), f"thumb_{hsh}.png")
     if os.path.isfile(dest):
         return dest
-    if _ensure_pil():
+    if kind == "sky" and cairo is not None:
+        write, arg = _atomic_write_surface, _sky_thumb(w, h)
+    elif _ensure_pil():
         if kind == "picture":
             try:
                 img = _load_picture_pil(payload, w, h)
             except Exception:
-                img = _render_builtin_pil(BUILTIN_MAP[DEFAULT_WALLPAPER], w, h)
+                img = _render_builtin_pil(BUILTINS[0], w, h)
         else:
-            img = _render_builtin_pil(payload, w, h)
+            img = _render_builtin_pil(payload if kind == "builtin" else BUILTINS[0], w, h)
         write, arg = _atomic_write_png, img
     else:
-        b_spec = payload if kind == "builtin" else BUILTIN_MAP[DEFAULT_WALLPAPER]
+        b_spec = payload if kind == "builtin" else BUILTINS[0]
         write, arg = _atomic_write_surface, _render_builtin_cairo(b_spec, w, h)
     try:
         write(arg, dest)

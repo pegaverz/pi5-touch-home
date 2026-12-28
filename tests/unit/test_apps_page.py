@@ -72,5 +72,52 @@ class TestAppsPageNavigationAndKeyboardContracts(unittest.TestCase):
         self.assertNotIn("EventControllerFocus", code)
 
 
+class TestAppsPageSyncRunning(unittest.TestCase):
+    def test_sync_running_two_one_zero_and_none(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        applied = []
+        app = SimpleNamespace(
+            _toplevel_monitor_wins=None,
+            _toplevels=[("old.app", "Régi")],
+            _android_active_pkg="com.old",
+            apply_running_states=lambda animate=True: applied.append((list(app._toplevels), app._android_active_pkg, animate)),
+        )
+        page = apps_page.AppsPage.__new__(apps_page.AppsPage)
+        page.app = app
+
+        with mock.patch.object(apps_page.pth_android, "get_runtime_state", return_value={"package": "com.demo.app"}):
+            # Két futó app
+            app._toplevel_monitor_wins = [
+                {"app_id": "chromium", "title": "Böngésző"},
+                {"app_id": "org.gnome.Calculator", "title": "Számológép"},
+            ]
+            page._sync_running()
+            self.assertEqual(app._toplevels, [("chromium", "Böngésző"), ("org.gnome.Calculator", "Számológép")])
+            self.assertEqual(app._android_active_pkg, "com.demo.app")
+
+            # Egy futó app
+            app._toplevel_monitor_wins = [{"app_id": "chromium", "title": "Böngésző"}]
+            page._sync_running()
+            self.assertEqual(app._toplevels, [("chromium", "Böngésző")])
+
+        with mock.patch.object(apps_page.pth_android, "get_runtime_state", return_value={}):
+            # Nulla futó app: az üres lista is érvényes, törli a régi futásjeleket
+            app._toplevel_monitor_wins = []
+            page._sync_running()
+            self.assertEqual(app._toplevels, [])
+            self.assertIsNone(app._android_active_pkg)
+
+            # None: nincs ablakfigyelő-lista, nem írja felül a meglévőt
+            app._toplevels = [("keep.app", "Marad")]
+            app._toplevel_monitor_wins = None
+            page._sync_running()
+            self.assertEqual(app._toplevels, [("keep.app", "Marad")])
+
+        self.assertEqual(len(applied), 4)
+        self.assertTrue(all(anim is False for _, _, anim in applied))
+
+
 if __name__ == "__main__":
     unittest.main()

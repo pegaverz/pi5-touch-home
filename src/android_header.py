@@ -160,11 +160,11 @@ def header_info(win, active_pkg="", cfg=None):
     return {"app_id": aid, "package": pkg, "title": title}
 
 
-def build_header_css(ui_scale, theme_name="dark", accent=None):
+def build_header_css(ui_scale, theme_name="dark"):
     """A labwc `pi5-touch-home` aktív fejléccel megegyező GTK4 CSS az Android-fejléchez."""
     if pth_design is None:
         return ""
-    pal = pth_design.palette("light" if theme_name == "light" else "dark", accent)
+    pal = pth_design.palette("light" if theme_name == "light" else "dark")
     met = pth_design.wm_metrics(ui_scale)
     font_px = max(12, round(15 * pth_design.dp_factor(ui_scale)))
     return f"""
@@ -172,11 +172,7 @@ def build_header_css(ui_scale, theme_name="dark", accent=None):
     background: transparent;
 }}
 .ds-android-hdr {{
-    background: {pal["wm_active_bg"]};
-    border-top: {met["border"]}px solid {pal["wm_active_border"]};
-    border-left: {met["border"]}px solid {pal["wm_active_border"]};
-    border-right: {met["border"]}px solid {pal["wm_active_border"]};
-    border-bottom: none;
+    background: {pal["bar"]};
     padding-left: {met["pad_x"]}px;
     padding-right: {met["pad_x"]}px;
     min-height: {met["bar"]}px;
@@ -185,7 +181,7 @@ def build_header_css(ui_scale, theme_name="dark", accent=None):
     font-family: "Inter Variable", "Inter", "Ubuntu", sans-serif;
     font-size: {font_px}px;
     font-weight: 600;
-    color: {pal["wm_fg"]};
+    color: {pal["fg"]};
 }}
 .ds-android-hdr-btn {{
     min-width: {met["btn_w"]}px;
@@ -227,6 +223,7 @@ class AndroidHeader:
         self._last_top_key = None
         self.shown_package = ""
         self._last_icon_key = None
+        self._plain_icon = None      # az ikon nélküli app rajzolt jele: a színe a témával vált
         self._rt_poll_id = 0
         self._last_rt_mtime = 0
         self._forced_pkg = ""
@@ -341,14 +338,13 @@ class AndroidHeader:
         if self.win is None or pth_design is None:
             return
         theme = self.app.current_ds_theme()
-        accent = (self.app.settings_dict().get("display") or {}).get("accent")
         ui_scale = pth_ds.current_ui_scale()
-        pal = pth_design.palette(theme, accent)
-        css = build_header_css(ui_scale, theme, accent)
+        pal = pth_design.palette(theme)
+        css = build_header_css(ui_scale, theme)
         if self._css_prov is not None:
             self._css_prov.load_from_data(css.encode("utf-8"))
-        for ic in (self.fs_icon, self.min_icon, self.close_icon):
-            ic.set_color(pal["wm_fg"])
+        for ic in filter(None, (self.fs_icon, self.min_icon, self.close_icon, self._plain_icon)):
+            ic.set_color(pal["fg"])
 
     def set_theme(self, _theme=None):
         self._paint_colors()
@@ -376,7 +372,7 @@ class AndroidHeader:
         icon_key = info["package"] or info["app_id"]
         if icon_key == self._last_icon_key:
             return
-        self._last_icon_key = icon_key
+        self._last_icon_key, self._plain_icon = icon_key, None
         child = self.icon_slot.get_first_child()
         while child is not None:
             nxt = child.get_next_sibling()
@@ -394,8 +390,8 @@ class AndroidHeader:
                 pass
         ic = pth_ds.Icon("android", size_dp=22)
         theme = self.app.current_ds_theme()
-        accent = (cfg.get("display") or {}).get("accent")
-        ic.set_color(pth_design.palette(theme, accent)["wm_fg"])
+        ic.set_color(pth_design.palette(theme)["fg"])
+        self._plain_icon = ic
         self.icon_slot.append(ic.widget)
 
     def front_target(self, wins):
@@ -544,7 +540,7 @@ class AndroidHeader:
         def work():
             try:
                 if rt_pkg and pth_android.valid_package(rt_pkg):
-                    pth_android.close_app(rt_pkg, keep_hidden=True)
+                    pth_android.close_app(rt_pkg, keep_hidden=True, wait=False)
                 else:
                     pth_android.close_active()
             except Exception as e:

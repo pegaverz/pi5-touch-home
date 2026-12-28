@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – WiFi (nmcli) és Bluetooth (bluetoothctl) műveletek a Beállítások ›
-Hálózat oldalhoz. GTK nélkül: a kimenetek feldolgozása tiszta függvény (unittest), a
-parancsokat a hívó által adott run(cmd, timeout) futtatja – mindig háttérszálon.
+"""Pi5 Touch Home – WiFi (nmcli) és Bluetooth (bluetoothctl) parancsok és kimenetek. GTK nélkül: a feldolgozás tiszta
+függvény (unittest), a parancsokat a hívó által adott run(cmd, timeout) futtatja – mindig háttérszálon. Az állapotot és a
+műveletek sorrendjét a net_model.py tartja.
 """
 import time
 
@@ -86,19 +86,23 @@ def active_wifi(nets):
     return best if best is not None else (None, 0)
 
 
-def wifi_radio_enabled():
-    """Igaz, ha a WiFi rádió be van kapcsolva (`nmcli radio wifi`)."""
-    import subprocess
-    try:
-        r = subprocess.run(
-            ["nmcli", "radio", "wifi"],
-            capture_output=True, text=True, timeout=2.0,
-        )
-        if r.returncode == 0:
-            return r.stdout.strip().lower() == "enabled"
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    return True
+def radio_on(out):
+    """Be van-e kapcsolva a WiFi az `nmcli radio wifi` kimenetéből; None, ha nem derül ki."""
+    return {"enabled": True, "disabled": False}.get((out or "").strip().lower())
+
+
+def wifi_device(out):
+    """(be van-e kapcsolva a WiFi, van-e kábeles kapcsolat) az `nmcli -t -f TYPE,STATE device` kimenetéből."""
+    rows = [ln.strip().partition(":")[::2] for ln in (out or "").splitlines()]
+    return any(t == "wifi" and s != "unavailable" for t, s in rows), ("ethernet", "connected") in rows
+
+
+def radio_state(connected, powered, expected=True):
+    """A felső sor WiFi- vagy Bluetooth-gombja: ok | off (ki van kapcsolva) | lost (kapcsolatnak kellene lennie, de
+    nincs). `powered`: None, amíg nem tudjuk; `expected`: kell-e a kapcsolat (nincs kábel, van megjegyzett eszköz)."""
+    if connected or powered is None or (powered and not expected):
+        return "ok"
+    return "lost" if powered else "off"
 
 
 def wifi_summary(ssid, signal):
@@ -123,6 +127,26 @@ def wifi_scan(run, rescan=True):
     return parse_wifi_list(out), saved, (err or "").strip()
 
 
+def wifi_connect(run, ssid, pw=None, timeout=CONNECT_TIMEOUT):
+    """Csatlakozás új hálózathoz.
+
+    A jelszó nem kerül parancssorba (ott a folyamatlistában bárki látná): az `nmcli --ask` titokügynöke a standard
+    bemenetről olvassa. Sikertelen próbálkozás után csak az ezzel újonnan létrejött profil törlődik, a korábbi,
+    működő profil (ugyanazzal a névvel) megmarad."""
+    if not pw:
+        return run(["nmcli", "dev", "wifi", "connect", ssid], timeout)
+
+    def uuids():
+        rc, out, _ = run(["nmcli", "-t", "-f", "UUID", "con", "show"], 10)
+        return set(out.split()) if rc == 0 else None
+    before = uuids()
+    res = run(["nmcli", "--ask", "dev", "wifi", "connect", ssid], timeout, input=pw + "\n")
+    if res[0] != 0 and before is not None:
+        for uuid in sorted((uuids() or set()) - before):
+            run(["nmcli", "con", "delete", "uuid", uuid], 15)
+    return res
+
+
 def wifi_up(run, uuid):
     return run(["nmcli", "con", "up", "uuid", uuid], CONNECT_TIMEOUT)
 
@@ -142,7 +166,31 @@ def last_line(out, err, default="ismeretlen hiba"):
 
 def needs_password(err):
     e = (err or "").lower()
-    return "secrets" in e or "password" in e or "802-11-wireless-security" in e
+    return "secret" in e or "password" in e or "802-11-wireless-security" in e
+
+
+def wifi_trouble(out, err):
+    """Egy sikertelen WiFi-művelet oka röviden, magyarul."""
+    e = ((err or "") + (out or "")).lower()
+    if needs_password(err):
+        return "Hibás jelszó"
+    if "no network with ssid" in e or "could not be found" in e:
+        return "Most nem látszik"
+    if "timeout" in e or "timed out" in e:
+        return "Nem válaszolt időben"
+    return "Nem sikerült"
+
+
+def bt_trouble(text):
+    """Egy sikertelen Bluetooth-művelet oka röviden, magyarul."""
+    e = (text or "").lower()
+    if "not available" in e:
+        return "Már nem látszik, keresd újra"
+    if "authentication" in e or "already exists" in e:
+        return "A párosítás nem sikerült"
+    if "page-timeout" in e or "host is down" in e or "timed out" in e or "timeout" in e:
+        return "Nem válaszol, kapcsold be"
+    return "Nem sikerült"
 
 
 # ------------------------------------------------------------------ Bluetooth
@@ -170,16 +218,40 @@ def bt_list(all_devs, paired, conn):
     return items
 
 
-def bt_devices(run, scan=False):
-    """(összes, párosított, csatlakozott) eszközök; scan=True: 8 mp keresés előtte."""
-    run(["bluetoothctl", "power", "on"], 10)
-    if scan:
-        run(["bluetoothctl", "--timeout", str(BT_SCAN_SECONDS), "scan", "on"], 20)
+def bt_powered(out):
+    """Be van-e kapcsolva a Bluetooth a `bluetoothctl show` kimenetéből; None, ha nem derül ki."""
+    return "Powered: yes" in out if "Powered:" in (out or "") else None
 
+
+def bt_kind(out):
+    """Az eszköz fajtája a `bluetoothctl info` kimenetéből: speaker | headphones | keyboard | other."""
+    icon = next((ln.split(":", 1)[1].strip() for ln in (out or "").splitlines() if ln.strip().startswith("Icon:")), "")
+    if icon.startswith(("audio-head", "audio-ear")):
+        return "headphones"
+    return "speaker" if icon.startswith("audio-") else "keyboard" if icon == "input-keyboard" else "other"
+
+
+def bt_devices(run):
+    """(összes, párosított, csatlakozott) most ismert eszköz. Nem kapcsol be semmit, és nem keres."""
     def devs(*flt):
         _rc, out, _err = run(["bluetoothctl", "devices", *flt], 10)
         return parse_bt_devices(out)
     return devs(), devs("Paired"), devs("Connected")
+
+
+def bt_scan_cmd():
+    """A keresés parancsa: magától leáll, és ha megszakítják, a keresésnek is vége."""
+    return ["bluetoothctl", "--timeout", str(BT_SCAN_SECONDS), "scan", "on"]
+
+
+def bt_playing(out):
+    """Szól-e épp valami Bluetooth-kimeneten (`pactl list short sinks`)."""
+    return any("bluez" in ln and ln.rstrip().endswith("RUNNING") for ln in (out or "").splitlines())
+
+
+def keep_order(shown, items):
+    """A sorok sorrendje frissítéskor: ami már látszik, a helyén marad, az új a végére kerül. `items`: rendezett kulcsok."""
+    return [*shown, *(k for k in items if k not in shown)]
 
 
 def bt_connect_cmds(mac, paired):

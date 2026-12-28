@@ -12,6 +12,7 @@ try:
 except ImportError:
     fcntl = None
 import io
+import itertools
 import json
 import os
 try:
@@ -52,6 +53,13 @@ TUNE_TIMEOUT = 75
 ROOT_LXC_TIMEOUT = 50
 _LAST_CLOSE_TS = 0.0
 _RECENT_CLOSE_RETRY_WINDOW_S = 4.0
+
+# Bezárás és megnyitás versenye (a Kezdőlap folyamatán belül): mindig a később kért megnyitás nyer
+_OPENS = itertools.count(1)
+_OPENED = {"": 0}               # csomag -> a legutóbbi megnyitás sorszáma; "" = bármelyik app
+_CLOSE_LOCK = threading.Lock()  # egyszerre egy bezárás: az alvó Androidot csak az első ébreszti
+_closing_pkg = ""
+WAKE_CLOSE_MAINT_S = 5.0        # bezárásért ébresztve a karbantartás várjon: a többi bezárás elől fogná a zárat
 
 # Takarításnál letiltandó alapértelmezett rendszerappok (pm disable-user --user 0).
 # A Play Áruház, Google Play szolgáltatások (gms, gsf), WebView, Beállítások és Fájlok megmarad.
@@ -373,7 +381,7 @@ def ensure_core_desktops(home_dir=None, force=False):
                     with open(dp, encoding="utf-8", errors="replace") as f:
                         cur_txt = f.read()
                     if "X-Pi5TouchHome-CoreStub=true" in cur_txt and "\nIcon=waydroid\n" in f"\n{cur_txt}\n":
-                        new_txt = re.sub(r"(?m)^Icon=waydroid\s*$", f"Icon={icon_p}", cur_txt)
+                        new_txt = re.sub(r"(?m)^Icon=waydroid\s*$", lambda _m, p=icon_p: f"Icon={p}", cur_txt)
                         if new_txt != cur_txt:
                             _atomic_write(dp, new_txt)
                             created += 1
@@ -507,9 +515,17 @@ def is_boot_completed():
     return rc == 0 and out.strip() == "1"
 
 
+def _is_real_netd_broken(rc, tok):
+    """Csak valódi, nem üres, nem 'unknown' netd_broken válasz számít hibának."""
+    if rc != 2 or not tok.startswith("netd_broken:"):
+        return False
+    state = tok.split(":", 1)[1].strip().lower()
+    return bool(state) and state not in ("running", "unknown")
+
+
 def check_network(timeout=12):
     """Csak olvasó, valódi IP + DNS ellenőrzés a futó Android konténerben (nem ébreszt).
-    Visszaad: 'ok' | 'frozen' | 'stopped' | 'booting' | 'netd_broken' | 'no_ip' | 'no_ping' | 'no_dns' | 'timeout' | 'error'."""
+    Visszaad: 'ok' | 'frozen' | 'stopped' | 'booting' | 'netd_broken' | 'no_ip' | 'no_ping' | 'no_dns' | 'query_failed' | 'timeout' | 'error'."""
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return "ok"
     rc, out, err = _run(["sudo", "-n", ROOT_HELPER, "waydroid-net-check"], timeout=timeout)
@@ -517,9 +533,9 @@ def check_network(timeout=12):
     tok = val[-1].strip() if val else ""
     if rc == 0 and tok in ("ok", "frozen", "stopped"):
         return tok
-    if rc == 2 or tok.startswith("netd_broken"):
+    if _is_real_netd_broken(rc, tok):
         return "netd_broken"
-    if tok in ("no_ip", "no_ping", "no_dns", "booting"):
+    if tok in ("no_ip", "no_ping", "no_dns", "booting", "query_failed"):
         return tok
     if rc == 124 or "timed out" in (err or "").lower():
         return "timeout"
@@ -528,7 +544,7 @@ def check_network(timeout=12):
 
 def heal_network(timeout=45):
     """Ellenőrzi a futó Android valódi hálózatát (netd + IP + DNS + host NAT/UFW), és szükség esetén
-    javítja. Visszaad: 'ok' | 'frozen' | 'stopped' | 'booting' | 'netd_broken' | 'no_ip' | 'no_ping' | 'no_dns' | 'timeout' | 'error'."""
+    javítja. Visszaad: 'ok' | 'frozen' | 'stopped' | 'booting' | 'netd_broken' | 'no_ip' | 'no_ping' | 'no_dns' | 'query_failed' | 'timeout' | 'error'."""
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return "ok"
     rc, out, err = _run(["sudo", "-n", ROOT_HELPER, "waydroid-net-heal"], timeout=timeout)
@@ -540,14 +556,63 @@ def heal_network(timeout=45):
             _log_net_heal(f"waydroid-net-heal: {tok}")
             pth_event_log.log_event("net", "android_net_heal", "android", result=tok)
         return "ok"
-    if rc == 2 or "netd_broken" in out:
-        _log_net_heal(f"waydroid-net-heal: {tok or 'netd_broken'}")
+    if _is_real_netd_broken(rc, tok):
+        _log_net_heal(f"waydroid-net-heal: {tok}")
         pth_event_log.log_event("net", "android_net_heal", "android", result="netd_broken")
         return "netd_broken"
     reason = tok or ("timeout" if (rc == 124 or "timed out" in (err or "").lower()) else "error")
     _log_net_heal(f"waydroid-net-heal hiba (rc={rc}): {reason}")
     pth_event_log.log_event("net", "android_net_heal", "android", result=reason, rc=rc)
     return reason
+
+
+def parse_exit_info(raw):
+    """Kivonja a legfrissebb kilépési okot és az utolsó am/frissítési sorokat a waydroid-exit-info kimenetből."""
+    info = {}
+    section = ""
+    am_lines = []
+    for ln in (raw or "").splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        if s.startswith("=== ") and s.endswith(" ==="):
+            section = s[4:-4].strip()
+            continue
+        if section == "exit-info":
+            for key in ("reason", "subreason", "status", "description", "timestamp"):
+                tok = f"{key}="
+                if tok in s and key not in info:
+                    val = s.split(tok, 1)[1].strip()
+                    if key in ("reason", "subreason", "status"):
+                        val = val.split()[0].rstrip(",")
+                    info[key] = val[:120]
+        elif section == "am events":
+            am_lines.append(s[:160])
+        elif section == "package":
+            for key in ("versionName", "lastUpdateTime"):
+                tok = f"{key}="
+                if tok in s and key not in info:
+                    info[key] = s.split(tok, 1)[1].strip()[:60]
+    if am_lines:
+        info["am_last"] = am_lines[-1]
+    return info
+
+
+def log_vanished_diagnostics(pkg, timeout=6):
+    """Háttérszálon naplózza az Android app váratlan eltűnésének okát (exit-info + am events)."""
+    if not valid_package(pkg) or os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return {}
+    rc, out, _ = _run(["sudo", "-n", ROOT_HELPER, "waydroid-exit-info", pkg], timeout=timeout)
+    if rc != 0 or not (out or "").strip():
+        return {}
+    first = out.strip().splitlines()[0].strip()
+    if first.startswith("container=") or first == "busy":
+        pth_event_log.log_event("android", "app_vanished_diag", "android", pkg=pkg, state=first)
+        return {"state": first}
+    info = parse_exit_info(out)
+    safe = {k: pth_event_log.sanitize_log_text(str(v)) for k, v in info.items()}
+    pth_event_log.log_event("android", "app_vanished_diag", "android", pkg=pkg, **safe)
+    return info
 
 
 def sync_tune(user=None, timeout=TUNE_TIMEOUT):
@@ -1432,7 +1497,15 @@ def top_android_package():
     return val[-1].strip() if val else "none"
 
 
-def close_app(pkg, home_dir=None, keep_hidden=True):
+def note_opening(pkg):
+    """A megnyitás ELSŐ lépése: a korábban kért, még hátralévő bezárás kimarad, a már futót megvárja."""
+    _OPENED[""] = _OPENED[pkg] = next(_OPENS)
+    if _closing_pkg == pkg:
+        with _CLOSE_LOCK:
+            pass
+
+
+def close_app(pkg, home_dir=None, keep_hidden=True, wait=True):
     """Bezár egy konkrét Android alkalmazást (csak azt az egyet, a többi futva marad).
 
     `keep_hidden=True` (alapértelmezett): ha marad más nyitott Android-app, NEM hozza
@@ -1443,10 +1516,15 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
     az utolsó app leállásakor a Waydroid maga zárja be a felületet. Ha más app nyitva marad, a
     Waydroid ott hagyja a leállított app halott ablakát (lerakva): azt az app újranyitásakor a
     fullscreen_watch.py zárja be. Itt nem lehet, mert attól a másik app ablaka jönne elő.
+
+    Alvó Androidnál az ablak azonnal lekerül, aztán az Android felébred, bezárja az appot, és az
+    alvásfigyelő a szokásos tétlenség után altatja vissza. `wait=False`: ezt a hívó nem várja meg.
+    Álló Android bezárásért nem indul el.
     """
     pkg = str(pkg or "").strip()
     if not valid_package(pkg):
         return False
+    opened = (_OPENED.get(pkg, 0), _OPENED[""])
     try:
         import window_thumbs as pth_thumbs
         pth_thumbs.delete_thumb(pth_thumbs.thumb_key(android_pkg=pkg))
@@ -1456,39 +1534,75 @@ def close_app(pkg, home_dir=None, keep_hidden=True):
     pth_event_log.log_event("app", "close", "android", kind="android", pkg=pkg, remaining=len(rem), keep_hidden=bool(keep_hidden))
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return True
-    if _fast_container_state() != "running":
+    st = _fast_container_state()
+    if st == "frozen":
+        _minimize_android(pkg)
+        if not wait:
+            threading.Thread(target=_close_running, args=(pkg, opened, rem, keep_hidden, home_dir), daemon=True).start()
+            return True
+    elif st != "running":
         return True
-    global _LAST_CLOSE_TS
-    _LAST_CLOSE_TS = time.monotonic()
-    rc, _, _ = _run(
-        ["sudo", "-n", ROOT_HELPER, "android-window", "close-only", pkg],
-        timeout=ROOT_LXC_TIMEOUT,
-    )
-    if rem:
-        if keep_hidden:
-            try:
-                import toplevels as pth_toplevels
-                pth_toplevels.minimize_android_windows()
-            except Exception as e:
-                pth_event_log.log_event("android", "minimize_err", "android", ok=False, err=str(e))
+    return _close_running(pkg, opened, rem, keep_hidden, home_dir)
+
+
+def _minimize_android(pkg=None):
+    """Lerakja a csomag (vagy minden Android-app) ablakát; a kompozitor végzi, így alvó Androidnál is megy."""
+    try:
+        import toplevels as pth_toplevels
+        if pkg is None:
+            pth_toplevels.minimize_android_windows()
         else:
+            pth_toplevels.minimize_matching_windows(
+                lambda h: str(h.get("app_id") or "").strip().lower() in ("waydroid", f"waydroid.{pkg}".lower()))
+    except Exception as e:
+        pth_event_log.log_event("android", "minimize_err", "android", ok=False, err=str(e))
+
+
+def _close_running(pkg, opened, rem, keep_hidden, home_dir=None):
+    """A bezárás Androidot igénylő része; `opened`: a megnyitások állása a bezárás kérésekor."""
+    global _LAST_CLOSE_TS, _closing_pkg
+    woke = False
+    with _CLOSE_LOCK:
+        _closing_pkg = pkg
+        try:
+            if _fast_container_state() == "frozen":
+                woke = unfreeze()
+                pth_event_log.log_event("android", "wake_to_close", "android", ok=woke, pkg=pkg)
+                if not woke:
+                    return False
+            if _OPENED.get(pkg, 0) != opened[0]:
+                pth_event_log.log_event("app", "close_skipped", "android", kind="android", pkg=pkg, reason="reopened")
+                return True
+            _LAST_CLOSE_TS = time.monotonic()
+            rc, _, _ = _run(
+                ["sudo", "-n", ROOT_HELPER, "android-window", "close-only", pkg],
+                timeout=ROOT_LXC_TIMEOUT,
+            )
+        finally:
+            _closing_pkg = ""
+            if woke:
+                _spawn_wake_maintenance(delay_s=WAKE_CLOSE_MAINT_S)
+
+    def _replaced():
+        return _OPENED[""] != opened[1]     # közben Android-app nyílt: az ablaka nem kerülhet le
+
+    if rem:
+        if not keep_hidden:
             mode, cw, ch = app_window_geometry(rem[0], home_dir=home_dir)
             _run(
                 ["sudo", "-n", ROOT_HELPER, "android-window", "launch-keep", rem[0], mode, str(cw), str(ch)],
                 timeout=ROOT_LXC_TIMEOUT,
             )
+        elif not _replaced():
+            _minimize_android()
     else:
         # Utolsó appnál megvárjuk, amíg a Waydroid maga szünteti meg a Wayland felületet (~0,5 mp)
         for _ in range(16):
-            if not waydroid_window_ids():
+            if not waydroid_window_ids() or _replaced():
                 break
             time.sleep(0.05)
-        if waydroid_window_ids():
-            try:
-                import toplevels as pth_toplevels
-                pth_toplevels.minimize_android_windows()
-            except Exception as e:
-                pth_event_log.log_event("android", "minimize_err", "android", ok=False, err=str(e))
+        if waydroid_window_ids() and not _replaced():
+            _minimize_android()
     return rc == 0
 
 
@@ -1511,7 +1625,8 @@ def close_active(home_dir=None):
     clear_runtime_state(home_dir)
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return True
-    if detailed_status() != "running":
+    st = detailed_status()
+    if st != "running" and not (st == "frozen" and unfreeze()):
         return True
     target = pkg if _valid_pkg(pkg) and pkg != "Waydroid" else "Waydroid"
     rc, _, _ = _run(
@@ -1692,13 +1807,14 @@ def _clear_session_tuned(home_dir=None):
         pass
 
 
-def _spawn_wake_maintenance():
+def _spawn_wake_maintenance(delay_s=0.0):
     """Ébredés utáni háttér-karbantartás (hálózat, sötét mód, hangerő) blokkolás nélkül."""
     if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
         return
 
     def _work():
         try:
+            time.sleep(delay_s)
             heal_network()
             sync_night_mode()
             sync_media_volume()
@@ -1757,6 +1873,7 @@ def activate_existing_window(pkg, wins=None, home_dir=None):
     Fagyasztott konténernél előbb felébreszti (~77 ms) és háttérben ellenőrzi a hálózatot.
     Visszaadja, hogy talált és aktivált-e meglévő ablakot.
     """
+    note_opening(str(pkg or "").strip())
     win = find_existing_window(pkg, wins=wins, home_dir=home_dir)
     if not win:
         return False
@@ -1890,6 +2007,21 @@ def _net_restart_flag_path(home_dir=None):
     return os.path.join(home, ".cache/pi5-touch-home/android-net-restart-attempted")
 
 
+def net_restart_attempted(home_dir=None):
+    """Igaz, ha ebben a munkamenetben már lefutott egy netd_broken miatti újraindítás."""
+    return os.path.exists(_net_restart_flag_path(home_dir))
+
+
+def mark_net_restart_attempted(home_dir=None):
+    flag_p = _net_restart_flag_path(home_dir)
+    try:
+        os.makedirs(os.path.dirname(flag_p), exist_ok=True)
+        with open(flag_p, "w", encoding="utf-8") as f:
+            f.write(str(int(time.time())) + "\n")
+    except OSError:
+        pass
+
+
 NET_LOG_MAX_BYTES = 1024 * 1024
 
 
@@ -1932,22 +2064,16 @@ def _start_session_locked(timeout, on_progress):
                 return True, "Android kész"
             net_st = heal_network()
             if net_st == "netd_broken":
-                flag_p = _net_restart_flag_path()
-                if os.path.exists(flag_p):
+                if net_restart_attempted():
                     _log_net_heal("netd_broken: a helyreállító újraindítás már lefutott egyszer ebben a munkamenetben, újabb újraindítás kihagyva")
                     sync_tune()
                     _mark_session_tuned()
                     return True, "Android kész"
-                try:
-                    os.makedirs(os.path.dirname(flag_p), exist_ok=True)
-                    with open(flag_p, "w", encoding="utf-8") as f:
-                        f.write(str(int(time.time())) + "\n")
-                except OSError:
-                    pass
+                mark_net_restart_attempted()
                 _log_net_heal("netd_broken: egyszeri helyreállító újraindítás indítása")
                 if on_progress:
                     on_progress("Android hálózat újraindítása…")
-                _stop_session_locked()
+                _stop_session_locked(clear_net_flag=False)
                 st = "stopped"
             else:
                 if not _is_session_tuned():
@@ -2256,17 +2382,17 @@ def launch_app(pkg, timeout=DEFAULT_TIMEOUT, on_progress=None, cancel_ev=None, s
     return False, f"Nem sikerült elindítani ({pkg}): {last_err[:80]}"
 
 
-def stop_session():
+def stop_session(clear_net_flag=True):
     with SessionLock(wait_s=30) as lk:
         if not lk.ok:
             return False, "Az Android épp indul – próbáld újra később"
-        return _stop_session_locked()
+        return _stop_session_locked(clear_net_flag=clear_net_flag)
 
 
 _LAST_SESSION_STOP_TS = 0.0
 
 
-def _stop_session_locked():
+def _stop_session_locked(clear_net_flag=True):
     global _LAST_SESSION_STOP_TS
     # Fagyasztott (vagy épp nem válaszoló) konténernél előbb ébresztés, különben a stop beragad
     if detailed_status() in ("frozen", "unknown"):
@@ -2276,10 +2402,11 @@ def _stop_session_locked():
     if rc == 0:
         _LAST_SESSION_STOP_TS = time.monotonic()
         _clear_session_tuned()
-        try:
-            os.remove(_net_restart_flag_path())
-        except OSError:
-            pass
+        if clear_net_flag:
+            try:
+                os.remove(_net_restart_flag_path())
+            except OSError:
+                pass
         if not os.environ.get("PTH_TEST") and os.path.isfile(ROOT_HELPER):
             _run(["sudo", "-n", ROOT_HELPER, "android-umount"], 5)
         return True, "Android leállítva"

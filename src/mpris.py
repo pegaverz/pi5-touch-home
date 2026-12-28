@@ -5,6 +5,9 @@ Csak valódi D-Bus MPRIS lejátszókat mutat (a Waydroid Android-konténer nem t
 MPRIS-t a Linux session buson, így Android-médiánál automatikusan rejtve marad).
 A tiszta segédfüggvények GTK nélkül is importálhatók és unittesztelhetők.
 """
+import os
+import stat
+
 try:
     import gi
     gi.require_version("Gio", "2.0")
@@ -69,9 +72,47 @@ def parse_mpris_snapshot(bus_name, identity, props):
         "player": player_name,
         "status": status,
         "playing": status == "Playing",
+        "art": str(meta.get("mpris:artUrl") or "").strip(),
         "can_next": bool(props.get("CanGoNext", True)),
         "can_prev": bool(props.get("CanGoPrevious", True)),
     }
+
+
+COVER_MAX_BYTES = 8_000_000
+COVER_MAX_PIXELS = 16_000_000      # kibontva legfeljebb kb. 48 MB
+
+
+def _read_file(path):
+    """Egy szabályos fájl tartalma; csőre vagy eszközre nem vár."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    with os.fdopen(fd, "rb") as f:
+        return f.read(COVER_MAX_BYTES + 1) if stat.S_ISREG(os.fstat(fd).st_mode) else None
+
+
+def load_cover(url, side):
+    """Egy borító `side` × `side` képpontban (RGB bájtok), vagy None. Lassú lehet: háttérszálon hívd."""
+    import io
+    import urllib.parse
+    import urllib.request
+
+    from PIL import Image, ImageOps
+
+    import app_icons
+    try:
+        link = urllib.parse.urlsplit(url)
+        if link.scheme == "file":
+            data = _read_file(urllib.request.url2pathname(link.path))
+        else:
+            data = app_icons.fetch_https(url, COVER_MAX_BYTES)
+        if not data or len(data) > COVER_MAX_BYTES:
+            return None
+        img = Image.open(io.BytesIO(data))
+        if img.width * img.height > COVER_MAX_PIXELS:       # a fejlécből, még kibontás előtt
+            return None
+        img.draft("RGB", (side * 2, side * 2))
+        return ImageOps.fit(img.convert("RGB"), (side, side)).tobytes()
+    except Exception:  # noqa: BLE001  # sérült képre a képkönyvtár szinte bármit dobhat: borító nélkül megy tovább
+        return None
 
 
 class MprisWatcher:

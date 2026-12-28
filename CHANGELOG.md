@@ -1,5 +1,49 @@
 # Változásnapló
 
+## v0.7.0 – 2026-12-28
+
+### Kezdőlap és óra időjárással
+- **Widgetes Kezdőlap:** az óra, az időjárás és az időzítő helyén egy 8 × 4 kockás rács van, amelyet ujjal rendezhetsz be (hosszú nyomás: mozgatás, átméretezés, eltávolítás, tálca, több oldal).
+- **Óra a tájon, időjárással:** az idő és a dátum a dombok fölött áll; a nap és a valódi fázisú hold az égen jár, este csillagokkal. Home Assistanttal a kinti időjárás (felhő, eső, hó, köd, villámlás) és a hőfok is megjelenik rajta. Rákoppintva kinyílik a 12 órás görbe és az 5 napos előrejelzés (*Szolgáltatások › Home Assistant › Időjárás*).
+- **Égbolt háttér és appsor a dombon:** a napszakot követő égbolt és dombok az egész Kezdőlapon (új alapértelmezett; a többi háttérkép és a saját fotók megmaradnak). Az ikonok doboz nélkül, nagyobb méretben állnak a tájon, a futó app alatt rövid fehér vonallal.
+- **Élő és takarékos háttér:** a Kezdőlap él, amikor látszik belőle valami (felhúzásnál, panelek mögött), de app mögött, képkeretnél és alvó kijelzőnél teljesen pihen.
+
+### Otthon ablak (Home Assistant)
+- **Közvetlen kapcsolat a lakás eszközeivel:** a *Szolgáltatások › Home Assistant* lapon megadott címmel és védett kulccsal minden eszköz magától betöltődik és élőben frissül. Az alsó sáv Otthon gombján riasztás (víz, füst, gáz), nyitott ajtó/ablak vagy az égő lámpák száma látszik.
+- **Otthon ablak bármelyik app fölött:** balra a Kedvencek és a szobák, jobbra az eszközök nagy csempéken. Egy koppintás kapcsol, a redőny megáll, a zár és a kapu (és bármely megjelölt eszköz) megerősítést kér; a lámpák egy gombbal lekapcsolhatók.
+- **Valódi színek és részletablak:** a lámpa a saját fényszínével és fényerejével világít, a klíma az üzemmódjáéval (hűtés, fűtés, szárítás, szellőzés), minden más a kiemelőszínnel. A részletablakban fényerő, fényszín, redőny, klíma, porszívó, ventilátor és érzékelők érhetők el; a csoportok tagjai külön is kapcsolhatók.
+- **Hőmérséklet-oldal és napi görbe:** minden szoba a saját hőfokán áll, alul 6, 12 vagy 24 órás lejátszható idősávval és kinti hőfokkal. Egy szobára koppintva kinyílik a napi hőmérséklet- és páratartalom-görbe (*Szolgáltatások › Home Assistant › Hőmérséklet*).
+- **Kedvencek, rendezés és kizárás:** a *Szolgáltatások › Home Assistant › Eszközök* lapon csillagozhatsz, elrejthetsz és szobát zárhatsz ki; az Otthon ablakban a csempék ujjal rendezhetők, és megadható a kijelző saját szobája is.
+
+### Új gyorspanel, időzítő és felső sáv
+- **Új gyorspanel:** felül a zene a borítójával (ha szól), alatta 6 nagy csempe, majd a teljes szélességben húzható hangerő- és fényerő-csúszka (némítás és sötét mód gombbal), legalul a kikapcsoló menü, a dátum és a Beállítások gomb.
+- **WiFi, Bluetooth, Hang és Megjelenés a gyorspanelen:** a csempékre koppintva a panelen belül nyílnak a listák, egy koppintással csatlakozhatsz, és új WiFi jelszavát is itt adhatod meg.
+- **Időzítő bármelyik appból:** a Gyorsbeállítások új csempéje két tekerhető dobos időzítőt nyit (gyorsgombokkal, kattogással, +1/+5 perc gombbal). Az időzítő kártyája a Kezdőlapon csak futás vagy lejárat közben látszik, és pontos marad óraátállításkor is.
+- **Beszédes felső sáv:** a WiFi, a csatlakozott Bluetooth és a hangerő kapszulákban látszik; a *Kezdőlap › Felső sáv* lapon opcionális processzor-grafikon kapcsolható be. A Beállítások és a Kikapcsolás gomb átkerült a gyorspanelbe.
+
+### Saját alsó sáv, Összes app panel és gesztusok
+- **Új, külön folyamatban futó alsó sáv:** kerek buborékos gombok, gyorsabb panelnyitás, jobb szélen az órával és a kapcsolati ikonokkal. Baj esetén magától a régi sáv indul el tartaléknak. A bezáró X kikerült a sávról (az appot a fejlécben és az Appváltóban zárhatod be); nyitott billentyűzetnél a billentyűzet-gomb lefelé nyilat mutat.
+- **Összes app panel:** a középső gombra vagy a Kezdőlapon felfelé húzva az app fölött nyílik ki, keresővel, szűrővel és kitűzéssel; a régi teljes képernyős oldal megszűnt.
+- **Appok az alsó sávon:** *Megjelenés › Navigációs sáv* (alapból kikapcsolva). Az appsor a Kezdőlapról a sávra költözik, egy közös buborékba a logóval, így minden app fölött kéznél van.
+- **Gombok vagy Gesztusok, két elrendezés:** *Megjelenés › Navigációs sáv* (Gombok jobbra / Gombok balra). Gesztusoknál a navigációs gombok eltűnnek, és alulról felhúzva Kezdőlap, felhúzva-megállva Appváltó, a szélekről befelé húzva Vissza működik – egérrel (VNC) is.
+
+### Mozgó ablakok
+- **Kisebb ablak gomb:** a fejléc harmadik gombja (vagy a fejléc közepének lehúzása) a képernyő kétharmadára teszi az ablakot, és megjegyzi a méretét és a helyét.
+- **Folyamatos ablakmozgások:** a kisebb és teljes méret váltása, az osztott nézet (30/50/70%, csere, kilépés), a teljes képernyő és a lerakás is simán, a helyéről a helyére mozog. A Lerakás gomb és a kis ablak is élő képpel a saját csempéjébe repül.
+
+### Új kinézet és öt szín
+- **Semleges szürke alap és öt kiemelőszín:** minden felület sík, egységes szürkéket kapott (nappal világos, este majdnem fekete). *Megjelenés › Kiemelés*: fekete-fehér (alapértelmezett), bordó, kobalt, petrol és szilva. A veszélyes gombokon ikon is van.
+- **Saját logó és Beállítások X gomb:** új Pi5 Touch Home logó a Névjegyben, az első indításnál és az Összes app gombon; a Beállítások jobb felső sarkában közvetlen bezáró gomb.
+
+### Bemondások, Android és rendszer
+- **Bemondás feliratként a képernyőn:** a kimondott szavakkal haladó nagy felirat minden app és a képkeret fölött is látszik; a kritikus üzenet piros, és koppintásig marad (*Szolgáltatások › Bemondások*).
+- **Hangosabb bemondás, biztos hang-visszaállítás:** a bemondás automatikusan a zene hangosságára erősödik; utána minden app (az Android és az mpv is) biztosan visszakapja az eredeti hangerejét, és frissítés sem vágja félbe. A `/status` végpont nem árulja el a küldő címét.
+- **Android:** alvó Androidnál is bezáródik az app (a háttérben felébred, bezárja, majd visszaalszik); óvatosabb hálózat-helyreállítás, stabilabb rendszerfelület és tiszta fejléc.
+- **Kézi ventilátor-szabályozás a Pi 5 kernelével is:** külön kernel-szabályozó nélkül is működik, leálláskor biztonságosan visszaáll automatikusra.
+- **Frissítés és takarékosság:** frissítés után a felület magától átvált az új változatra, a félbemaradt frissítés következő induláskor befejeződik; csökkent a memóriahasználat hosszú futás után.
+
+---
+
 ## v0.6.2 – 2026-12-24
 
 ### Navigáció

@@ -33,44 +33,99 @@ class TestFan(unittest.TestCase):
         d = sb.dir
         write(os.path.join(d, "hwmon", "hwmon3", "name"), "cooling_fan\n")
         write(os.path.join(d, "hwmon", "hwmon3", "pwm1"), "0\n")
-        write(os.path.join(d, "tz", "available_policies"), "step_wise user_space bang_bang\n")
+        write(os.path.join(d, "tz", "available_policies"), "step_wise\n")
         write(os.path.join(d, "tz", "policy"), "step_wise\n")
+        write(os.path.join(d, "tz", "mode"), "enabled\n")
+        write(os.path.join(d, "tz", "temp"), "56750\n")
+        write(os.path.join(d, "tz", "trip_point_0_type"), "critical\n")
+        write(os.path.join(d, "tz", "trip_point_0_temp"), "110000\n")
+        for idx, t_mc in ((1, 50000), (2, 60000), (3, 67500), (4, 75000)):
+            write(os.path.join(d, "tz", f"trip_point_{idx}_type"), "active\n")
+            write(os.path.join(d, "tz", f"trip_point_{idx}_temp"), f"{t_mc}\n")
+        write(os.path.join(d, "cdev", "cooling_device0", "type"), "pwm-fan\n")
+        write(os.path.join(d, "cdev", "cooling_device0", "cur_state"), "1\n")
+        write(os.path.join(d, "cdev", "cooling_device0", "max_state"), "4\n")
         sb2 = _helpers.RootSandbox(
-            subs={"TZ": posix(os.path.join(d, "tz")), "SAVED": posix(os.path.join(d, "saved"))},
+            subs={"TZ": posix(os.path.join(d, "tz"))},
             raw=[("/sys/class/hwmon/hwmon*", posix(os.path.join(d, "hwmon")) + "/hwmon*"),
-                 ("/sys/class/thermal/cooling_device*", posix(os.path.join(d, "nincs-cdev")) + "/cooling_device*")])
+                 ("/sys/class/thermal/cooling_device*", posix(os.path.join(d, "cdev")) + "/cooling_device*")])
         self.addCleanup(sb2.cleanup)
         self.run_fan = lambda *a: sb2.run("fan", *a)
         self.pwm = os.path.join(d, "hwmon", "hwmon3", "pwm1")
-        self.policy = os.path.join(d, "tz", "policy")
-        self.saved = os.path.join(d, "saved")
+        self.mode = os.path.join(d, "tz", "mode")
+        self.temp = os.path.join(d, "tz", "temp")
+        self.cdev_cur = os.path.join(d, "cdev", "cooling_device0", "cur_state")
+        self.cdev_max = os.path.join(d, "cdev", "cooling_device0", "max_state")
 
-    def test_valid_values(self):
+    def test_valid_values_without_user_space_policy(self):
         for val, pwm in (("50", "127"), ("100", "255"), ("0", "0"), ("1", "2"), ("99", "252")):
             with self.subTest(val=val):
                 rc, _o, err = self.run_fan(val)
                 self.assertEqual(rc, 0, err)
                 self.assertEqual(read(self.pwm), pwm)
-                self.assertEqual(read(self.policy), "user_space")
-        self.assertEqual(read(self.saved), "step_wise", "az eredeti szabályozó megjegyezve (egyszer)")
-        rc, _o, _e = self.run_fan("auto")
-        self.assertEqual(rc, 0)
-        self.assertEqual(read(self.policy), "step_wise", "auto: vissza az eredetire")
+                self.assertEqual(read(self.mode), "disabled")
+        rc, _o, err = self.run_fan("auto")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(read(self.mode), "enabled")
+        self.assertEqual(read(self.cdev_cur), "1")
 
     def test_invalid_values_change_nothing(self):
         for val in ("08", "09", "050", "101", "-1", "abc", "5;id", "1e2", " 5", "5 ", "+5", "", "0x10", "$(id)"):
             with self.subTest(val=val):
                 rc, _o, _e = self.run_fan(val)
                 self.assertEqual(rc, 64)
-                self.assertEqual(read(self.policy), "step_wise", "a szabályozó nem állt át user_space-re")
+                self.assertEqual(read(self.mode), "enabled", "hibás bemenet nem kapcsolhatja ki a hőzónát")
                 self.assertEqual(read(self.pwm), "0")
-        self.assertFalse(os.path.exists(self.saved))
 
-    def test_no_user_space_policy(self):
-        write(os.path.join(self.sb.dir, "tz", "available_policies"), "step_wise\n")
-        rc, _o, _e = self.run_fan("50")
-        self.assertEqual(rc, 3)
-        self.assertEqual(read(self.policy), "step_wise")
+    def test_auto_sets_state_from_thermal_zone_trip_points(self):
+        for temp_mc, want in (("45000", "0"), ("50000", "1"), ("56750", "1"), ("62000", "2"), ("70000", "3"), ("80000", "4")):
+            with self.subTest(temp_mc=temp_mc):
+                write(self.mode, "disabled\n")
+                write(self.cdev_cur, "4\n")
+                write(self.temp, f"{temp_mc}\n")
+                rc, _o, err = self.run_fan("auto")
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(read(self.mode), "enabled")
+                self.assertEqual(read(self.cdev_cur), want)
+
+        # Egyedi (config.txt-ben átírt) határok és max_state korlát
+        for idx, t_mc in ((1, 40000), (2, 48000), (3, 55000), (4, 62000)):
+            write(os.path.join(self.sb.dir, "tz", f"trip_point_{idx}_temp"), f"{t_mc}\n")
+        write(self.cdev_max, "3\n")
+        write(self.mode, "disabled\n")
+        write(self.cdev_cur, "0\n")
+        write(self.temp, "65000\n")
+        rc, _o, err = self.run_fan("auto")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(read(self.cdev_cur), "3")
+
+    def test_auto_repeated_is_harmless(self):
+        write(self.mode, "disabled\n")
+        write(self.temp, "62000\n")
+        self.assertEqual(self.run_fan("auto")[0], 0)
+        self.assertEqual(read(self.mode), "enabled")
+        self.assertEqual(read(self.cdev_cur), "2")
+        # Már enabled állapotban nem írja felül a kernel hiszterézises állapotát
+        write(self.cdev_cur, "1\n")
+        rc, _o, err = self.run_fan("auto")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(read(self.mode), "enabled")
+        self.assertEqual(read(self.cdev_cur), "1")
+
+    def test_missing_fan_and_missing_mode(self):
+        shutil.rmtree(os.path.join(self.sb.dir, "hwmon"))
+        for arg in ("50", "auto"):
+            rc, _o, err = self.run_fan(arg)
+            self.assertEqual(rc, 2)
+            self.assertIn("nincs ventilátor", err)
+            self.assertEqual(read(self.mode), "enabled")
+
+        write(os.path.join(self.sb.dir, "hwmon", "hwmon3", "name"), "cooling_fan\n")
+        write(self.pwm, "0\n")
+        os.unlink(self.mode)
+        rc, _o, err = self.run_fan("50")
+        self.assertEqual(rc, 2)
+        self.assertIn("módja", err)
         self.assertEqual(read(self.pwm), "0")
 
 

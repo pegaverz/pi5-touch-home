@@ -57,14 +57,13 @@ class TestTemplates(unittest.TestCase):
         # A config.sh sablonja és a design.py pontosan egyezzen
         for key in ("modules-left", "modules-center", "modules-right", "height"):
             self.assertEqual(cfg.get(key), dcfg.get(key))
-        for mod in ("custom/back", "custom/home", "custom/switcher", "custom/kb",
-                    "custom/close", "custom/quick"):
+        for mod in ("custom/back", "custom/home", "custom/switcher", "custom/kb", "custom/quick"):
             self.assertFalse(cfg[mod]["tooltip"])
         self.assertNotIn("custom/rotate", cfg)
         self.assertEqual(cfg["custom/back"]["format"], "\u200b")
         self.assertEqual(cfg["custom/home"]["format"], "\u200b")
         self.assertNotIn("exec", cfg["custom/home"])
-        for wmod in ("custom/switcher", "custom/kb", "custom/close", "custom/quick"):
+        for wmod in ("custom/switcher", "custom/kb", "custom/quick"):
             self.assertEqual(cfg[wmod]["exec"], dcfg[wmod]["exec"])
             self.assertEqual(cfg[wmod]["restart-interval"], 1)
 

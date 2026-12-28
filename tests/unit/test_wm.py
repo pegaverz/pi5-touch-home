@@ -59,30 +59,29 @@ class TestWmTheme(unittest.TestCase):
 
     def test_themerc_values_and_contrast(self):
         for tname in ("light", "dark"):
-            for acc in ("sage", "slate_blue", "teal"):
-                t = _themerc(design.build_labwc_themerc(2 / 3, tname, acc))
-                self.assertEqual(t["window.button.height"], "44")
-                self.assertEqual(t["window.titlebar.padding.height"], "0")
-                self.assertEqual(t["window.label.text.justify"], "left")
-                # nincs beragadó (érintés utáni) kiemelés a gombokon
-                self.assertEqual(t["window.button.hover.bg.color"], "#00000000")
-                for k, v in t.items():
-                    if k.endswith(".color") and k != "window.button.hover.bg.color":
-                        self.assertRegex(v, r"^#[0-9a-f]{6}$", k)
-                act, ina = t["window.active.title.bg.color"], t["window.inactive.title.bg.color"]
-                self.assertGreaterEqual(design.contrast(t["window.active.label.text.color"], act), 7.0)
-                self.assertGreaterEqual(design.contrast(t["window.inactive.label.text.color"], ina), 4.5)
-                # az aktív ablak fejléce elválik az inaktívtól (félképernyőn látszik a fókusz)
-                self.assertGreaterEqual(design.contrast(act, ina), 1.15)
-                self.assertNotEqual(act, ina)
-                # ikon (nem szöveg) az aktív fejlécen ≥ 3:1 (WCAG 1.4.11)
-                self.assertGreaterEqual(
-                    design.contrast(t["window.active.button.unpressed.image.color"], act), 3.0)
-                self.assertGreaterEqual(
-                    design.contrast(t["window.inactive.button.unpressed.image.color"], ina), 3.0)
+            t = _themerc(design.build_labwc_themerc(2 / 3, tname))
+            self.assertEqual(t["window.button.height"], "44")
+            self.assertEqual(t["window.titlebar.padding.height"], "0")
+            self.assertEqual(t["window.label.text.justify"], "left")
+            # nincs beragadó (érintés utáni) kiemelés a gombokon
+            self.assertEqual(t["window.button.hover.bg.color"], "#00000000")
+            for k, v in t.items():
+                if k.endswith(".color") and k != "window.button.hover.bg.color":
+                    self.assertRegex(v, r"^#[0-9a-f]{6}$", k)
+            act, ina = t["window.active.title.bg.color"], t["window.inactive.title.bg.color"]
+            self.assertGreaterEqual(design.contrast(t["window.active.label.text.color"], act), 7.0)
+            self.assertGreaterEqual(design.contrast(t["window.inactive.label.text.color"], ina), 4.5)
+            # félképernyőn a keret és a felirat mutatja a fókuszt
+            self.assertGreaterEqual(design.contrast(t["window.active.border.color"], act), 3.0)
+            self.assertGreaterEqual(design.contrast(t["window.active.border.color"], t["window.inactive.border.color"]), 3.0)
+            # ikon (nem szöveg) az aktív fejlécen ≥ 3:1 (WCAG 1.4.11)
+            self.assertGreaterEqual(
+                design.contrast(t["window.active.button.unpressed.image.color"], act), 3.0)
+            self.assertGreaterEqual(
+                design.contrast(t["window.inactive.button.unpressed.image.color"], ina), 3.0)
 
     def test_button_files(self):
-        files = design.wm_button_files(_sources(), 2 / 3, "light", "teal")
+        files = design.wm_button_files(_sources(), 2 / 3, "light")
         for name, _icon in design.WM_BUTTONS:
             for st in ("active", "inactive"):
                 self.assertIn(f"{name}-{st}.svg", files)
@@ -92,9 +91,9 @@ class TestWmTheme(unittest.TestCase):
             self.assertNotIn("currentColor", svg, fname)
             self.assertIn('width="48" height="44"', svg, fname)
             ET.fromstring(svg)
-        pal = design.palette("light", "teal")
-        self.assertIn(pal["wm_fg"], files["close-active.svg"])
-        self.assertIn(pal["wm_dim"], files["close-inactive.svg"])
+        pal = design.palette("light")
+        self.assertIn(pal["fg"], files["close-active.svg"])
+        self.assertIn(pal["dim"], files["close-inactive.svg"])
 
     def test_icons_drawn_on_24_grid(self):
         for icon in set(i for _n, i in design.WM_BUTTONS):
@@ -133,21 +132,30 @@ class TestWmTemplates(unittest.TestCase):
                 return c
         self.fail(f"nincs <context name={name!r}>")
 
+    def _key(self, key):
+        return next(k for k in self._rc().iter("keybind") if k.get("key") == key)
+
     def test_button_bindings(self):
         def acts(c):
             return [a.get("name") for a in c.iter("action")]
-        self.assertIn("ToggleFullscreen", acts(self._ctx("Shade")))
+        cmds = lambda c: [a.get("command") for a in c.iter("action")]  # noqa: E731
+        self.assertIn("/opt/pi5-touch-home/window-size.sh full", cmds(self._ctx("Shade")))
+        self.assertIn("ToggleFullscreen", acts(self._key("W-C-A-f")), "ha a felület nem fut")
+        self.assertIn("Maximize", acts(self._key("W-C-A-m")))
         half = self._ctx("AllDesktops")
         self.assertEqual(acts(half), ["If", "None", "Execute"])
         exec_act = next(a for a in half.iter("action") if a.get("name") == "Execute")
-        self.assertIn("splitter.py split", exec_act.get("command"))
+        self.assertIn("window-size.sh split", exec_act.get("command"))
         self.assertEqual(set(acts(self._ctx("WindowMenu"))), {"None"})
         self.assertIn("ShowMenu", acts(self._ctx("Icon")))
         # a meglévő működés marad: címsor húzás + duplakopp, Android ▢ = álló / fekvő
         title = self._ctx("Title")
         self.assertIn("Move", acts(title))
-        self.assertIn("ToggleMaximize", acts(title))
-        self.assertIn("ToggleMaximize", acts(self._ctx("Maximize")))
+        for ctx in (title, self._ctx("Maximize")):          # a futó felület vált, mozgással
+            self.assertIn("/opt/pi5-touch-home/window-size.sh", [a.get("command") for a in ctx.iter("action")])
+        pick = next(a for a in self._key("W-C-A-t").iter("action") if a.find("query[@maximized='both']") is not None)
+        self.assertEqual([pick.find(b + "/action").get("name") for b in ("then", "else")], ["UnSnap", "Maximize"],
+                         "a régió ne ragadjon az ablakon")
         self.assertIn("nav.py close", ET.tostring(self._ctx("Close"), encoding="unicode"))
         self.assertIn("nav.py minimize", ET.tostring(self._ctx("Iconify"), encoding="unicode"))
 
@@ -167,7 +175,8 @@ class TestWmTemplates(unittest.TestCase):
         self.assertEqual(r.get("type"), "normal")
         q = [x.get("identifier") for x in r.iter("query")]
         self.assertIn("waydroid*", q)
-        self.assertEqual(r.find("action/else/action").get("name"), "Maximize")
+        # előbb a kisebb méret, hogy a labwc azt tárolja el; a két közbülső lépés a teljes képernyős ablakra nem hat
+        self.assertEqual([a.get("name") for a in r.findall("action/else/action")], ["SnapToRegion", "ResizeRelative", "Maximize"])
 
     def test_menu_xml(self):
         m = ET.fromstring(template("labwc/menu.xml"))
@@ -254,13 +263,39 @@ class TestWaybarNoRotate(unittest.TestCase):
             waybar_nav.module_payload("rotate", {"page": "home", "switcher_open": False}, [])
 
     def test_waybar_css_has_no_rotate(self):
-        css = design.build_waybar_css(2 / 3, "dark", "sage")
+        css = design.build_waybar_css(2 / 3, "dark")
         self.assertNotIn("#custom-rotate", css)
         self.assertNotIn("nav_rotate.svg", css)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSplitterColors(unittest.TestCase):
+    def test_takes_the_new_accent_while_running(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        import design
+        import settings
+        import splitter
+        self.addCleanup(design.use_accent, {})
+        disp = SimpleNamespace(get_monitor=lambda _i: None)
+        gdk = SimpleNamespace(Display=SimpleNamespace(get_default=lambda: disp))
+        with mock.patch.object(splitter.pth_toplevels, "WaylandToplevelClient"):
+            sp = splitter.Splitter(None, None, gdk, design, "light")
+        self.assertEqual(sp.col_drag, design.palette("light")["on"])
+        sp.area, sp.pump = mock.Mock(), lambda: None
+        with tempfile.TemporaryDirectory() as d:
+            req = os.path.join(d, "keres.json")
+            with open(req, "w", encoding="utf-8") as f:
+                f.write('{"cmd": "colors"}')
+            with mock.patch.object(splitter, "req_path", lambda: req), mock.patch.object(
+                    settings, "load", lambda: {"display": {"theme": "dark", "accent": "cobalt"}}):
+                self.assertTrue(sp.on_request())
+        self.assertEqual((sp.col_bg, sp.col_drag), ("#131516", "#4b62f7"))
+        sp.area.queue_draw.assert_called_once()
 
 
 class TestSplitter(unittest.TestCase):

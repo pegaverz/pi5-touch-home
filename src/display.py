@@ -320,7 +320,7 @@ def osk_keybinds_xml(s, w, h, dock_h, bar_h):
         '        <query identifier="io.pi5touchhome.Launcher" />\n'
         '        <query identifier="waydroid*" />\n'
         '        <else>\n'
-        '          <action name="UnMaximize" />\n'
+        '          <action name="SnapToRegion" region="pth-osk" />\n'
         '          <action name="MoveTo" x="0" y="0" />\n'
         f'{size}'
         '        </else>\n'
@@ -334,6 +334,12 @@ def osk_keybinds_xml(s, w, h, dock_h, bar_h):
         '      </action>\n'
         '    </keybind>'
     )
+
+
+def osk_region_percent(osk_xml, h, dock_h, bar_h):
+    """A `pth-osk` régió magassága: ha a labwc újraszámolja a régiókat, az ablak ekkor se nyúljon a billentyűzet alá."""
+    client = min((int(v) for v in re.findall(r'name="ResizeTo" width="\d+" height="(\d+)"', osk_xml)), default=0)
+    return max(1, min(100, (client + int(bar_h)) * 100 // max(1, int(h) - int(dock_h)))) if client else 50
 
 
 def split_keybinds_xml(s, w, h, dock_h, bar_h):
@@ -371,7 +377,7 @@ def _active_dims(st, cur=None):
 
 
 def resolved_appearance(cfg=None, now=None):
-    """Feloldja az aktuális (theme_name, accent, nav_align) hármast a közös témaforrásból."""
+    """Feloldja az aktuális (theme_name, nav_align) párost a közös témaforrásból."""
     if cfg is None:
         cfg = pth_settings.load() if pth_settings is not None else {}
     demo_t = os.environ.get("PTH_DEMO_THEME")
@@ -382,17 +388,10 @@ def resolved_appearance(cfg=None, now=None):
     else:
         mode = ((cfg.get("display") or {}) if isinstance(cfg, dict) else {}).get("theme")
         tname = mode if mode in ("light", "dark") else "light"
-    disp = (cfg.get("display") or {}) if isinstance(cfg, dict) else {}
-    accent = os.environ.get("PTH_ACCENT") or disp.get("accent")
     demo_align = os.environ.get("PTH_DEMO_NAV_ALIGN")
     align = (demo_align if demo_align in ("left", "center", "right")
              else (pth_design.nav_align_mode(cfg) if pth_design is not None else "left"))
-    return tname, accent, align
-
-
-def _waybar_theme_and_accent(cfg=None, now=None):
-    """Visszafelé kompatibilis név a közös téma-/szín-/elrendezés-feloldásra."""
-    return resolved_appearance(cfg=cfg, now=now)
+    return tname, align
 
 
 def _icon_source_dir():
@@ -402,33 +401,32 @@ def _icon_source_dir():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
 
 
-def sync_waybar_style(s, theme_name=None, accent=None, nav_align=None, bar_close=None):
-    """Legenerálja a téma-, szín- és elrendezéskövető waybar config.jsonc / style.css / SVG fájlokat.
+def sync_waybar_style(s, theme_name=None, nav_align=None, ha=None):
+    """Legenerálja a téma- és elrendezéskövető waybar config.jsonc / style.css / SVG fájlokat.
 
-    Visszaadja, hogy változott-e bármelyik fájl.
+    Visszaadja, mi változott: "config": a sávot újra kell tölteni; "style": a színeket magától átveszi
+    (`reload_style_on_change`), újratöltés, így villanás nélkül; "" : semmi.
     """
     if pth_design is None:
-        return False
-    def_t, def_acc, def_align = _waybar_theme_and_accent()
+        return ""
+    def_t, def_align = resolved_appearance()
     if theme_name not in ("light", "dark"):
         theme_name = def_t
-    if accent is None:
-        accent = def_acc
     if nav_align not in ("left", "center", "right"):
         nav_align = def_align
-    if bar_close is None:
-        bar_close = pth_design.bar_close_on(pth_settings.load() if pth_settings is not None else {})
+    if ha is None:
+        ha = pth_settings is not None and pth_settings.has_ha_token()
     dst = os.path.join(CFG_DIR, "waybar")
     icons_dst = os.path.join(dst, "icons")
     os.makedirs(icons_dst, exist_ok=True)
     src_icons = _icon_source_dir()
     icon_px = max(1, int(pth_design.SIZE["wb_icon"] * pth_design.dp_factor(s) + 0.5))
-    changed = False
     app_dir = os.environ.get("PTH_APP_DIR", "/opt/pi5-touch-home")
-    conf = json.dumps(pth_design.build_waybar_config(s, nav_align=nav_align, app_dir=app_dir, bar_close=bar_close),
+    conf = json.dumps(pth_design.build_waybar_config(s, nav_align=nav_align, app_dir=app_dir, ha=ha),
                       ensure_ascii=False, indent=2) + "\n"
-    changed |= write(os.path.join(dst, "config.jsonc"), conf)
-    for out_name, svg_name, color in pth_design.waybar_icon_specs(theme_name, accent):
+    new_conf = write(os.path.join(dst, "config.jsonc"), conf)
+    changed = False
+    for out_name, svg_name, color in pth_design.waybar_icon_specs(theme_name):
         src_p = os.path.join(src_icons, f"{svg_name}.svg")
         try:
             svg_src = _read_text(src_p)
@@ -436,9 +434,9 @@ def sync_waybar_style(s, theme_name=None, accent=None, nav_align=None, bar_close
             changed |= write(os.path.join(icons_dst, out_name), rendered)
         except (OSError, ValueError):
             pass
-    css = pth_design.build_waybar_css(s, theme_name, accent, icon_dir=icons_dst, nav_align=nav_align)
+    css = pth_design.build_waybar_css(s, theme_name, icon_dir=icons_dst, nav_align=nav_align)
     changed |= write(os.path.join(dst, "style.css"), css)
-    return changed
+    return "config" if new_conf else "style" if changed else ""
 
 
 def _data_home():
@@ -451,19 +449,16 @@ def labwc_theme_dir():
     return os.path.join(_data_home(), "themes", name, "labwc")
 
 
-def sync_labwc_style(s, theme_name=None, accent=None):
+def sync_labwc_style(s, theme_name=None):
     """Legenerálja a dizájnrendszert követő labwc témát: themerc-override (méretek, színek)
     a konfigurációs mappába, themerc + saját vonalas gombképek a témamappába.
 
     Visszaadja, hogy változott-e bármelyik fájl (akkor labwc --reconfigure kell)."""
     if pth_design is None:
         return False
-    def_t, def_acc, _align = _waybar_theme_and_accent()
     if theme_name not in ("light", "dark"):
-        theme_name = def_t
-    if accent is None:
-        accent = def_acc
-    themerc = pth_design.build_labwc_themerc(s, theme_name, accent)
+        theme_name = resolved_appearance()[0]
+    themerc = pth_design.build_labwc_themerc(s, theme_name)
     changed = write(os.path.join(CFG_DIR, "labwc", "themerc-override"), themerc)
     tdir = labwc_theme_dir()
     os.makedirs(tdir, exist_ok=True)
@@ -479,7 +474,7 @@ def sync_labwc_style(s, theme_name=None, accent=None):
             log(f"labwc gombikon hiányzik: {e}")
             return changed
     try:
-        files = pth_design.wm_button_files(sources, s, theme_name, accent)
+        files = pth_design.wm_button_files(sources, s, theme_name)
     except ValueError as e:
         log(f"labwc gombikon: {e}")
         return changed
@@ -579,45 +574,59 @@ def reload_waybar(uid=None, proc_dir="/proc", kill_fn=None):
             reloaded.append(pid)
         except OSError:
             pass
-    if pth_event_log is not None and kill_fn is None and not os.environ.get("PTH_TEST"):
+    if (reloaded or stopped) and pth_event_log is not None and kill_fn is None and not os.environ.get("PTH_TEST"):
         pth_event_log.log_event("ui", "waybar_reload", "display", pids=reloaded, stopped=len(stopped))
 
 
-def sync_osk(size=None, accent=None):
+def sync_osk(size=None):
     """A képernyő-billentyűzet kiosztása (size: szélesség, magasság, méret) és stílusa.
-    Változáskor a futó billentyűzet újratölti. A témát magától követi, a kiemelőszínt nem."""
+    Változáskor a futó billentyűzet újratölti: a kiosztást azonnal, az új színt csukott állapotban. A témát magától
+    követi."""
     if pth_osk_layout is None:
         return False
     try:
-        changed = pth_osk_layout.write_style(accent or resolved_appearance()[1])
-        if size is not None:
-            changed = pth_osk_layout.generate(*size) or changed
+        cmd = "restyle" if pth_osk_layout.write_style() else ""
+        if size is not None and pth_osk_layout.generate(*size):
+            cmd = "reload"
     except (OSError, ValueError) as e:
         log(f"billentyűzet-kiosztás: {e}")
         return False
-    if changed and not os.environ.get("PTH_TEST"):
+    if cmd and not os.environ.get("PTH_TEST"):
         import osk_proxy as pth_osk_proxy
-        pth_osk_proxy.send_osk_ctl("reload")
-    return changed
+        pth_osk_proxy.send_osk_ctl(cmd)
+    return bool(cmd)
 
 
-def sync_waybar_theme(theme_name, accent=None, nav_align=None, reload_bar=True, bar_close=None):
-    """Téma-, szín- vagy elrendezésváltáskor frissíti a waybar konfigot/CSS-t és újratölti a sávot."""
+def theme_reload_due(wins):
+    """Mikor töltse be a labwc a megváltozott témát: "now": kint van egy keretes ablak, látszik rajta; "wait": ami kint
+    van, azon nincs keret (teljes képernyő, Android); "idle": nincs kint app, a következő előtt bármikor ráér."""
+    shown = [w for w in wins or () if not w.get("minimized")]
+    if any(not w.get("fullscreen") and not str(w.get("app_id") or "").lower().startswith("waydroid") for w in shown):
+        return "now"
+    return "wait" if shown else "idle"
+
+
+def sync_waybar_theme(theme_name, nav_align=None, reload_bar=True, ha=None, on_labwc=None):
+    """Téma- vagy elrendezésváltáskor frissíti a waybar konfigot/CSS-t és újratölti a sávot. on_labwc: a labwc témája
+    változott, az újratöltését a hívó időzíti (`theme_reload_due`); enélkül azonnal megtörténik."""
     st = state()
     cur = current()
     w, _h = _active_dims(st, cur=cur)
     s = ui_scale(w, st["scale_factor"])
     changed = False
-    if sync_waybar_style(s, theme_name=theme_name, accent=accent, nav_align=nav_align, bar_close=bar_close):
-        if reload_bar:
+    bar = sync_waybar_style(s, theme_name=theme_name, nav_align=nav_align, ha=ha)
+    if bar:
+        if reload_bar and bar == "config":
             reload_waybar()
         changed = True
-    # Ugyanaz a téma és kiemelőszín az ablakfejlécen (labwc); csak változáskor tölt újra
-    if sync_labwc_style(s, theme_name=theme_name, accent=accent):
-        if reload_bar and not _no_reload():
+    # Ugyanaz a téma az ablakfejlécen (labwc); csak változáskor tölt újra
+    if sync_labwc_style(s, theme_name=theme_name):
+        if on_labwc is not None:
+            on_labwc()
+        elif reload_bar and not _no_reload():
             reconfigure_labwc()
         changed = True
-    sync_osk(accent=accent)
+    sync_osk()
     return changed
 
 
@@ -640,8 +649,8 @@ def generate(s, factor, width=None, height=None):
     src, dst = os.path.join(TPL, "waybar"), os.path.join(CFG_DIR, "waybar")
     try:
         if pth_design is not None:
-            tname, accent, align = _waybar_theme_and_accent()
-            sync_waybar_style(s, theme_name=tname, accent=accent, nav_align=align)
+            tname, align = resolved_appearance()
+            sync_waybar_style(s, theme_name=tname, nav_align=align)
             try:
                 wb = json.loads(_read_text(os.path.join(dst, "config.jsonc")))
                 if isinstance(wb.get("height"), int) and wb["height"] > 0:
@@ -673,9 +682,9 @@ def generate(s, factor, width=None, height=None):
     try:
         if pth_design is not None:
             # A dizájnrendszer témája (méretek + színek); a gombképek a témamappába kerülnek
-            tname, accent, _align = _waybar_theme_and_accent()
-            changed |= sync_labwc_style(s, theme_name=tname, accent=accent)
-            theme = pth_design.build_labwc_themerc(s, tname, accent)
+            tname, _align = resolved_appearance()
+            changed |= sync_labwc_style(s, theme_name=tname)
+            theme = pth_design.build_labwc_themerc(s, tname)
         else:
             theme = _read_text(os.path.join(src, "themerc-override"))
 
@@ -711,6 +720,8 @@ def generate(s, factor, width=None, height=None):
         osk_kb = osk_keybinds_xml(s, w, h, dock_h, bar_h)
         if osk_kb:
             android_kb = android_kb + "\n" + osk_kb
+        rc_xml = re.sub(r'(<region name="pth-osk"[^>]* height=")\d+%',
+                        rf"\g<1>{osk_region_percent(osk_kb, h, dock_h, bar_h)}%", rc_xml)
         if "<!--ANDROID-KEYBINDS-->" in rc_xml:
             rc_xml = rc_xml.replace("<!--ANDROID-KEYBINDS-->", android_kb)
         android_rules = android_window_rules_xml(w, h, dock_h, bar_h=bar_h, border_px=border_px)
@@ -778,9 +789,14 @@ def reconfigure_labwc():
         try:
             r = subprocess.run(["labwc", "--reconfigure"], capture_output=True, text=True, timeout=5,
                                env=dict(os.environ, LC_ALL="C", LANG="C", LABWC_PID=pid))
-            return r.returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             return False
+        try:
+            import splitter as pth_splitter
+            pth_splitter.recolor(place=True)
+        except Exception as e:
+            log(f"osztó: {e}")
+        return r.returncode == 0
     return False
 
 
@@ -955,7 +971,7 @@ def _mark_planned_launcher_restart():
 
 
 def restart_panels():
-    """A waybar és a launcher újraindul (az autostart hurkai újraindítják)."""
+    """A launcher és a tartalék sáv újraindul (a felügyelőik indítják újra); a saját sáv magától átméreteződik."""
     if os.environ.get("PTH_TEST"):
         return
     _mark_planned_launcher_restart()
@@ -986,7 +1002,7 @@ def cmd_window_rules():
     stop_foreign_waybars()
     apply_current()
     if pth_system_theme is not None:
-        tname, _acc, _al = resolved_appearance()
+        tname, _al = resolved_appearance()
         pth_system_theme.apply_gtk_theme(tname)
 
 
@@ -1010,7 +1026,7 @@ def cmd_apply():
     if generate(ui_scale(width, factor), factor, width=width, height=height):
         reconfigure_labwc()
     if pth_system_theme is not None:
-        tname, _acc, _al = resolved_appearance()
+        tname, _al = resolved_appearance()
         pth_system_theme.apply_gtk_theme(tname)
     sync_android_density(async_if_stopped=True)
 

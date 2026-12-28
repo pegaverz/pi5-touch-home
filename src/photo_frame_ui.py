@@ -500,7 +500,7 @@ class PhotoFrame:
     def _on_idle(self, name, idle):
         if name == "wake":
             if not idle:
-                self.close("input")
+                self._on_wake()
         elif name == "awake":
             # Ha érintés váltotta ki, a „wake” jelzés közben már bezárta: ezért nézzük kicsit később
             GLib.timeout_add(300, lambda: (self._check_playing(), False)[1])
@@ -513,6 +513,19 @@ class PhotoFrame:
             self._last_reason = None
             if self.view is None:
                 self._gen += 1             # a betöltés alatti érintés is használat
+
+    def _on_wake(self):
+        """Bemenet jött. A bemondás feliratának szóló érintés nem zárja be a képkeretet."""
+        card = getattr(self.app, "announce", None)
+        if card is None or not card.is_open():
+            self.close("input")
+            return
+
+        def later():
+            if not card.took_touch():
+                self.close("input")
+            return False
+        GLib.timeout_add(150, later)       # a felirat a saját érintését kicsit később kapja meg
 
     def _is_idle(self, name):
         return bool(self._idle is not None and self._idle.idle.get(name))
@@ -539,9 +552,10 @@ class PhotoFrame:
             "trial": bool(app.ask_trial) or os.path.exists(m.DISPLAY_TRIAL)
             or os.path.exists(m.CLOCK_TRIAL),
             "clean_lock": page == "clean" or (clean is not None and clean.poll() is None),
-            "power_menu": app.power_menu.visible,
             "question": page == "ask" or pth_ds.any_modal_open(),
+            "home_panel": app.home_panel_open(),
             "alarm": bool(app.alarm_on),
+            "arranging": app.home_board is not None and app.home_board.arranging,
             "launching": any(c is not None and c.is_active()
                              for c in (getattr(app, "android_splash", None),
                                        getattr(app, "app_exit", None))),
@@ -677,8 +691,10 @@ class PhotoFrame:
         cfg = core.frame_config(self.m.SETTINGS)
         anim = bool((self.m.SETTINGS.get("display") or {}).get("animations", True))
         pth_waybar_nav.write_frame_state(True)
+        self.app._tick()                    # app mögött állt az óra
         self.view = FrameView(self.app, self.source, size, cfg, anim, data,
                               on_input=lambda: self.close("input"), on_gone=self._gone)
+        self.app._pace()
         self._t0 = time.monotonic()
         self._was_playing = manual          # kézi indításnál a már szóló lejátszás nem zárja be
         if self._idle is not None:
@@ -705,8 +721,7 @@ class PhotoFrame:
     def _state_light(self):
         """A másodpercenként nézhető, lemezt nem olvasó állapotok."""
         app = self.app
-        return {"alarm": bool(app.alarm_on), "power_menu": app.power_menu.visible,
-                "question": pth_ds.any_modal_open(), "trial": bool(app.ask_trial)}
+        return {"alarm": bool(app.alarm_on), "question": pth_ds.any_modal_open(), "trial": bool(app.ask_trial)}
 
     def _beat(self):
         if self.view is None:
@@ -770,6 +785,10 @@ class PhotoFrame:
         self._log("frame_close", reason=reason, sec=round(time.monotonic() - self._t0),
                   photos=st["photos"], frames=st["frames"])
         self.view.close(immediate=immediate)
+        if not apps and self.app.home_board is not None:
+            self.app.home_board.about_to_show()        # a halványodó kép mögött már a friss Kezdőlap legyen
+        if getattr(self.app, "announce", None) is not None:
+            self.app.announce.sync_position()      # a felirat alatt újra látszik az alsó sáv
 
     def _gone(self):
         self.view = None

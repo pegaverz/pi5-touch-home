@@ -901,19 +901,14 @@ class AndroidSplash:
                         return
             ic_name = "app_browser" if app_kind in ("webapp", "browser") else "nav_switcher"
         ic = pth_ds.Icon(ic_name, size_dp=56)
-        pal = pth_design.palette(
-            self.app.current_ds_theme(),
-            (self.app.settings_dict().get("display") or {}).get("accent")
-            if hasattr(self.app, "settings_dict") else None,
-        )
-        ic.set_color(pal["accent_mark"])
+        pal = pth_design.palette(self.app.current_ds_theme())
+        ic.set_color(pal["fg"])
         self.icon_slot.append(ic.widget)
 
     def set_theme(self, ds_theme):
         if self.win is None:
             return
-        for t in ("light", "dark"):
-            pth_ds.set_class(self.win, f"ds-{t}", t == ds_theme)
+        pth_ds.set_theme_class(self.win, ds_theme)
 
     def set_animations(self, on):
         self.sm.set_animations(on)

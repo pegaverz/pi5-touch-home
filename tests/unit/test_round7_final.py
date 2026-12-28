@@ -6,7 +6,6 @@ import os
 import shutil
 import socket
 import ssl
-import stat
 import tempfile
 import threading
 import unittest
@@ -61,7 +60,7 @@ class TestM5SpeakerSecurity(unittest.TestCase):
             p = os.path.join(d, "speaker.json")
             cfg = speaker.load_config(p)
             self.assertIsNone(cfg["tls_verify"])
-            self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
+            _helpers.assert_mode(self, p, 0o600)
             cfg["tls_verify"] = True
             saved = speaker.save_config(cfg, p)
             self.assertTrue(saved["tls_verify"])
@@ -125,7 +124,7 @@ class TestA1AndKO17(unittest.TestCase):
                 kp = os.path.join(d, "yt-ext.pem")
                 pub = mod._ensure_key(kp)
                 self.assertTrue(len(pub) > 32)
-                self.assertEqual(stat.S_IMODE(os.stat(kp).st_mode), 0o600)
+                _helpers.assert_mode(self, kp, 0o600)
 
 
 class TestKO9AndU2WaydroidInput(unittest.TestCase):
@@ -138,6 +137,7 @@ class TestKO9AndU2WaydroidInput(unittest.TestCase):
         self.assertIn("selectors.DefaultSelector()", src)
         self.assertIn("max_watchers = 64", src)
 
+    @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "nincs unix socket")
     def test_socket_timeout_does_not_retry_or_double_back(self):
         with tempfile.TemporaryDirectory() as d:
             sock_path = os.path.join(d, "wd.sock")
@@ -178,6 +178,7 @@ class TestKO9AndU2WaydroidInput(unittest.TestCase):
                 m_direct.assert_not_called()
                 m_popen.assert_not_called()
 
+    @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "nincs unix socket")
     def test_connect_failed_for_missing_socket(self):
         with tempfile.TemporaryDirectory() as d:
             res = waydroid_input._try_socket_ex("back", sock_path=os.path.join(d, "none.sock"), timeout=0.1)
@@ -227,8 +228,8 @@ class TestKO8KO21KO22KO23(unittest.TestCase):
 
     def test_ko22_poweroff_and_reboot_both_guarded(self):
         pm_src = _read("src/power_menu.py")
-        self.assertIn('self.buttons["poweroff"][0].set_sensitive(not timer_running)', pm_src)
-        self.assertIn('self.buttons["reboot"][0].set_sensitive(not timer_running)', pm_src)
+        self.assertIn('if key in ("poweroff", "reboot"):', pm_src)
+        self.assertIn("return not self.timer_running", pm_src)
         self.assertIn("a kikapcsolás és az újraindítás addig le van tiltva", pm_src)
         lsrc = _read("src/launcher.py")
         idx = lsrc.index("def do_poweroff(self):")
@@ -274,7 +275,6 @@ class TestA6A8A9A10A11(unittest.TestCase):
         self.assertNotIn("_row_close_icons", _read("src/app_switcher.py"))
         self.assertNotIn("ds-switcher-row", _read("src/design.py"))
         self.assertNotIn("ds-switcher-badge-active", _read("src/design.py"))
-        self.assertNotIn("self.px = px", _read("src/power_menu.py"))
 
     def test_a11_dedup_helpers(self):
         self.assertIs(android.PKG_RE, settings.PKG_RE)
@@ -287,7 +287,7 @@ class TestA6A8A9A10A11(unittest.TestCase):
             settings.atomic_write(p, "hello\n", mode=0o600)
             with open(p, encoding="utf-8") as f:
                 self.assertEqual(f.read(), "hello\n")
-            self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
+            _helpers.assert_mode(self, p, 0o600)
 
 
 if __name__ == "__main__":
