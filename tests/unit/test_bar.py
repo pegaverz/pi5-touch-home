@@ -102,15 +102,45 @@ class Layout(unittest.TestCase):
                 for i, (x, y, iw, ih) in enumerate(spots):
                     self.assertEqual(bar_layout.button_at(lay, x + iw // 2), f"app{i}")
                     self.assertTrue(0 <= y and y + ih <= bar_h)
-                cells = [b - a for a, b in bar_layout.app_cells(lay.bubbles["dock"], lay.icons)]
+                cells = [b - a for a, b in bar_layout.app_cells(lay)]
                 self.assertGreaterEqual(min(cells), int(46 * f))
                 self.assertLessEqual(max(cells), 52 * f + 1)
                 self.assertIsNone(bar_layout.app_rect(lay, lay.icons, 36))
                 self.assertIsNone(bar_layout.app_rect(lay, -1, 36))
 
+    def test_logo_and_apps_share_one_bubble(self):
+        """Elöl a logó, legalább 52 dp-n, utána hézag és átfedés nélkül az appok; a buborék egyik vége sem halott."""
+        for (w, h, s), mode, ha, apps in itertools.product(SIZES, ("right", "left"), (True, False), (1, 3, 6, 12)):
+            f = h / 720 * s
+            lay = bar_layout.compute(w, design.dp(56, f / 1.5), f, mode, ha, apps=apps)
+            self.assertNotIn("apps", lay.bubbles)
+            x, y, bw, bh = lay.bubbles["dock"]
+            logo = bar_layout.logo_box(lay)
+            self.assertEqual(logo, (x, y, int(52 * f + 0.5), bh))
+            zones = [z for z in lay.zones if z[0].startswith("app")]
+            self.assertEqual([z[0] for z in zones], ["apps", *(f"app{i}" for i in range(lay.icons))])
+            for (_n, _a, end), (_m, start, _b) in itertools.pairwise(zones):
+                self.assertEqual(end, start)
+            self.assertLessEqual(zones[0][1], x)
+            self.assertGreaterEqual(zones[-1][2], x + bw)
+            self.assertGreaterEqual(zones[0][2] - zones[0][1], 52 * f - 1)
+            self.assertEqual(zones[0][2], x + logo[2])
+            self.assertEqual(bar_layout.app_cells(lay)[-1][1] + int(4 * f + 0.5), x + bw)
+            self.assertEqual(bar_layout.button_at(lay, x + logo[2] // 2), "apps")
+
+    def test_alone_the_logo_keeps_its_own_button(self):
+        for _f, _w, lay in every():
+            self.assertEqual(bar_layout.logo_box(lay), lay.bubbles["apps"])
+
     def test_how_many_apps_fit(self):
-        for size, ha, want in ((0.9, True, 12), (1.0, True, 10), (1.2, True, 5), (1.0, False, 12), (1.2, False, 10)):
-            self.assertEqual(bar_layout.compute(1280, design.dp(56, size / 1.5), size, "right", ha, apps=12).icons, want)
+        """`before`: a külön buborékkal ennyi fért ki; egyik méretben sem lehet kevesebb."""
+        for size, ha, before, want in ((0.9, True, 12, 12), (1.0, True, 10, 10), (1.2, True, 5, 6),
+                                       (0.9, False, 12, 12), (1.0, False, 12, 12), (1.2, False, 10, 11)):
+            for (w, h), mode in itertools.product(((1280, 720), (1920, 1080)), ("right", "left")):
+                f = h / 720 * size
+                got = bar_layout.compute(w, design.dp(56, f / 1.5), f, mode, ha, apps=12).icons
+                self.assertEqual(got, want, (w, size, mode, ha))
+                self.assertGreaterEqual(got, before)
 
     def test_status_never_changes_the_number_of_apps(self):
         got = {(lay.icons, lay.bubbles["dock"][2]) for icons in range(4) for dot in (0, 1)

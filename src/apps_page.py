@@ -508,6 +508,7 @@ class AppsPage:
     def set_theme(self, ds_theme):
         fg = pth_design.palette(ds_theme)["fg"]
         for it in self._items:
+            it["stand"].set_plain(ds_theme)
             for icon in it["icons"]:
                 icon.set_color(fg)
 
@@ -700,6 +701,7 @@ class AppsPage:
         icons = shared[n:]
         del shared[n:]
         stand = pth_dock.Stand(dp(icon_dp), badge)
+        stand.set_plain(self.app.current_ds_theme())
 
         label, tight = format_app_label(name, max_line_chars=13)
         # Több szavas név, amely nincs előre két sorra törve, vagy úgy is túl hosszú: a betűkhöz mérve törik, a vége elmarad

@@ -571,9 +571,10 @@ A gyorspanel párja: a sáv középső gombja fölött nyílik, a futó app föl
 indítás; `src/apps_swipe.py`: a fel- és lehúzás döntései (`Pull`).
 
 - **Hely és méret (`panel_place`):** 780 × 580 dp, kisebb helyen arányosan kisebb, a szélektől és a tetejétől legalább 16 dp-re,
-  a gomb közepéhez igazítva. 6 oszlop, vagy annyi, hogy egy app érintési helye legalább 104 dp széles maradjon.
-- **Kinézet:** a gyorspanel színe, sarka és sötétítése. Az ikon 60 dp, a Kezdőlap ikonjainak rajzával (`dock.Stand`), a futó
-  app alatt ugyanaz a vonal. A név legfeljebb két sor: magyar szótaghatáron vagy szóközön törik (`format_app_label`).
+  a logó közepéhez igazítva. 6 oszlop, vagy annyi, hogy egy app érintési helye legalább 104 dp széles maradjon.
+- **Kinézet:** a gyorspanel színe, sarka és sötétítése. Az ikon 60 dp, a Kezdőlap ikonjainak rajzával (`dock.Stand`), de
+  sima lapra hangolva (`set_plain`): világosban leheletnyi, szoros árnyék (a dombon lévő ereje ötöde), sötétben semmi, a futó app
+  alatt az alsó sáv vonalának színe (`run`), árnyék nélkül. A név legfeljebb két sor: magyar szótaghatáron vagy szóközön törik (`format_app_label`).
 - **Mozgás (`Sheet`):** három szám (átlátszóság, eltolás, sötétítés) elrendezés nélkül. Gombra a gyorspanel ideje és görbéje;
   felhúzáskor a panel a sáv mögül jön az ujjal, elengedéskor 12 % vagy 300 px/mp dönt. Lehúzni a fejlécről, vagy a rács
   tetejéről lehet.
@@ -612,12 +613,15 @@ Minden régi `theme.py` / `.modal-panel` / `.mono` felugró ablak (`TileContextM
   - **Gombok helye (`src/bar_layout.py`):** egyetlen számítás. A sáv ebből rajzol és érzékel, és a kész helyeket elküldi a Kezdőlapnak
     (Otthon ablak, gyorspanel, érintésolvasó). *Gombok jobbra* (alap): Otthon · Összes app · navigáció, billentyűzet, állapot; *Gombok balra*:
     navigáció · Összes app · billentyűzet, Otthon, állapot. A közép félrecsúszik, ha egy szélső csoport odaérne.
-  - **Appok az alsó sávon (`bar_dock.py`, `display.bar_apps`, alapból ki):** az Összes app mellett közös buborékban a kitűzött appok, `36 dp`-s
-    ikonnal, `52`–`46 dp`-s helyen. Hogy hány fér ki, a leghosszabb állapot-buborékhoz számoljuk, így a jelek megjelenése csak tolja a
-    csoportot. Otthon gombbal 90-es méretben 12, 100-asban 10, 120-asban 5; a többi az Összes appban van. A sáv kész képcsíkot kap
+  - **Appok az alsó sávon (`bar_dock.py`, `display.bar_apps`, alapból ki):** az Összes app logója és a kitűzött appok egyetlen közös buborékban:
+    elöl a logó `52 dp`-s helyen, `30 dp`-sen (egyedül `24`), utána hézag nélkül az appok `36 dp`-s ikonnal, `52`–`46 dp`-s helyen.
+    Nyitott panelnél csak a logó helye telik meg, lenyomva is csak az az egy hely nyomódik be. Ha a sor változik, a buborék a
+    logóból nyílik szét és oda húzódik össze; ami a sor végén jön vagy megy, azt a széle takarja, ami középen, az a helyén tűnik
+    elő vagy el. App nélkül a logó az önálló gombjában áll. Hogy hány fér ki, a leghosszabb állapot-buborékhoz számoljuk, így a jelek megjelenése csak tolja a
+    csoportot. Otthon gombbal 90-es méretben 12, 100-asban 10, 120-asban 6; a többi az Összes appban van. A sáv kész képcsíkot kap
     (`bar-dock`, csak változáskor), a jeleket (`run`: 0, 1 fut, 2 elöl van; `busy`) a Kezdőlap ablakfigyelője adja.
     Jel: `6 × 3 dp`, az elöl lévőé `18 × 3 dp` a kiemelőszínnel. Az appsor helyéről a `Dock.on` dönt: a tartalék sáv alatt visszajön a
-    Kezdőlapra. A mozgások célja egy helyen: `LiveHome._tile_rect` → `Dock.rect` (ami nem fért ki, azé az Összes app gomb); a réteg ilyenkor
+    Kezdőlapra. A mozgások célja egy helyen: `LiveHome._tile_rect` → `Dock.rect` (ami nem fért ki, azé a logó); a réteg ilyenkor
     a sáv fölé is leér, de ott csak a repülő kép látszik. A Kezdőlapon az appsor nem épül fel, a rács sorai magasabbak, a látóhatár `0.93`.
     Próba: `tests/dock_probe.py`.
   - **Buborék:** 48 dp magas kapszula, `bubble` színnel (`#25292b` / `#dbdfe2`), 8 dp réssel; az érintési hely a sáv teljes magassága, a rés a

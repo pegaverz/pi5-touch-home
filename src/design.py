@@ -316,6 +316,7 @@ def _palette(name, accent_key):
     on, on_fg = accent_colors(accent_key, name)
     away = "#000000" if contrast(on_fg, "#000000") > 10 else "#ffffff"      # lenyomva a szövegétől távolodik, ha az látszik
     scrim = rgba(sheet, 0.96)
+    bubble = "#dbdfe2" if light else "#25292b"
     return {
         **b,
         # Ami aktív, kiválasztott vagy be van kapcsolva; on_dim: a halványabb szöveg rajta, amennyire olvasható marad
@@ -355,7 +356,8 @@ def _palette(name, accent_key):
         "sky_dim": "rgba(255, 255, 255, 0.78)",
         "all_apps": "#33477a",
         "hp_level": "#73787d" if light else "#868c92",
-        "bubble": "#dbdfe2" if light else "#25292b",      # az alsó sáv buborékai
+        "bubble": bubble,                             # az alsó sáv buborékai
+        "run": mix(bubble, fg, 0.6),                  # a futó app vonala rajtuk, és az Összes app panelen
         "wb_press": mix(bar, fg, 0.10),
         "wb_live": mix(fg, bar, 0.26),
         "wb_close_bg": mix(bar, fg, 0.07),

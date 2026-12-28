@@ -62,6 +62,8 @@ class TestPalette(unittest.TestCase):
                                 ("plate_press", ("fg",)), ("bar", ("wb_live",)), ("bubble", ("fg", "wb_live", "warn_text"))):
                     for fg in fgs:
                         self.assertGreaterEqual(c(p[fg], p[bg]), 4.5, (fg, bg))
+                for bg in ("bubble", "sheet"):          # a futó app vonala a sávon és az Összes app panelen
+                    self.assertGreaterEqual(c(p["run"], p[bg]), 3.0)
                 self.assertGreater(c(p["on_press"], p["on"]), 1.1)
                 for base in ("sheet", "plate"):
                     self.assertGreater(c(p["on_mute"], p[base]), 1.25)

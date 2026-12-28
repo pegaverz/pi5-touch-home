@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – az Összes app panelje: a gyorspanel párja, a sáv középső gombja fölött, a futó app fölött is.
+"""Pi5 Touch Home – az Összes app panelje: a gyorspanel párja, a sávon a logója fölött, a futó app fölött is.
 
 Itt csak a réteg, a mozgás és a billentyűzethez igazodás van; az appok listája, a szűrés és az indítás az `apps_page.py`-é.
 A réteg egyszer épül fel, zárva semmi nem fut benne. Gombra a gyorspanel mozgásával nyílik, felhúzásra az ujjat követi:
@@ -7,6 +7,7 @@ mindkettő ugyanaz a három szám (átlátszóság, eltolás, sötétítés), ez
 
 GTK nélkül is importálható: `panel_place`.
 """
+import bar_layout as pth_bar_layout
 import design as pth_design
 import event_log as pth_event_log
 import osk_proxy as pth_osk
@@ -164,8 +165,8 @@ class AppsPanel:
         sw, sh = self.app._current_monitor_size()
         bar, room = self.app.bar, sh - dp(size["wb_height"])
         mid = sw / 2
-        if not bar.fallback() and "apps" in bar.layout().bubbles:
-            x, _y, w, _h = bar.layout().bubbles["apps"]
+        if not bar.fallback():
+            x, _y, w, _h = pth_bar_layout.logo_box(bar.layout())
             mid = x + w / 2
         place = (sw, room, *panel_place(sw, room, pth_design.dp_factor(pth_ds.current_ui_scale()), mid))
         if place == self._place:

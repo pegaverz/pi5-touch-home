@@ -5,7 +5,8 @@
 
 RÉSZ: kep (1, 6, 9 és 12 app minden elrendezésben), kezdolap (ki- és bekapcsolva, rendezés közben), utak (koppintás, lerakás, váltás,
 panelek, osztott nézet, hosszú nyomás, húzás), leallas (a Kezdőlap újraindul, a tartalék sáv jön és megy), mozgas (lerakás,
-újranyitás, app fölött is, lelassítva, képenként), meres (idő az első képkockáig, késő képkockák, nyugalom, memória),
+újranyitás, app fölött is, lelassítva, képenként), nyilas (a közös buborék nyílása és záródása, félúton megfordítva is, app fel- és
+levétele, lelassítva), kiemelve (nyitott panel mind az öt kiemelőszínnel, induló app), meres (idő az első képkockáig, késő képkockák, nyugalom, memória),
 kapcsolas (200 ki- és bekapcsolás), kikapcsolva (a Kezdőlap képe; `--src` a régi változattal is). Az appok próbaablakok."""
 import argparse
 import json
@@ -133,7 +134,7 @@ def kep(r):
             for ha in (True, False):
                 r.ui(f"app.bar.tell(look=dict(app.bar.state['look'], layout={layout!r}, ha={ha}), live=[{LONG!r}, False], mute=True, update=True); "
                      "app.bar.send(test={'net': ['wifi_3', False], 'bt': True})")
-                for n in (1, 6, 9, 12):
+                for n in (1, 3, 6, 12):
                     r.ui(f"L.SETTINGS['tiles'] = {tiles(n)!r}; app.reload_tiles(); app.bar.tell(run={[2, 1, 0, 1, *[0] * 8][:n]!r})")
                     path = r.shot("s", 0.5, f"0,{stage.H - r.bar_h} {stage.W}x{r.bar_h}")
                     rows.append(Image.open(path).convert("RGB"))
@@ -323,6 +324,70 @@ def leallas(r):
     sheet([m for m in r.made if m[0] in ("tartalek", "vissza")], f"{r.a.out}/{r.tag}-leallas.png", cols=2, width=800)
 
 
+# ------------------------------------------------------------------ a közös buborék
+def kiemelve(r):
+    import theme
+    from PIL import Image
+    rows = []
+
+    def add():
+        rows.append(Image.open(r.shot("s", 0.5, f"0,{stage.H - r.bar_h} {stage.W}x{r.bar_h}")).convert("RGB"))
+    n = len(r.a.tiles)
+    for mode in ("dark", "light"):
+        for key in [a[0] for a in theme.ACCENTS]:
+            r.ui(f"L.SETTINGS['display'].update(theme={mode!r}, accent={key!r}); app._recolor()")
+            r.ui(f"app.bar.tell(open={{'apps': True}}, run={[2, 1, 0, 1, *[0] * 8][:n]!r})")
+            add()
+        r.ui("app.bar.tell(open={'apps': False}, busy=list(app.dock.tiles)[2 % len(app.dock.tiles)])")
+        add()
+        r.ui("app.bar.tell(busy='')")
+        for name in ("apps", "app0"):           # lenyomva: csak az az egy hely nyomódik be
+            r.ptr.move(r.at(name), r.y)
+            r.ptr.button(1)
+            time.sleep(0.15)
+            rows.append(Image.open(r.shot("s", 0, f"0,{stage.H - r.bar_h} {stage.W}x{r.bar_h}")).convert("RGB"))
+            r.ptr.move(r.at(name), 100)
+            r.ptr.button(0)
+            time.sleep(0.4)
+    out = Image.new("RGB", (stage.W, len(rows) * (r.bar_h + 6)), "#808080")
+    for i, im in enumerate(rows):
+        out.paste(im, (0, i * (r.bar_h + 6)))
+    out.save(f"{r.a.out}/{r.tag}-kiemelve.png")
+
+
+def nyilas(r):
+    from PIL import Image
+    r.ui("app.bar.send(test={'open_ms': 2200})")
+    everyone = tiles(12)
+
+    def film(name, *steps):
+        rows = []
+        for step, secs in steps:
+            step()
+            end = time.monotonic() + secs
+            while time.monotonic() < end:
+                p = r.shot("f", 0, f"0,{stage.H - r.bar_h} {stage.W}x{r.bar_h}")
+                rows.append(Image.open(p).convert("RGB"))
+                time.sleep(0.1)
+        rows = [im for i, im in enumerate(rows) if not i or im.tobytes() != rows[i - 1].tobytes()]
+        rows = rows if len(rows) <= 22 else [rows[round(i * (len(rows) - 1) / 21)] for i in range(22)]
+        out = Image.new("RGB", (stage.W, len(rows) * (r.bar_h + 3)), "#808080")
+        for i, im in enumerate(rows):
+            out.paste(im, (0, i * (r.bar_h + 3)))
+        out.save(f"{r.a.out}/{r.tag}-nyilas-{name}.png")
+        time.sleep(1.2)
+
+    def put(which):
+        r.ui(f"L.SETTINGS['tiles'] = {[everyone[i] for i in which]!r}; app.reload_tiles()")
+    on, off = (lambda v=v: r.ui(f"L.SETTINGS['display']['bar_apps'] = {v}; app.dock.moved(True)") for v in (True, False))
+    first = list(range(len(r.a.tiles)))
+    r.ui(f"app.bar.tell(run={[2, 1, 0, 1, *[0] * 8][:len(first)]!r})")
+    film("be-ki", (off, 2.8), (on, 2.8))
+    film("fordul", (off, 1.0), (on, 0.8), (off, 0.8), (on, 2.6))
+    film("fel-le", (lambda: put([*first, 6]), 2.8), (lambda: put([*first[:2], *first[3:], 6]), 2.8))
+    film("szukul", (lambda: put(range(12)), 2.8), (lambda: put(first[:1]), 2.8), (lambda: put([]), 2.8), (lambda: put(first), 2.8))
+
+
 # ------------------------------------------------------------------ mozgás
 def mozgas(r):
     """Lerakás, újranyitás, felhúzás a sáv ikonjába; app fölött is. Tizedannyi sebességgel, képenként."""
@@ -437,6 +502,12 @@ def meres(r):
     moves("újranyitás", "open", seen["open"])
     if r.a.off:
         return
+    for _ in range(8):                  # a közös buborék szétnyílása és összehúzódása
+        r.ui("app.settings_dict()['display']['bar_apps'] ^= True; app.dock.moved(True)")
+        time.sleep(0.6)
+    r.ui("app.bar.send(test={'frames': True})")
+    time.sleep(0.3)
+    frames("szétnyílás és összehúzódás")
     r.open(1)
     n = len(r.events("open"))
     for _ in range(6):                  # két teljes méretű app közt, a Kezdőlap nélkül
@@ -476,7 +547,7 @@ def kikapcsolva(r):
 
 
 def main():
-    parts = {f.__name__: f for f in (kep, kezdolap, utak, leallas, mozgas, meres, kapcsolas, kikapcsolva)}
+    parts = {f.__name__: f for f in (kep, kiemelve, nyilas, kezdolap, utak, leallas, mozgas, meres, kapcsolas, kikapcsolva)}
     ap = argparse.ArgumentParser()
     ap.add_argument("part", choices=parts)
     ap.add_argument("--src", default=f"{HERE}/../src")

@@ -4,7 +4,7 @@
     python3 tests/probe.py -- python3 tests/apps_probe.py RÉSZ --out MAPPA [--mode 1920x1080] [--size 1.2] [--theme dark] [--n 30]
 
 RÉSZ: kepek (minden állapotról egy kép), mozgas (nyitás, felhúzás és app indítása lelassítva, képenként), utak (nyitás, zárás,
-váltás a panelek közt, húzás, keresés), indit (lerakott app nyitása a
+váltás a panelek közt, húzás, keresés), arnyek (az ikonok alja mindkét témában: fehér, színes, halvány, futó), indit (lerakott app nyitása a
 panelről, app fölött is), par (osztott nézet a panel alatt), kockak (idő az első képkockáig és a képkockák köze nyitáskor, húzáskor és
 görgetéskor). Az appok a gép appjai és kitaláltak."""
 import argparse
@@ -121,6 +121,27 @@ def kepek(r):
     size = r.ui(f"(lambda b: [b.get_width(), b.get_height()])({PAGE}_items[0]['btn'].compute_bounds({PANEL}win)[1])")
     k = stage.H / 720 * r.a.size
     check(min(size) >= int(104 * k), f"érintési hely: {[round(v / k) for v in size]} dp")
+
+
+def arnyek(r):
+    from PIL import Image
+    r.home()
+    r.bar("apps")
+    r.until(True)
+    wait_for(lambda: r.ui(f"len({PAGE}_items) == {PAGE}_total"), 8)
+    time.sleep(1)               # a lista vége még átállítja a futó appok jelét
+    r.ui(f"[it['stand'].mark(i % 2 == 0, False) for i, it in enumerate({PAGE}_items)]")
+    r.ui(f"[(setattr(it['stand'], 'dim', True), it['stand'].badge.set_opacity(0.42)) for it in {PAGE}_items[4:6]]")
+    x, y, w, h = r.ui(f"(lambda b: [b.get_x(), b.get_y(), b.get_width(), b.get_height()])({PAGE}scroll.compute_bounds({PANEL}win)[1])")
+    made = []
+    for theme in ("light", "dark"):
+        r.ui(f"L.SETTINGS['display']['theme'] = {theme!r}; app._recolor()")
+        r.shot(theme, 0.6)
+        made.append(Image.open(r.made[-1][1]).convert("RGB").crop([round(v) for v in (x, y, x + w, y + h * 0.62)]))
+    out = Image.new("RGB", (made[0].width, 2 * made[0].height))
+    for i, im in enumerate(made):
+        out.paste(im, (0, i * im.height))
+    out.save(f"{r.a.out}/{r.tag}-arnyek.png")
 
 
 def mozgas(r):
@@ -442,7 +463,7 @@ app.apps_panel.sheet.add_tick_callback(gorget)""")
 
 
 def main():
-    parts = {"kepek": kepek, "mozgas": mozgas, "utak": utak, "indit": indit, "par": par, "kockak": kockak}
+    parts = {"kepek": kepek, "arnyek": arnyek, "mozgas": mozgas, "utak": utak, "indit": indit, "par": par, "kockak": kockak}
     ap = argparse.ArgumentParser()
     ap.add_argument("part", choices=parts)
     ap.add_argument("--src", default=f"{HERE}/../src")

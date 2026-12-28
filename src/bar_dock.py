@@ -304,7 +304,7 @@ class Dock:
         lay, size = self.app.bar.layout(), pth_ds.dp(pth_layout.APP)
         got = pth_layout.app_rect(lay, -1 if index is None else index, size)
         if got is None:
-            box = lay.bubbles["apps"]
+            box = pth_layout.logo_box(lay)
             got = pth_layout.icon_place(box[0] + box[2] / 2, box, size)
         up = self.app._current_monitor_size()[1] - pth_ds.dp(pth_design.SIZE["wb_height"])
         return float(got[0]), float(up + got[1]), float(size), float(size)

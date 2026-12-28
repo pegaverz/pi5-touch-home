@@ -57,7 +57,8 @@ MARK_Y, MARK_H, RUN_W, FRONT_W = 43, 3, 6, 18       # dp: a vonal helye a bubor�
 PULSE_S, PULSE = 1.1, 0.44  # az induló app ikonja ilyen ütemben és ennyivel halványodik
 LATE_S = 0.025
 GONE_S = (5, 30)            # ennyivel a Kezdőlap eltűnése után nézzük meg, hogy régi változat került-e vissza
-ICON, NAV_ICON, LOGO_ICON = 26, 26, 24
+ICON, NAV_ICON = 26, 26
+LOGO_ICON, LOGO_SHARED = 24, 30     # a logó a saját gombjában, és az appok mellett, hogy a 36-os ikonokkal egyforma súlyú legyen
 GLYPH = {"back": "nav_back", "home": "nav_home", "switcher": "nav_switcher"}
 RUNS_ALONE = ("back", "home")       # ezek a Kezdőlap nélkül is működnek
 
@@ -126,8 +127,7 @@ class Bar(Gtk.Widget):
         self.apps, self.icons = [], []          # az appok kulcsa a sorrendjükben, és a képük
         self.run, self.front = [Tween(0.0) for _ in slots], [Tween(0.0) for _ in slots]
         self.busy, self.glow = "", Tween(0.0)   # az induló app kulcsa, és mennyire jelez
-        self.morph, self._from = Tween(1.0), {}         # a buborékok útja, ha az appok sora megváltozott
-        self._gone = (0, 0.0)                   # az eltűnő sor: (hány ikon, egy hely szélessége)
+        self.morph, self._from = Tween(1.0), None       # a középső buborék útja, ha az appok sora megváltozott, és honnan indult
         self.finger = self.down = None          # az érintés azonosítója; (gomb, x, y), amíg koppintás lehet belőle
         self.blocked = False                    # több ujj van lent: felengedésig semmi nem süt el
         self._hold_src = self._tick = 0
@@ -169,47 +169,55 @@ class Bar(Gtk.Widget):
 
     # ---- az appok sora
     def set_apps(self, keys, icons):
-        """Az appok kulcsa és képe. Ha a soruk más lett, a buborék és az Összes app gomb átcsúszik az új helyére."""
+        """Az appok kulcsa és képe. Ha a soruk más lett, a közös buborék a mostani képéből simán átmegy az újba."""
         if keys == self.apps:
             self.icons = icons
             self.queue_draw()
             return
         marks = {k: (self.run[i].b, self.front[i].b) for i, k in enumerate(self.apps)}
         if self.get_width() > 0:
-            lay = self.layout()
-            self._from, self._gone = self._boxes(lay), (lay.icons, self._cell(lay))
-        self.apps = keys
+            self._from = self._middle(self.layout())
+        self.apps, self.icons = keys, icons
         for i, k in enumerate(keys):
             for tween, v in zip((self.run[i], self.front[i]), marks.get(k, (0.0, 0.0)), strict=True):
                 tween.b = v
                 tween.end()
-        if keys:                                # az eltűnő sor a mozgás végéig a régi képeit mutatja
-            self.icons = icons
         self.morph.b = 0.0
         self.morph.end()
         self.aim(self.morph, 1.0, OPEN_MS if self._from else 0)
+        if not self.morph.busy:
+            self._from = None
         self.place()
 
-    @staticmethod
-    def _cell(lay):
-        a, b = pth_layout.app_cells(lay.bubbles["dock"], lay.icons)[0] if lay.icons else (0.0, 0.0)
-        return b - a
+    def _middle(self, lay):
+        """Az Összes app gombja vagy a közös buborék most: ((bal, jobb, a logó helye, a logó mérete), appok). Az appok:
+        kulcs → (kép, a hely bal széle a logó helye után, a hely szélessége, átlátszóság, fut, elöl van).
+        Mozgás közben a régi és az új közt: ami a sor végére kerül vagy onnan megy el, azt a buborék széle fedi fel és takarja
+        el, így az egész sor a logó mögül nyílik ki; ami középre, az a helyén tűnik elő vagy el, a többi a helyére csúszik."""
+        box, logo = lay.bubbles.get("dock") or lay.bubbles["apps"], pth_layout.logo_box(lay)
+        frame = (box[0], box[0] + box[2], logo[2], pth_ds.dp(LOGO_SHARED if lay.icons else LOGO_ICON))
+        cells = {self.apps[i]: (self.icons[i], i * lay.cell, lay.cell, 1.0, self.run[i].v, self.front[i].v)
+                 for i in range(min(lay.icons, len(self.icons)))}
+        t = self.morph.v
+        if t >= 1.0 or self._from is None:
+            return frame, cells
+        old_frame, old = self._from
 
-    def _boxes(self, lay):
-        """A buborékok mostani helye: az appok sorának változásakor a régi és az új közt."""
-        t, boxes = self.morph.v, dict(lay.bubbles)
-        if t >= 1.0 or "apps" not in self._from:
-            return boxes
-
-        def seed(box):                          # innen nyílik ki, ide húzódik be
-            return box[0] + box[2], box[1], 0, box[3]
-        goal = {"apps": boxes["apps"], "dock": boxes.get("dock")}
-        old = {"apps": self._from["apps"], "dock": self._from.get("dock")}
-        for name in ("apps", "dock"):
-            if goal[name] or old[name]:
-                a, b = old[name] or seed(old["apps"]), goal[name] or seed(goal["apps"])
-                boxes[name] = tuple(round(u + (v - u) * t) for u, v in zip(a, b, strict=True))
-        return boxes
+        def mix(a, b):
+            return a + (b - a) * t
+        kept = [k for k in cells if k in old]
+        last_old, last = (max((row[k][1] for k in kept), default=-1) for row in (old, cells))
+        out = {}
+        for key in (*(k for k in old if k not in cells), *cells):
+            tex, left, wide, alpha, run, front = cells.get(key) or old[key]
+            if key not in cells:
+                alpha *= 1.0 if left > last_old else max(0.0, 1.0 - 2 * t)
+            elif key in old:
+                left, wide, alpha = mix(old[key][1], left), mix(old[key][2], wide), mix(old[key][3], alpha)
+            elif left < last:
+                alpha = max(0.0, 2 * t - 1.0)
+            out[key] = tex, left, wide, alpha, run, front
+        return tuple(mix(a, b) for a, b in zip(old_frame, frame, strict=True)), out
 
     def set_marks(self, states):
         """`states`: appok szerint 0, 1 (fut) vagy 2 (elöl van)."""
@@ -259,12 +267,12 @@ class Bar(Gtk.Widget):
         self._last = now
         for t in self._tweens():
             t.step(now)
+        if not self.morph.busy:
+            self._from = None
         self.queue_draw()
         if any(t.busy for t in self._tweens()) or self._pulsing():
             return True
         self._tick = 0
-        if not self.apps:
-            self.icons = []
         return False
 
     # ---- érintés
@@ -344,11 +352,11 @@ class Bar(Gtk.Widget):
         w, h = self.get_width(), self.get_height()
         snap.append_color(_rgba(self.pal["bar"]), pth_ds.rect(0, 0, w, h))
         lay = self.layout()
-        for name, box in self._boxes(lay).items():
+        for name, box in lay.bubbles.items():
             if name == "nav":
                 self._nav(snap, box)
-            elif name == "dock":
-                self._dock(snap, box, *((lay.icons, self._cell(lay)) if lay.icons else self._gone))
+            elif name == "dock" or name == "apps" and self._from is not None:
+                self._dock(snap, box, *self._middle(lay))
             else:
                 self._bubble(snap, name, box)
 
@@ -385,10 +393,12 @@ class Bar(Gtk.Widget):
             if part * alpha < 1.0:
                 snap.pop()
 
-    def _logo(self, snap, cx, cy, size, lit=0.0):
-        """A Pi5 Touch Home logója: zártan fg + kiemelőszínű pont, nyitva mindkettő on_fg; egész képpontra igazítva."""
-        px = pth_ds.dp(size)
-        box = pth_ds.rect(round(cx - px / 2), round(cy - px / 2), px, px)
+    def _logo(self, snap, cx, cy, px, lit=0.0):
+        """A Pi5 Touch Home logója: zártan fg + kiemelőszínű pont, nyitva mindkettő on_fg; egész képpontra igazítva.
+        A két mérete közt (`px` ilyenkor tört) a nagyobb kép kicsinyítve."""
+        still = px == int(px)
+        box = pth_ds.rect(round(cx - px / 2), round(cy - px / 2), px, px) if still else pth_ds.rect(cx - px / 2, cy - px / 2, px, px)
+        px = int(px) if still else pth_ds.dp(LOGO_SHARED)
         for stroke, dot, part in (
             (self.pal["fg"], self.pal["on"], 1.0 - lit),
             (self.pal["on_fg"], self.pal["on_fg"], lit),
@@ -419,37 +429,43 @@ class Bar(Gtk.Widget):
             self._icon(snap, GLYPH[name], cx, y + h / 2, NAV_ICON, lit)
             snap.restore()
 
-    def _dock(self, snap, box, n, cell):
-        """Az appok közös buboréka. Nyílás közben az ikonok a végleges helyükön állnak, és a buborék széle takarja ki őket."""
-        x, y, w, h = box
-        if w < 2:
-            return
-        dp, f = pth_ds.dp, self.factor()
-        r, px, pad = min(w, h) / 2, dp(pth_layout.APP), round(h * pth_layout.DOCK_PAD / 48)
-        snap.push_rounded_clip(pth_ds.rounded(x, y, w, h, r))
+    def _dock(self, snap, box, frame, cells):
+        """A közös buborék: elöl a logó, utána az appok. Nyílás közben az ikonok a helyükön állnak, a buborék széle takarja őket."""
+        (_x, y, _w, h), (left, right, logo_w, logo_px) = box, frame
+        x, f, px = round(left), self.factor(), pth_ds.dp(pth_layout.APP)
+        w, logo_w = round(right) - x, round(logo_w)
+        snap.push_rounded_clip(pth_ds.rounded(x, y, w, h, min(w, h) / 2))
         snap.append_color(_rgba(self.pal["bubble"]), pth_ds.rect(x, y, w, h))
-        for i in range(min(n, len(self.icons))):
-            left, name = x + pad + i * cell, f"app{i}"
-            cx, press = left + cell / 2, self.press[name].v
+        for key, (tex, at, cell, part, run, front) in cells.items():
+            i = self.apps.index(key) if key in self.apps else None
+            name, start = f"app{i}", x + logo_w + at
+            cx, press = start + cell / 2, 0.0 if i is None else self.press[name].v
             snap.save()
-            self._sink(snap, name, cell, cx, y + h / 2)
             if press > 0.0:
-                self._capsule(snap, left, y, cell, h, self._pressed(name))
-            part = 1.0
-            if self.glow.v > 0.0 and i < len(self.apps) and self.apps[i] == self.busy:
+                self._sink(snap, name, cell, cx, y + h / 2)
+                self._capsule(snap, start, y, cell, h, self._pressed(name))
+            if self.glow.v > 0.0 and key == self.busy:
                 beat = 0.5 - 0.5 * math.cos(2 * math.pi * time.monotonic() / PULSE_S) if self.animated else 1.0
-                part -= PULSE * self.glow.v * beat
+                part *= 1.0 - PULSE * self.glow.v * beat
             if part < 1.0:
                 snap.push_opacity(part)
-            snap.append_texture(self.icons[i], pth_ds.rect(*pth_layout.icon_place(cx, box, px)))
+            snap.append_texture(tex, pth_ds.rect(*pth_layout.icon_place(cx, box, px)))
             if part < 1.0:
                 snap.pop()
-            run, front = self.run[i].v, self.front[i].v
             if run > 0.0:
                 mw, mh = (RUN_W + (FRONT_W - RUN_W) * front) * f * (0.4 + 0.6 * run), max(2, round(MARK_H * f))
-                ink = pth_theme.mix(pth_theme.mix(self.pal["bubble"], self.pal["fg"], 0.6), self.pal["on"], front)
+                ink = pth_theme.mix(self.pal["run"], self.pal["on"], front)
                 self._capsule(snap, cx - mw / 2, y + round(MARK_Y * f), mw, mh, ink, run)
             snap.restore()
+        cx, lit = x + logo_w / 2, self.lit["apps"].v
+        snap.save()
+        self._sink(snap, "apps", logo_w, cx, y + h / 2)
+        if self.press["apps"].v > 0.0:
+            self._capsule(snap, x, y, logo_w, h, self._pressed("apps"))
+        if lit > 0.0:
+            self._capsule(snap, x, y, logo_w, h, self.pal["on"], lit)
+        self._logo(snap, cx, y + h / 2, logo_px, lit)
+        snap.restore()
         snap.pop()
 
     def _bubble(self, snap, name, box):
@@ -468,7 +484,7 @@ class Bar(Gtk.Widget):
         elif name == "kb":
             self._face(snap, self.kb, x + w / 2, y + h / 2, ICON, lit)
         elif name == "apps":
-            self._logo(snap, x + w / 2, y + h / 2, LOGO_ICON, lit)
+            self._logo(snap, x + w / 2, y + h / 2, pth_ds.dp(LOGO_ICON), lit)
         else:
             self._icon(snap, GLYPH[name], x + w / 2, y + h / 2, ICON, lit)
         snap.restore()
@@ -611,7 +627,8 @@ class Dock:
                 for color in colors:
                     pth_ds.icon_texture(name, self.bar.pal[color], pth_ds.dp(size))
         for stroke, dot in ((self.bar.pal["fg"], self.bar.pal["on"]), (self.bar.pal["on_fg"], self.bar.pal["on_fg"])):
-            pth_ds.logo_texture(stroke, dot, pth_ds.dp(LOGO_ICON))
+            for size in (LOGO_ICON, LOGO_SHARED):
+                pth_ds.logo_texture(stroke, dot, pth_ds.dp(size))
         return False
 
     def _changed(self):
@@ -814,6 +831,8 @@ class Dock:
         if want.get("frames"):
             self._say(frames=self.bar.frames)
             self.bar.frames = [0, 0, 0.0]
+        if want.get("open_ms"):                 # lassított nyílás, hogy képenként látszódjon
+            globals()["OPEN_MS"] = want["open_ms"]
         if want.get("crash"):
             os._exit(3)
 
