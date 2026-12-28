@@ -45,6 +45,8 @@
 - **Felhúzás és megállás = Appváltó:** ha az alulról felhúzott ujj félúton megáll, az Appváltó jön elő, és az app képe egyetlen mozgással a saját kártyájába simul. Az app közben fut tovább; mellé koppintva ott folytatod. Megállás nélkül elengedve továbbra is a Kezdőlap jön.
 - **Gombok vagy Gesztusok:** *Megjelenés › Navigációs sáv*. Gesztusoknál a Vissza, a Kezdőlap és az Appváltó gombja eltűnik a sávról, a helyét az appok kapják. Alapból a gombok maradnak, és érintőképernyő nélkül maguktól visszajönnek.
 - **Egérrel is (VNC):** a sávról felfelé húzva Kezdőlap, megállva Appváltó; Gesztusoknál a két szélről befelé húzva Vissza.
+- **Az óra a sávon percre pontos:** a percfordulón néha az előző percet rajzolta ki, és az a következő percig kint maradt.
+- **Az Appváltóban minden Android-app a saját képével látszik:** a háttérben lévő app kártyájára az épp elöl lévő képe kerülhetett. Amíg egy appról nincs saját kép, az ikonja látszik.
 - **A futó app jele mindig a jó ikonon van:** ha egy app neve vagy címe benne van egy másikéban, a jel és a mozgás is a pontosan egyezőé.
 
 ### Gyorsbeállítások

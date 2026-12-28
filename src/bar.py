@@ -578,7 +578,8 @@ class Bar(Gtk.Widget):
     def _status(self, snap, x, y, w, h, lit):
         """Jobbról balra: idő, hálózat, Bluetooth, némítás, frissítés. Az idő áll, az ikonok tőle balra nyílnak."""
         f, mid = self.factor(), y + h / 2
-        lay = self.texts.layout(time_text(time.localtime()), 17, 600)
+        # A magában hívott localtime() durvább órát olvas: a perc elején még az előzőt adná, és az a következő rajzolásig kint maradna
+        lay = self.texts.layout(time_text(time.localtime(time.time())), 17, 600)
         tw, th = lay.get_pixel_size()
         right = x + w - pth_layout.PAD * f
         self.texts.put(snap, lay, round(right - tw), round(mid - th / 2), self._ink(self.pal["fg"], lit))

@@ -961,7 +961,8 @@ class AppSwitcher:
         pth_thumbs.prune_thumbs(live_keys)
 
     def _refresh_thumbs_bg(self, gen, entries):
-        """Háttérszálon frissíti az aktív és még kép nélküli ablakok pillanatképeit."""
+        """Háttérszálon frissíti az aktív és még kép nélküli ablakok pillanatképeit. Androidos appról csak akkor készül, ha
+        elöl van: a közös Android-ablakban mindig az elöl lévő app látszik, a többi kártyájára az ő képe kerülne."""
         try:
             idents = pth_toplevels.list_toplevel_identifiers(timeout=0.5)
         except Exception:
@@ -984,6 +985,8 @@ class AppSwitcher:
             pkg = str(e.get("android_pkg") or "").strip()
             if splash_pkg and pkg == splash_pkg:
                 # Éppen töltődik (splash alatt van): ne fotózzunk töltőképernyőt
+                continue
+            if (pkg or pth_toplevels.is_android_app_id(e.get("app_id"))) and not e.get("active"):
                 continue
             has_cached = pth_thumbs.get_thumb_path(k) is not None
             if has_cached and not e.get("active"):

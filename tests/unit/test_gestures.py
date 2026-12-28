@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """58. kör: felhúzás és megállás = Appváltó; Gombok és Gesztusok; egér; a legpontosabb app-párosítás."""
+import ast
 import os
 import sys
 import tempfile
@@ -482,6 +483,62 @@ class NoCloseButtonTest(unittest.TestCase):
             self.assertNotIn("nav_close", f.read())
         self.assertTrue(os.path.exists(os.path.join(_helpers.REPO, "src", "icons", "nav_keyboard_hide.svg")))
         self.assertIn("wb_close_bg", design.palette("dark"), "a tartalék sáv nyitott gombjának színe marad")
+
+
+class BarClockTest(unittest.TestCase):
+    """A sáv órája percenként egyszer rajzol, a perc elején: ha akkor az előző percet kapja, az egy percig kint marad."""
+
+    def _drawn(self, now):
+        """A `_status` által kiírt idő; a `bar.py` GTK nélkül nem tölthető be, ezért csak ez a két függvény fut."""
+        with open(os.path.join(_helpers.REPO, "src", "bar.py"), encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        parts = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in ("time_text", "_status")]
+        clock = types.SimpleNamespace(       # a kernel durva órája egy ütemmel (4 ms) késik
+            time=lambda: now, localtime=lambda secs=None: time.gmtime(now - 0.004 if secs is None else secs))
+        space = {"time": clock, "pth_layout": mock.MagicMock(PAD=1, ICON=1, ICON_GAP=1, DOT=1)}
+        exec(compile(ast.Module(parts, []), "bar.py", "exec"), space)  # noqa: S102  # a saját forrásunk
+        bar = mock.MagicMock(there={n: mock.Mock(v=0.0) for n in ("net", "bt", "mute", "dot")})
+        bar.factor.return_value = 1.0
+        bar.texts.layout.return_value.get_pixel_size.return_value = (40, 20)
+        space["_status"](bar, mock.Mock(), 0, 0, 100, 48, 0.0)
+        return bar.texts.layout.call_args_list[0][0][0]
+
+    def test_new_minute_at_once(self):
+        self.assertEqual(self._drawn(14 * 3600 + 18 * 60 + 0.0002), "14:18")
+        self.assertEqual(self._drawn(14 * 3600 + 18 * 60 + 59.9), "14:18")
+        self.assertEqual(self._drawn(15 * 3600 + 0.0002), "15:00")
+
+
+class AndroidThumbTest(unittest.TestCase):
+    """A közös Android-ablakban az elöl lévő app látszik: a többi kártyájára nem kerülhet az ő képe."""
+
+    def _shots(self, entries, cached=()):
+        sw = app_switcher.AppSwitcher.__new__(app_switcher.AppSwitcher)
+        sw.app, sw.visible, sw._load_gen = types.SimpleNamespace(), True, 1
+        got = []
+        thumbs = mock.Mock(entry_thumb_key=lambda e: e["app_id"], get_thumb_path=lambda k: "kep.png" if k in cached else None,
+                           capture_window=lambda k, **kw: got.append((k, kw["app_id"])) or "")
+        tops = mock.Mock(list_toplevel_identifiers=lambda **_k: [{"app_id": "waydroid.a.video", "identifier": "1"}, {"app_id": "jegyzet", "identifier": "2"}],
+                         is_android_app_id=lambda a: str(a).startswith("waydroid"))
+        with mock.patch.object(app_switcher, "pth_thumbs", thumbs), mock.patch.object(app_switcher, "pth_toplevels", tops):
+            sw._refresh_thumbs_bg(1, entries)
+        return got
+
+    @staticmethod
+    def _droid(pkg, active):
+        return {"app_id": f"waydroid.{pkg}", "real_app_id": "waydroid.a.video", "android_pkg": pkg, "active": active, "minimized": not active}
+
+    def test_only_the_front_one(self):
+        linux = {"app_id": "jegyzet", "active": False, "minimized": True}
+        got = self._shots([self._droid("a.video", True), self._droid("a.bolt", False), linux])
+        self.assertEqual(got, [("waydroid.a.video", "waydroid.a.video"), ("jegyzet", "jegyzet")], "a linuxos háttérben is a saját ablakáról készül")
+
+    def test_none_when_all_are_behind(self):
+        self.assertEqual(self._shots([self._droid("a.video", False), self._droid("a.bolt", False)]), [])
+        self.assertEqual(self._shots([{"app_id": "waydroid", "active": False}]), [])
+
+    def test_wrong_picture_is_replaced_in_front(self):
+        self.assertEqual(self._shots([self._droid("a.bolt", True)], cached=("waydroid.a.bolt",)), [("waydroid.a.bolt", "waydroid.a.video")])
 
 
 class InstallTest(unittest.TestCase):
