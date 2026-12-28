@@ -5,6 +5,7 @@
 ### Billentyűzet
 - **Új ötsoros magyar kiosztás:** a számok, a magyar ékezetes betűk, a `@ / !`, a `Tab`, a kurzornyilak (`◀ ▶`), egyetlen `#+=` oldal (`Esc`, jelek) és a háromoldalas, saját kinézetű emodzsi-nézet közvetlenül elérhető; a földgömb gomb és a menüje megszűnt, az elrejtő gomb a sávéval azonos ikont kap. A `Ctrl` kimaradt, mert a `squeekboard 1.43.1` nem kapcsolja ki magától a következő gomb után.
 - **Nagyobb, arányos magasság:** Normál méretnél a képernyő 37%-a (Extra nagynál legfeljebb 42%), a Széles és a Középső változat is megmaradt.
+- **Számbillentyűzet szám- és PIN-mezőkhöz:** négysoros, nagy gombos számlap (Szélesnél 60%, Középsőnél 45% szélességben, azonos magassággal), PIN-nél írásjelek nélkül; az `ABC` gomb a teljes magyar kiosztásra vált, onnan a `123` vissza.
 
 ### Hibajavítások és takarékosság
 - **Sáv, gyorspanel és Android megbízhatósága:** javult az állapotikonok és üres appsor frissítése, a kapcsolók és hangkimenetek hibakezelése, az Android háttérzene védelme, a félbehagyott appindítás és bezárás kezelése, valamint az Appváltó és az Összes app lista pontossága.
