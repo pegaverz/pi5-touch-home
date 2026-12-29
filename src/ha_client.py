@@ -154,6 +154,7 @@ class _Core:
         self._catalog = EMPTY["catalog"]
         self.unit = None                   # a ház hőmérséklet-egysége a HA beállításából
         self._cams = []                    # kamerák a HA sorrendjében
+        self._cam_caps_supported = None    # None: még nem kérdeztük; False: régi HA (unknown_command)
         self._thermos, self._thermo_ids = [], frozenset()       # a hőmérők; amelyik értékének változása számít
         self._history, self._history_ids, self._history_at = None, frozenset(), 0.0
         self._history_on = self._history_busy = False
@@ -253,6 +254,7 @@ class _Core:
     async def _session(self):
         ws = self.ws = await _open(self.address, self._token)
         self._seq, self._last_rx, self._suggested = 0, time.monotonic(), None
+        self._cam_caps_supported = None
         jobs = [asyncio.create_task(self._read(ws)), asyncio.create_task(self._work())]
         try:
             done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
@@ -426,6 +428,17 @@ class _Core:
         self._note_color_cap(eid, st)
         if old is None or any(old["attributes"].get(k) != a.get(k) for k in _SHAPE):
             self._after("rebuild", REBUILD_GAP_S, self._rebuild)
+        elif model.domain_of(eid) == "camera":
+            new_feat = int(model.number(a.get("supported_features")) or 0)
+            new_stype = str(a.get("frontend_stream_type") or "").strip().lower()
+            new_state = str(st.get("state") or "")
+            for c in self._cams:
+                if c.id == eid:
+                    if (c.state, c.features, c.stream_type) != (new_state, new_feat, new_stype):
+                        c.state, c.features, c.stream_type = new_state, new_feat, new_stype
+                        self._room_dirty = True
+                        self._after("publish", FAST_S, self._refresh)
+                    break
         fast = old is None or old["state"] != st["state"]
         if eid in self.pending:
             fast = True
@@ -1163,6 +1176,7 @@ class HomeAssistant:
         """A kamera HLS-útvonalának lekérése a meglévő WebSocket-kapcsolaton: on_done(rel_url | None, err | None).
 
         A visszaadott útvonal aláírt kulcsot tartalmaz: naplóba vagy pillanatképbe soha nem kerül.
+        Ha a HA szerint csak WebRTC érhető el, hiba nélkül 'webrtc_only' jelzéssel tér vissza.
         """
         core = self._core
         if core is None or core.ws is None or core.status != "connected":
@@ -1170,6 +1184,26 @@ class HomeAssistant:
             return
 
         async def _ask():
+            st = core.states.get(entity_id) or {}
+            attrs = model.attrs_of(st)
+            feat = int(model.number(attrs.get("supported_features")) or 0)
+            stype = str(attrs.get("frontend_stream_type") or "").strip().lower()
+            if cameras.stream_mode(feat, stype) == "webrtc":
+                self._dispatch(lambda: on_done(None, "webrtc_only"))
+                return
+            if not stype and core._cam_caps_supported is not False:
+                try:
+                    caps = await core._request("camera/capabilities", timeout=min(timeout, 3.0), entity_id=entity_id)
+                    core._cam_caps_supported = True
+                    types = (caps or {}).get("frontend_stream_types") if isinstance(caps, dict) else None
+                    if isinstance(types, list) and cameras.stream_mode(feat, stype, types) == "webrtc":
+                        self._dispatch(lambda: on_done(None, "webrtc_only"))
+                        return
+                except HaError as e:
+                    if e.args and str(e.args[0]) == "unknown_command":
+                        core._cam_caps_supported = False
+                except (TimeoutError, WsError):
+                    pass
             try:
                 res = await core._request("camera/stream", timeout=timeout, entity_id=entity_id, format="hls")
                 rel = (res or {}).get("url") if isinstance(res, dict) else None
@@ -1179,7 +1213,12 @@ class HomeAssistant:
                 else:
                     self._dispatch(lambda: on_done(None, "no_stream"))
             except (HaError, TimeoutError, WsError) as e:
-                code = e.reason if isinstance(e, WsError) else "stream_err"
+                if isinstance(e, WsError):
+                    code = e.reason
+                elif isinstance(e, HaError) and e.args:
+                    code = cameras.sanitize_gst_err(str(e.args[0]))
+                else:
+                    code = "stream_err"
                 self._dispatch(lambda c=code: on_done(None, c))
 
         core.post(core._spawn, _ask())

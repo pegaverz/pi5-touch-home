@@ -579,9 +579,31 @@ class TestCameraVideoHelpersAndPackaging(unittest.TestCase):
         self.assertIn("format=BGRA", c0)
         self.assertNotIn("DMABuf", c0)
         self.assertEqual(c1, "video/x-raw(memory:SystemMemory),format=BGRA,width=1022,height=574")
-        # H.264 legfeljebb FullHD
-        self.assertTrue(cams.h264_allowed(1920, 1080))
-        self.assertFalse(cams.h264_allowed(3840, 2160))
+        # Nincs felbontás szerinti H.264 kivétel; minden döntés a HA-tól és a folyamból jön
+        self.assertFalse(hasattr(cams, "h264_allowed"))
+        self.assertEqual(cams.VIDEO_RETRY_MAX, 2)
+        self.assertEqual(cams.stream_mode(2, ""), "hls")
+        self.assertEqual(cams.stream_mode(0, ""), "mjpeg")
+        self.assertEqual(cams.stream_mode(2, "web_rtc"), "webrtc")
+        self.assertEqual(cams.stream_mode(2, "", ["web_rtc"]), "webrtc")
+        self.assertEqual(cams.stream_mode(2, "", ["web_rtc", "hls"]), "hls")
+        self.assertFalse(cams.should_probe_hls_frame(2, 2, False, stream_type="web_rtc"))
+        # Támogatott és ismeretlen videótömörítések
+        for ok_mime in ("video/x-h264", "video/x-h265, stream-format=(string)hvc1", "image/jpeg", "video/x-raw", ""):
+            self.assertTrue(cams.is_supported_video_mime(ok_mime), ok_mime)
+        for bad_mime in ("video/x-vp9", "video/x-av1", "video/mpeg", "video/x-theora"):
+            self.assertFalse(cams.is_supported_video_mime(bad_mime), bad_mime)
+        self.assertTrue(cams.is_hw_decoder("v4l2slh265dec"))
+        self.assertTrue(cams.is_hw_decoder("custom_dec", "Codec/Decoder/Video/Hardware"))
+        self.assertFalse(cams.is_hw_decoder("avdec_h265", "Codec/Decoder/Video"))
+        self.assertFalse(cams.is_hw_decoder("avdec_h264", "Codec/Decoder/Video"))
+        # Query-paraméteres master HLS URL feloldása és #EXT-X-STREAM-INF választás
+        sub_q = cams.pick_hls_subplaylist(
+            "http://127.0.0.1:8123/api/hls/tok/master.m3u8?auth=a/b",
+            "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,URI=\"audio.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nvideo.m3u8\n",
+            "http://127.0.0.1:8123",
+        )
+        self.assertEqual(sub_q, "http://127.0.0.1:8123/api/hls/tok/video.m3u8")
         # Hibanapló-szűrés: cím, kulcs és kamera-azonosító nem maradhat benne
         san = cams.sanitize_gst_err("GET http://127.0.0.1:8123/api/hls/secret?token=abc camera.cam_1 Bearer eyJ123 failed")
         for bad in ("127.0.0.1", "secret", "token", "camera.cam_1", "Bearer", "eyJ123"):
@@ -727,6 +749,9 @@ class TestCameraVideoHelpersAndPackaging(unittest.TestCase):
         opt = [ln for ln in lines if ln.strip().startswith("gstreamer1.0-gtk4")]
         self.assertEqual(len(opt), 1)
         self.assertIn("# optional", opt[0])
+        opt_av = [ln for ln in lines if ln.strip().startswith("gstreamer1.0-libav")]
+        self.assertEqual(len(opt_av), 1)
+        self.assertIn("# optional", opt_av[0])
         with open(os.path.join(root, "config.sh"), encoding="utf-8") as f:
             cfg = f.read()
         self.assertIn("REQ_PKGS=", cfg)
@@ -803,6 +828,274 @@ class TestCameraVideoHelpersAndPackaging(unittest.TestCase):
         self.assertEqual(len(timers), 2)
         timers[1][1]()
         self.assertEqual(quits, [True])
+
+
+class TestCameraUniversalAndFlaky(unittest.TestCase):
+    def test_hw_decoder_fallback_to_software_without_burning_retries(self):
+        from unittest import mock
+        import ha_camera_video as vid
+        sessions = []
+
+        class FakeSess:
+            def __init__(self, eid, kind, callbacks, allow_hw=True, **_kw):
+                self.eid = eid
+                self.kind = kind
+                self.allow_hw = allow_hw
+                self.paintable = object()
+                self._cb = callbacks
+                self._had = False
+                sessions.append(self)
+
+            def start(self, _uri, token=""):
+                return True
+
+            def used_hw(self):
+                return self.allow_hw
+
+            def had_frame(self):
+                return self._had
+
+            def last_frame_wall(self):
+                return time.time() if self._had else None
+
+            def stop(self):
+                pass
+
+        evs = []
+        with mock.patch.object(vid, "is_available", return_value=True), \
+             mock.patch.object(vid, "is_disabled_after_crash", return_value=False), \
+             mock.patch.object(vid, "VideoSession", FakeSess):
+            ctrl = vid.CameraVideoController(
+                dispatch=lambda fn: fn(),
+                request_stream=lambda _e, cb: cb("/api/hls/h265/master.m3u8", None),
+                credentials_fn=lambda: ("http://127.0.0.1:8123", "tok"),
+                resolve_fn=lambda _a, _r, timeout=8: "http://127.0.0.1:8123/api/hls/h265/sub.m3u8",
+            )
+            ctrl.start("camera.hevc", 2, lambda ev, eid, _p, r: evs.append((ev, eid, r)))
+            self.assertTrue(wait_for(lambda: len(sessions) == 1, 2.0))
+            self.assertTrue(sessions[0].allow_hw)
+            # Hardveres dekóder hibázik -> azonnal szoftveressel indul újra, fallback nélkül
+            sessions[0]._cb["on_fallback"]("camera.hevc", "hw_decode_err")
+            self.assertTrue(wait_for(lambda: len(sessions) == 2, 2.0))
+            self.assertFalse(sessions[1].allow_hw)
+            self.assertFalse(any(e[0] in ("fallback", "give_up") for e in evs))
+            sessions[1]._had = True
+            sessions[1]._cb["on_first_frame"]("camera.hevc", sessions[1].paintable, {"width": 1920, "height": 1080})
+            self.assertTrue(any(e[0] == "first_frame" for e in evs))
+            ctrl.stop_all()
+
+    def test_running_video_retries_twice_then_gives_up_and_cancel_stops_retry(self):
+        from unittest import mock
+        import ha_camera_video as vid
+        sessions = []
+        scheduled = []
+        cancelled = []
+
+        class FakeSess:
+            def __init__(self, eid, kind, callbacks, **_kw):
+                self.eid = eid
+                self.paintable = object()
+                self._cb = callbacks
+                self._had = False
+                sessions.append(self)
+
+            def start(self, _uri, token=""):
+                return True
+
+            def used_hw(self):
+                return False
+
+            def had_frame(self):
+                return self._had
+
+            def last_frame_wall(self):
+                return 1700000000.0 if self._had else None
+
+            def stop(self):
+                pass
+
+        def sched(_ms, fn):
+            tid = len(scheduled) + 1
+            scheduled.append((tid, fn))
+            return tid
+
+        evs = []
+        with mock.patch.object(vid, "is_available", return_value=True), \
+             mock.patch.object(vid, "is_disabled_after_crash", return_value=False), \
+             mock.patch.object(vid, "VideoSession", FakeSess):
+            ctrl = vid.CameraVideoController(
+                dispatch=lambda fn: fn(),
+                request_stream=lambda _e, cb: cb("/api/hls/flaky/master.m3u8", None),
+                credentials_fn=lambda: ("http://127.0.0.1:8123", "tok"),
+                resolve_fn=lambda _a, _r, timeout=8: "http://127.0.0.1:8123/api/hls/flaky/sub.m3u8",
+                schedule_retry=sched,
+                cancel_retry=cancelled.append,
+            )
+            ctrl.start("camera.flaky", 2, lambda ev, eid, _p, r: evs.append((ev, eid, r)))
+            self.assertTrue(wait_for(lambda: len(sessions) == 1, 2.0))
+            sessions[0]._had = True
+            sessions[0]._cb["on_first_frame"]("camera.flaky", sessions[0].paintable, {"width": 1280, "height": 720})
+            # 1. szakadás -> 1. újrapróbálás
+            sessions[0]._cb["on_fallback"]("camera.flaky", "eos")
+            self.assertEqual(ctrl.pending_eid(), "camera.flaky")
+            self.assertTrue(ctrl.is_managing("camera.flaky"))
+            self.assertEqual(len(scheduled), 1)
+            scheduled[0][1]()
+            self.assertTrue(wait_for(lambda: len(sessions) == 2, 2.0))
+            # 2. szakadás -> 2. újrapróbálás
+            sessions[1]._cb["on_fallback"]("camera.flaky", "timeout")
+            self.assertEqual(len(scheduled), 2)
+            scheduled[1][1]()
+            self.assertTrue(wait_for(lambda: len(sessions) == 3, 2.0))
+            # 3. szakadás (elfogyott a 2 próba) -> give_up (marad a Lejátszás gomb), több próba nincs
+            sessions[2]._cb["on_fallback"]("camera.flaky", "timeout")
+            self.assertEqual(len(scheduled), 2)
+            self.assertEqual(evs[-1][0], "give_up")
+            self.assertIsNone(ctrl.active_eid())
+            self.assertIsNone(ctrl.pending_eid())
+
+            # Megállítás függő újrapróbálás közben: a késői időzítő NEM indíthatja újra
+            evs.clear()
+            ctrl.start("camera.flaky", 2, lambda ev, eid, _p, r: evs.append((ev, eid, r)))
+            self.assertTrue(wait_for(lambda: len(sessions) == 4, 2.0))
+            sessions[3]._had = True
+            sessions[3]._cb["on_first_frame"]("camera.flaky", sessions[3].paintable, {"width": 1280, "height": 720})
+            sessions[3]._cb["on_fallback"]("camera.flaky", "eos")
+            self.assertEqual(len(scheduled), 3)
+            ctrl.stop()
+            self.assertIn(scheduled[2][0], cancelled)
+            scheduled[2][1]()
+            self.assertEqual(len(sessions), 4)
+
+    def test_webrtc_only_and_rapid_switches_keep_single_active(self):
+        from unittest import mock
+        import ha_camera_video as vid
+        live_now = set()
+        max_live = [0]
+        started = []
+
+        class FakeSess:
+            def __init__(self, eid, kind, callbacks, **_kw):
+                self.eid = eid
+                self.kind = kind
+                self.paintable = object()
+                self._cb = callbacks
+
+            def start(self, _uri, token=""):
+                live_now.add(self.eid)
+                max_live[0] = max(max_live[0], len(live_now))
+                started.append(self.eid)
+                return True
+
+            def used_hw(self):
+                return False
+
+            def had_frame(self):
+                return False
+
+            def last_frame_wall(self):
+                return None
+
+            def stop(self):
+                live_now.discard(self.eid)
+
+        evs = []
+        with mock.patch.object(vid, "is_available", return_value=True), \
+             mock.patch.object(vid, "is_disabled_after_crash", return_value=False), \
+             mock.patch.object(vid, "VideoSession", FakeSess):
+            ctrl = vid.CameraVideoController(
+                dispatch=lambda fn: fn(),
+                request_stream=lambda e, cb: cb(f"/api/hls/{e}/master.m3u8", None),
+                credentials_fn=lambda: ("http://127.0.0.1:8123", "tok"),
+                resolve_fn=lambda _a, r, timeout=8: f"http://127.0.0.1:8123{r}",
+            )
+            # Csak WebRTC: azonnal frissülő képre vált, GStreamer munkamenet nélkül
+            ok = ctrl.start("camera.rtc", 2, lambda ev, eid, _p, r: evs.append((ev, eid, r)), stream_type="web_rtc")
+            self.assertFalse(ok)
+            self.assertEqual(evs[-1], ("fallback", "camera.rtc", "webrtc_only"))
+            self.assertEqual(started, [])
+
+            # Gyors egymás utáni váltások: egyszerre soha nincs 2, a végén csak az utolsó aktív
+            for i in range(15):
+                eid = f"camera.c{(i % 4) + 1}"
+                ctrl.start(eid, 2 if i % 2 else 0, lambda *_a: None)
+            self.assertTrue(wait_for(lambda: ctrl.active_eid() == "camera.c3" and len(live_now) <= 1, 2.0))
+            self.assertLessEqual(max_live[0], 1)
+            ctrl.stop_all()
+            self.assertEqual(len(live_now), 0)
+
+    def test_flaky_camera_state_propagation_auto_recovery_and_non_blocking_queue(self):
+        if Image is None:
+            self.skipTest("PIL nincs telepítve")
+        img1 = make_jpeg(320, 180, (30, 60, 120))
+        img2 = make_jpeg(320, 180, (120, 60, 30))
+        h = cam_house(3)
+        h.states["camera.teszt_2"]["attributes"]["frontend_stream_type"] = "web_rtc"
+
+        with tempfile.TemporaryDirectory() as d, fake.FakeHA(house=h) as ha_srv:
+            ha_srv.camera_capabilities = {"camera.teszt_1": ["hls"], "camera.teszt_2": ["web_rtc"], "camera.teszt_3": ["hls"]}
+            tok_p = os.path.join(d, "ha-token.json")
+            pref_p = os.path.join(d, "ha-devices.json")
+            store.save_token(ha_srv.token, tok_p)
+            cli = ha_client.HomeAssistant(token_file=tok_p, prefs_file=pref_p)
+            cli.start(ha_srv.address)
+            try:
+                self.assertTrue(wait_for(lambda: cli.snapshot["status"] == "connected"))
+                # Élőben továbbítja a kamera state váltását (idle -> unavailable -> idle)
+                ha_srv.state("camera.teszt_1", "unavailable")
+                self.assertTrue(wait_for(lambda: any(
+                    it["id"] == "camera.teszt_1" and it["state"] == "unavailable"
+                    for it in cli.snapshot["cameras"]["items"]
+                ), 2.0))
+                ha_srv.state("camera.teszt_1", "idle")
+                self.assertTrue(wait_for(lambda: any(
+                    it["id"] == "camera.teszt_1" and it["state"] == "idle"
+                    for it in cli.snapshot["cameras"]["items"]
+                ), 2.0))
+                # Csak WebRTC kamera request_camera_stream-je hiba nélkül 'webrtc_only'-t ad
+                got_rtc = []
+                cli.request_camera_stream("camera.teszt_2", lambda rel, err: got_rtc.append((rel, err)))
+                self.assertTrue(wait_for(lambda: bool(got_rtc), 2.0))
+                self.assertEqual(got_rtc[0], (None, "webrtc_only"))
+            finally:
+                cli.stop(2.0)
+
+        # CameraFeedHub: hiányzó kamera nem lassítja a többieket; eltűnés -> Nem elérhető; visszatérés -> magától új kép
+        order = []
+        frame_ver = [1]
+
+        def fetcher(_addr, eid, _tok, cancel_event=None, on_conn=None, timeout=10.0, max_bytes=1024):
+            order.append(eid)
+            if eid == "camera.missing":
+                return None, "timeout"
+            return (img1 if frame_ver[0] == 1 else img2), None
+
+        hub = feed.CameraFeedHub(fetcher=fetcher, poll_interval=0.05, timeout=5.0)
+        hub.set_credentials("http://127.0.0.1:8123", "tok")
+        try:
+            hub.subscribe("camera.missing", "grid", 320, 180, mode="once", ha_state="unavailable")
+            hub.subscribe("camera.ok1", "grid", 320, 180, mode="once", ha_state="idle")
+            hub.subscribe("camera.ok2", "grid", 320, 180, mode="once", ha_state="idle")
+            self.assertTrue(wait_for(lambda: len(order) >= 3 and hub.fetching_id() is None, 3.0))
+            # A hiányzó kamera az elérhető kamerák MÖGÉ került a sorban (vagy legfeljebb az első elindult utána)
+            self.assertTrue(hub.state_of("camera.missing")["powered_off"])
+            self.assertIsNotNone(hub.state_of("camera.ok1")["frame"])
+            self.assertIsNotNone(hub.state_of("camera.ok2")["frame"])
+
+            # Elérhető kamera eltűnik -> azonnal „Nem elérhető” (powered_off=True)
+            hub.set_ha_states({"camera.ok1": "unavailable"})
+            self.assertTrue(hub.state_of("camera.ok1")["powered_off"])
+
+            # Visszatér -> kézi frissítés nélkül magától új állóképet kér!
+            seq_before = hub.state_of("camera.ok1")["seq"]
+            frame_ver[0] = 2
+            hub.set_ha_states({"camera.ok1": "idle"})
+            self.assertTrue(wait_for(lambda: (
+                not hub.state_of("camera.ok1")["powered_off"]
+                and hub.state_of("camera.ok1")["seq"] > seq_before
+            ), 2.0))
+        finally:
+            hub.clear_all()
 
 
 if __name__ == "__main__":

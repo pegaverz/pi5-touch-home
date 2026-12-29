@@ -10,7 +10,7 @@ import http.client
 import re
 import ssl
 from datetime import datetime
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 import ha_model as model
 import ha_store as store
@@ -23,11 +23,10 @@ PREFETCH_MAX_AGE_S = 30.0        # ennyi idő után újra a sorba kerül a Kamer
 STALE_S = 10.0                   # ennyi csend után lejátszás közben „Nincs friss kép”
 VIDEO_TIMEOUT_S = 8.0            # ha ennyi idő alatt nem jön első kocka, visszavált képre
 VIDEO_LAG_SKIP_S = 10.0          # ennél nagyobb késésnél ugrás az élő végére
-VIDEO_RETRY_MAX = 1              # hiba/időtúllépés után egyszer újrapróbálja a videót
+VIDEO_RETRY_MAX = 2              # futó videó szakadása után kétszer újrapróbálja, utána Lejátszás gomb
 VIDEO_MAX_FPS = 15               # legfeljebb ennyi kocka/mp (720p BGRA <= 60% egy magon)
 HLS_STREAM_FEATURE = 2           # Home Assistant CameraEntityFeature.STREAM
-MAX_H264_WIDTH = 1920
-MAX_H264_HEIGHT = 1080
+SUPPORTED_VIDEO_MIMES = frozenset({"video/x-h264", "video/x-h265", "image/jpeg"})
 BACKOFF_S = (1.0, 2.0, 4.0, 8.0, 16.0, 30.0)
 
 ASPECT_DEFAULT = 16.0 / 9.0
@@ -45,7 +44,7 @@ _ENTITY_RE = re.compile(r"^camera\.[A-Za-z0-9_]+$")
 
 class Camera:
     """Egy Home Assistant kamera-entitás leírója."""
-    __slots__ = ("id", "key", "name", "area", "order", "default", "features", "state")
+    __slots__ = ("id", "key", "name", "area", "order", "default", "features", "state", "stream_type")
 
     def __init__(self, eid, reg, dev, st, order, name):
         a = model.attrs_of(st)
@@ -57,6 +56,7 @@ class Camera:
         self.default = not reg.get("hidden_by")
         self.features = int(model.number(a.get("supported_features")) or 0)
         self.state = str((st or {}).get("state") or "")
+        self.stream_type = str(a.get("frontend_stream_type") or "").strip().lower()
 
 
 def _camera_name(eid, reg, dev, st):
@@ -139,6 +139,7 @@ def snapshot_data(cams, prefs):
             "on_page": on and is_shown(c, prefs),
             "features": c.features,
             "state": c.state,
+            "stream_type": c.stream_type,
         }
         for c in rows
     ]
@@ -223,6 +224,45 @@ def has_hls(features):
         return False
 
 
+def stream_mode(features, stream_type="", stream_types=None):
+    """A HA által jelzett élő videóút: 'hls' | 'mjpeg' | 'webrtc'.
+
+    Kizárólag a HA képességeiből és állapotattribútumaiból dönt, gyártó és név nélkül.
+    """
+    if stream_types is not None:
+        types = {str(t or "").strip().lower() for t in stream_types if t}
+        if "hls" in types:
+            return "hls"
+        if "web_rtc" in types or "webrtc" in types:
+            return "webrtc"
+    st = str(stream_type or "").strip().lower()
+    if st in ("web_rtc", "webrtc"):
+        return "webrtc"
+    if st == "hls":
+        return "hls"
+    if has_hls(features):
+        return "hls"
+    return "mjpeg"
+
+
+def is_supported_video_mime(mime_or_caps):
+    """Igaz, ha a folyam tömörítése támogatott (H.265, H.264, MJPEG vagy nyers videó)."""
+    if not mime_or_caps:
+        return True
+    head = str(mime_or_caps).split(",", 1)[0].strip().lower()
+    if not head or head == "video/x-raw":
+        return True
+    return head in SUPPORTED_VIDEO_MIMES
+
+
+def is_hw_decoder(name, klass=""):
+    """Igaz, ha a GStreamer dekóder hardveres (klass vagy névminta alapján)."""
+    if klass and "hardware" in str(klass).lower():
+        return True
+    low = str(name or "").lower()
+    return low.startswith(("v4l2", "vaapi", "vah26", "vadec", "omx", "nvh")) and "dec" in low
+
+
 def mjpeg_stream_url(address, entity_id):
     """A HA MJPEG folyamának címe (kulcs nélkül; a kulcs csak fejlécben megy)."""
     norm = store.normalize_address(address)
@@ -254,21 +294,30 @@ def pick_hls_subplaylist(master_url, playlist_text, address):
     """A HA master_playlist.m3u8 szövegéből az al-lejátszási lista címe (hlsdemux2 kompatibilis)."""
     if not isinstance(master_url, str) or not isinstance(playlist_text, str):
         return master_url
+    fallback = None
+    expect_variant = False
     for ln in playlist_text.splitlines():
         s = ln.strip()
-        if not s or s.startswith("#"):
+        if not s:
+            continue
+        if s.startswith("#"):
+            if s.upper().startswith("#EXT-X-STREAM-INF"):
+                expect_variant = True
             continue
         if ".m3u8" in s:
-            if s.startswith(("http://", "https://")):
-                return join_ha_url(address, s) or master_url
-            if s.startswith("/"):
-                return join_ha_url(address, s) or master_url
-            return master_url.rsplit("/", 1)[0] + "/" + s
-    return master_url
+            cand = join_ha_url(address, urljoin(master_url, s)) or master_url
+            if expect_variant:
+                return cand
+            if fallback is None:
+                fallback = cand
+        expect_variant = False
+    return fallback or master_url
 
 
-def _fetch_playlist_bytes(url, timeout=VIDEO_TIMEOUT_S, max_bytes=256 * 1024):
+def _fetch_playlist_bytes(url, timeout=VIDEO_TIMEOUT_S, max_bytes=256 * 1024, cancel_event=None):
     """Egyetlen GET kérés http.client-tel (átirányítás nélkül, így a kulcs nem szivároghat)."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise OSError("cancelled")
     p = urlsplit(url)
     if p.scheme not in ("http", "https") or not p.hostname:
         raise ValueError("bad_stream_url")
@@ -280,6 +329,8 @@ def _fetch_playlist_bytes(url, timeout=VIDEO_TIMEOUT_S, max_bytes=256 * 1024):
             conn = http.client.HTTPSConnection(p.hostname, port, timeout=timeout, context=ssl.create_default_context())
         else:
             conn = http.client.HTTPConnection(p.hostname, port, timeout=timeout)
+        if cancel_event is not None and cancel_event.is_set():
+            raise OSError("cancelled")
         conn.request("GET", path, headers={"Accept": "application/vnd.apple.mpegurl, */*", "Connection": "close"})
         resp = conn.getresponse()
         if resp.status != 200:
@@ -294,7 +345,7 @@ def _fetch_playlist_bytes(url, timeout=VIDEO_TIMEOUT_S, max_bytes=256 * 1024):
                 pass
 
 
-def resolve_hls_subplaylist(address, master_url, timeout=VIDEO_TIMEOUT_S, opener=None):
+def resolve_hls_subplaylist(address, master_url, timeout=VIDEO_TIMEOUT_S, opener=None, cancel_event=None):
     """Letölti a master HLS-listát (gzip-támogatással), és visszaadja a közvetlen al-lista címét.
 
     A kulcsot tartalmazó címet soha nem írja naplóba. Hibánál ValueError vagy OSError.
@@ -305,18 +356,18 @@ def resolve_hls_subplaylist(address, master_url, timeout=VIDEO_TIMEOUT_S, opener
     if opener is not None:
         raw = opener(full, timeout=timeout)
     else:
-        raw = _fetch_playlist_bytes(full, timeout=timeout)
+        raw = _fetch_playlist_bytes(full, timeout=timeout, cancel_event=cancel_event)
     if raw[:2] == b"\x1f\x8b":
         raw = gzip.decompress(raw)
     text = raw.decode("utf-8", "replace")
     return pick_hls_subplaylist(full, text, address)
 
 
-def should_probe_hls_frame(fail_count, features, is_playing, ha_state=""):
+def should_probe_hls_frame(fail_count, features, is_playing, ha_state="", stream_type=""):
     """Állókép kinyerése a HLS-videó egy kockájából: 2 egymás utáni 500/időtúllépés után, ha nem megy lejátszás."""
     if str(ha_state or "") == "unavailable":
         return False
-    return int(fail_count or 0) >= 2 and has_hls(features) and not bool(is_playing)
+    return int(fail_count or 0) >= 2 and stream_mode(features, stream_type) == "hls" and not bool(is_playing)
 
 
 def video_target_size(src_w, src_h, max_w, max_h, mode="contain"):
@@ -346,11 +397,6 @@ def sanitize_gst_err(text):
             continue
         kept.append(w)
     return (" ".join(kept)[:60] or "gst_err")
-
-
-def h264_allowed(width, height):
-    """H.264 szoftveres dekódolás legfeljebb FullHD-ig."""
-    return int(width or 0) <= MAX_H264_WIDTH and int(height or 0) <= MAX_H264_HEIGHT
 
 
 def clamp_aspect(width, height):

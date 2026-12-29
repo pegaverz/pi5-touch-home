@@ -850,6 +850,30 @@ class FakeHA:
             res = self._raw_history(m)
         elif kind == "usage_prediction/common_control" and self.suggestions is not None:
             res = {"entities": self.suggestions}
+        elif kind == "camera/capabilities":
+            eid = m.get("entity_id")
+            caps = getattr(self, "camera_capabilities", None)
+            if isinstance(caps, dict) and eid in caps:
+                res = {"frontend_stream_types": list(caps[eid])}
+            else:
+                st = self.house.states.get(eid) or {}
+                ft = (st.get("attributes") or {}).get("frontend_stream_type")
+                res = {"frontend_stream_types": [ft] if ft else ["hls"]}
+        elif kind == "camera/stream":
+            eid = m.get("entity_id")
+            streams = getattr(self, "camera_streams", None)
+            if isinstance(streams, dict) and eid in streams:
+                val = streams[eid]
+                if isinstance(val, str):
+                    res = {"url": val}
+                else:
+                    self._send(w, {"id": rid, "type": "result", "success": False,
+                                   "error": {"code": "start_stream_failed", "message": "nincs"}})
+                    return
+            else:
+                self._send(w, {"id": rid, "type": "result", "success": False,
+                               "error": {"code": "start_stream_failed", "message": "nincs"}})
+                return
         elif kind == "call_service":
             eid = m["target"]["entity_id"]
             self.calls.append((m["domain"], m["service"], eid, m.get("service_data") or {}))

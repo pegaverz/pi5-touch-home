@@ -396,6 +396,7 @@ class CameraTile:
         self.video_active = False
         self.video_loading = False
         self.features = int(info.get("features") or 0)
+        self.stream_type = str(info.get("stream_type") or "")
 
         self.view = FrameView(mode="cover", radius_dp=pth_design.SIZE["hp_tile_radius"])
         self.info_bar = _InfoBar(self)
@@ -445,6 +446,7 @@ class CameraTile:
     def set_info(self, info):
         self.key = info["key"]
         self.features = int(info.get("features") or 0)
+        self.stream_type = str(info.get("stream_type") or "")
         if info["name"] != self.name:
             self.name = info["name"]
             self.info_bar.queue_draw()
@@ -515,20 +517,24 @@ class CameraTile:
         self.live_fresh = bool(state.get("live_fresh"))
         self.started_mono = state.get("started_mono")
         self.error = state.get("error")
+        was_off = self.powered_off
         self.powered_off = bool(state.get("powered_off"))
+        if was_off and not self.powered_off:
+            self.page._proxy_fails.pop(self.id, None)
+            self.page._probed_once.discard(self.id)
         self.stale_same = bool(state.get("stale_same"))
         self.fetching = bool(state.get("fetching"))
-        if self.powered_off and self.playing:
+        if self.powered_off and self.playing and not self.page.video.is_managing(self.id):
             self.playing = False
             self.page._playing.discard(self.id)
-            if self.page.video.active_eid() == self.id:
-                self.page.video.stop(notify=False, reason="powered_off")
             self.set_video_state(False, False, keep_last=False)
             self.page._sync_stale_timer()
-        self.view.set_opacity(0.42 if self.powered_off else 1.0)
-        self.play_btn.set_visible(not self.powered_off)
-        self.play_btn.set_can_target(not self.powered_off)
-        self.play_badge.set_visible(not self.playing and not self.powered_off)
+        retrying_video = self.playing and self.page.video.is_managing(self.id)
+        dim_off = self.powered_off and not retrying_video
+        self.view.set_opacity(0.42 if dim_off else 1.0)
+        self.play_btn.set_visible(not dim_off)
+        self.play_btn.set_can_target(not dim_off)
+        self.play_badge.set_visible(not self.playing and not dim_off)
         fr = state.get("frame")
         if fr is not None and not self.video_active:
             self.has_frame = True
@@ -848,7 +854,7 @@ class CameraPage:
         t = self.tiles.get(eid)
         if t is None:
             return
-        if self.video.active_eid() == eid:
+        if self.video.is_managing(eid):
             self.video.stop(notify=False, reason="stop_tile")
         t.set_video_state(False, False, keep_last=True)
         t.playing = False
@@ -881,7 +887,10 @@ class CameraPage:
         t.started_mono = time.monotonic()
         t.update_controls(cw, ch)
         t.set_video_state(False, True)
-        self.video.start(eid, t.features, self._on_video_event, max_w=cw, max_h=ch, scale_mode="cover")
+        self.video.start(
+            eid, t.features, self._on_video_event,
+            max_w=cw, max_h=ch, scale_mode="cover", stream_type=t.stream_type,
+        )
         self._sync_stale_timer()
 
     def _on_video_event(self, ev, eid, paintable, info):
@@ -893,6 +902,11 @@ class CameraPage:
                 modal.on_video_before_stop(keep_last=keep)
             t = self.tiles.get(eid)
             if t is not None and t.view.has_paintable():
+                if keep:
+                    lfw = self.video.last_frame_wall()
+                    if lfw is not None:
+                        t.last_ok_wall = lfw
+                        t.last_ok_mono = time.monotonic()
                 t.set_video_state(False, False, keep_last=keep)
             return
         if not self._active:
@@ -905,11 +919,14 @@ class CameraPage:
         if t is None:
             return
         cw, ch = self._cell if self._cell[0] > 0 else self._default_cell()
-        if ev == "loading":
-            t.set_video_state(False, True)
+        if ev in ("loading", "retrying"):
+            t.set_video_state(False, True, keep_last=True)
         elif ev == "first_frame":
-            if info and info.get("width") and info.get("height"):
-                t.aspect = cams.clamp_aspect(info["width"], info["height"])
+            if info:
+                sw = info.get("src_width") or info.get("width")
+                sh = info.get("src_height") or info.get("height")
+                if sw and sh:
+                    t.aspect = cams.clamp_aspect(sw, sh)
             t.last_ok_wall = time.time()
             t.last_ok_mono = time.monotonic()
             t.live_fresh = True
@@ -923,6 +940,16 @@ class CameraPage:
             t.live_fresh = True
             t.error = None
             t.info_bar.queue_draw()
+        elif ev == "give_up":
+            self._playing.discard(eid)
+            t.playing = False
+            t.live_fresh = False
+            t.started_mono = None
+            t.set_video_state(False, False, keep_last=True)
+            t.view.set_opacity(0.42 if t.powered_off else 1.0)
+            t.update_controls(cw, ch)
+            t.info_bar.queue_draw()
+            self._sync_stale_timer()
         elif ev == "fallback":
             t.set_video_state(False, False, keep_last=True)
             if eid in self._playing:
@@ -979,10 +1006,13 @@ class CameraPage:
                 t.live_fresh = True
                 t.update_controls(cw, ch)
                 t.set_video_state(True, False, paintable=return_paintable, fade=False)
-                self.video.start(keep_eid, t.features, self._on_video_event, max_w=cw, max_h=ch, scale_mode="cover")
+                self.video.start(
+                    keep_eid, t.features, self._on_video_event,
+                    max_w=cw, max_h=ch, scale_mode="cover", stream_type=t.stream_type,
+                )
                 self._sync_stale_timer()
                 return
-        if self.video.active_eid() is not None:
+        if self.video.active_eid() is not None or self.video.pending_eid() is not None:
             self.video.stop(notify=False, reason="close_modal")
         for eid in restore[:1]:
             t = self.tiles[eid]
@@ -994,7 +1024,10 @@ class CameraPage:
             t.started_mono = time.monotonic()
             t.update_controls(cw, ch)
             t.set_video_state(False, True)
-            self.video.start(eid, t.features, self._on_video_event, max_w=cw, max_h=ch, scale_mode="cover")
+            self.video.start(
+                eid, t.features, self._on_video_event,
+                max_w=cw, max_h=ch, scale_mode="cover", stream_type=t.stream_type,
+            )
         self._sync_stale_timer()
 
     def tile_rect(self, eid):
@@ -1034,7 +1067,7 @@ class CameraPage:
             if (eid not in self._probed_once
                     and not t.has_frame
                     and not t.powered_off
-                    and cams.should_probe_hls_frame(n, t.features, busy, ha_state=st_name)):
+                    and cams.should_probe_hls_frame(n, t.features, busy, ha_state=st_name, stream_type=t.stream_type)):
                 self._probed_once.add(eid)
                 cw, ch = self._cell if self._cell[0] > 0 else self._default_cell()
                 self.video.probe_hls_frame(
@@ -1333,22 +1366,26 @@ class CameraModal(home_detail.Card):
         if info.get("state") == "unavailable" and (self._last_state or {}).get("powered_off"):
             self._subscribe(eid)
             return
+        stype = str(info.get("stream_type") or "")
         mw, mh = self._target_video_size()
         if handover_p is not None and self.page.video.active_eid() == eid:
             self.video_active = bool(self.page.video.is_live_fresh(eid))
-            if handover_stats and handover_stats.get("width") and handover_stats.get("height"):
-                self.aspect = cams.clamp_aspect(handover_stats["width"], handover_stats["height"])
-                self._relayout_modal()
-                mw, mh = self._target_video_size()
+            if handover_stats:
+                sw = handover_stats.get("src_width") or handover_stats.get("width")
+                sh = handover_stats.get("src_height") or handover_stats.get("height")
+                if sw and sh:
+                    self.aspect = cams.clamp_aspect(sw, sh)
+                    self._relayout_modal()
+                    mw, mh = self._target_video_size()
             self.view.set_paintable(handover_p, fade=False)
             self.page.video.start(
                 eid, int(info.get("features") or 0), self.page._on_video_event,
-                max_w=mw, max_h=mh, scale_mode="contain",
+                max_w=mw, max_h=mh, scale_mode="contain", stream_type=stype,
             )
             return
         self.page.video.start(
             eid, int(info.get("features") or 0), self.page._on_video_event,
-            max_w=mw, max_h=mh, scale_mode="contain",
+            max_w=mw, max_h=mh, scale_mode="contain", stream_type=stype,
         )
 
     def on_video_before_stop(self, keep_last=True):
@@ -1364,19 +1401,26 @@ class CameraModal(home_detail.Card):
             self.video_active = True
             self.video_fallback = False
             self.page.hub.unsubscribe(self.eid, MODAL_CONSUMER)
-            if info and info.get("width") and info.get("height"):
-                asp = cams.clamp_aspect(info["width"], info["height"])
-                if abs(asp - self.aspect) > 0.01:
-                    self.aspect = asp
-                    self._relayout_modal()
-                    mw, mh = self._target_video_size()
-                    self.page.video.set_output_size(mw, mh, scale_mode="contain")
+            if info:
+                sw = info.get("src_width") or info.get("width")
+                sh = info.get("src_height") or info.get("height")
+                if sw and sh:
+                    asp = cams.clamp_aspect(sw, sh)
+                    if abs(asp - self.aspect) > 0.01:
+                        self.aspect = asp
+                        self._relayout_modal()
+                        mw, mh = self._target_video_size()
+                        self.page.video.set_output_size(mw, mh, scale_mode="contain")
             self.view.set_paintable(paintable, fade=True)
             self._update_header()
         elif ev == "live":
             self.video_active = True
             self._update_header()
-        elif ev == "fallback":
+        elif ev == "retrying":
+            self.video_active = False
+            self.view.clear_paintable(keep_last=True)
+            self._update_header()
+        elif ev in ("fallback", "give_up"):
             self.video_active = False
             self.view.clear_paintable(keep_last=True)
             if not self.video_fallback:

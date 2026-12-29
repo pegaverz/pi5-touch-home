@@ -29,6 +29,7 @@ except Exception:  # pragma: no cover
 CHUNK_BYTES = 64 * 1024
 LOG_THROTTLE_S = 60.0
 POWERED_OFF_RECHECK_S = 10.0
+UNAVAILABLE_TIMEOUT_S = 3.0
 _EXIF_ORIENTATION_TAG = 274
 
 
@@ -346,10 +347,13 @@ class CameraFeedHub:
             self._notify(e, "status")
 
     def set_ha_states(self, state_map):
-        """A Home Assistant entitásállapotok frissítése (pl. „unavailable” észleléséhez)."""
+        """A Home Assistant entitásállapotok frissítése (eltűnés és visszatérés észleléséhez)."""
         if not state_map:
             return
         notify_list = []
+        abort_ev = None
+        abort_conn = None
+        start_gen = None
         with self._cond:
             for eid, st in state_map.items():
                 s = str(st or "")
@@ -357,22 +361,42 @@ class CameraFeedHub:
                 e = self._entries.get(eid)
                 if e is None or e.ha_state == s:
                     continue
+                prev = e.ha_state
                 e.ha_state = s
                 if s == "unavailable":
-                    if e.same_hash_count >= 2:
+                    if (prev and prev != "unavailable") or e.same_hash_count >= 2 or e.error:
                         e.powered_off = True
                         e.live_fresh = False
                         e.stale_same = False
+                        if self._fetching_eid == eid:
+                            abort_ev = self._active_cancel
+                            abort_conn = self._active_conn
                         notify_list.append(e)
                 else:
-                    if e.powered_off:
+                    if prev == "unavailable" or e.powered_off or (e.error and e.once_done):
                         e.powered_off = False
+                        e.error = None
+                        e.failures = 0
                         e.confirm_checked = False
+                        e.once_done = False
+                        e.once_retries = 0
                         e.next_due_mono = 0.0
+                        if e.subs:
+                            if not e.want_live:
+                                self._enqueue_once_locked(eid)
+                            start_gen = start_gen or self._ensure_scheduler_locked()
                         notify_list.append(e)
             self._cond.notify_all()
+        if abort_ev is not None:
+            abort_ev.set()
+        if abort_conn is not None:
+            _abort_conn(abort_conn)
         for e in notify_list:
             self._notify(e, "status")
+        if start_gen is not None:
+            t = threading.Thread(target=self._run_scheduler, args=(start_gen,), name="ha-cam-q", daemon=True)
+            self._sched_thread = t
+            t.start()
 
     def _enqueue_once_locked(self, eid):
         if eid not in self._once_queue and eid != self._fetching_eid:
@@ -639,13 +663,28 @@ class CameraFeedHub:
                 if now >= e.next_due_mono:
                     self._live_idx = (idx + 1) % n
                     return e, True
-        # 2) Sorba állított egyszeri / előre töltő kérések
+        # 2) Sorba állított egyszeri / előre töltő kérések: az elérhető kamerák előbbre kerülnek,
+        # így egy eltűnt (unavailable) kamera soha nem lassítja a többi állóképét
+        deferred = []
+        picked = None
         while self._once_queue:
             eid = self._once_queue.popleft()
             e = self._entries.get(eid)
             if e is None or not e.subs or e.want_live or e.once_done:
                 continue
-            return e, False
+            if e.ha_state == "unavailable":
+                deferred.append((eid, e))
+                continue
+            picked = e
+            break
+        if picked is not None:
+            for deid, _de in deferred:
+                self._once_queue.append(deid)
+            return picked, False
+        if deferred:
+            for deid, _de in deferred[1:]:
+                self._once_queue.append(deid)
+            return deferred[0][1], False
         return None, False
 
     def _wait_time_locked(self, now):
@@ -711,11 +750,12 @@ class CameraFeedHub:
                         if my_gen == self._sched_gen and self._active_cancel is ev:
                             self._active_conn = conn
 
+                req_timeout = min(self._timeout, UNAVAILABLE_TIMEOUT_S) if entry.ha_state == "unavailable" else self._timeout
                 raw, err = self._fetcher(
                     addr, eid, tok,
                     cancel_event=cancel_ev,
                     on_conn=set_conn,
-                    timeout=self._timeout,
+                    timeout=req_timeout,
                     max_bytes=cams.MAX_BYTES,
                 )
 
@@ -807,7 +847,13 @@ class CameraFeedHub:
                         if entry.last_ok_mono is None or (now_mono - entry.last_ok_mono) >= self._stale_s:
                             entry.live_fresh = False
                         if entry.want_live:
+                            if entry.ha_state == "unavailable":
+                                entry.powered_off = True
                             entry.next_due_mono = now_mono + cams.backoff_delay(entry.failures)
+                        elif entry.ha_state == "unavailable":
+                            # Elérhetetlen kamera hibája: azonnal „Nem elérhető”, nem lassítja a sort
+                            entry.powered_off = True
+                            entry.once_done = True
                         elif entry.once_retries < 1:
                             # Hibánál a sor végére kerül, és még egyszer próbálja
                             entry.once_retries += 1

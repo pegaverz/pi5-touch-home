@@ -84,6 +84,7 @@ ddcutil
 mpv
 playerctl
 gstreamer1.0-gtk4        # optional
+gstreamer1.0-libav       # optional
 smartmontools
 stress-ng
 glmark2-es2-wayland
