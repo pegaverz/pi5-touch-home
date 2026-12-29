@@ -1693,9 +1693,15 @@ class NavigationController:
             ((fg or {}).get("package") or app_key.split(":", 1)[1])
             if app_key.startswith("android:") else ""
         )
+        if app_key.startswith("android:") and not pth_android.valid_package(close_pkg):
+            close_pkg = pth_android.read_running_state()[0]
         hdr = getattr(self.app, "android_header", None)
         if close_pkg and hdr is not None and hasattr(hdr, "mark_closed"):
             hdr.mark_closed(close_pkg)
+        close_ticket = (
+            pth_android.begin_close_app(close_pkg, keep_hidden=True)
+            if app_key.startswith("android:") and pth_android.valid_package(close_pkg) else None
+        )
 
         def _covered():
             if getattr(self.app, "android_header", None) is not None:
@@ -1720,12 +1726,14 @@ class NavigationController:
                 pth_pairs.remove_pair(active_pair["id"])
                 pth_pairs.request_splitter_detach(wait_s=0.35, pair_id=active_pair["id"])
             if app_key.startswith("android:"):
-                pkg = close_pkg or (fg or {}).get("package") or app_key.split(":", 1)[1]
-                if going_launcher:
-                    pth_toplevels.minimize_all_app_windows()
-                if pth_android.valid_package(pkg):
-                    pth_android.close_app(pkg, keep_hidden=True, wait=False)
+                if close_ticket is not None:
+                    if not pth_android.is_close_superseded(close_ticket):
+                        if going_launcher and not pth_android.is_any_opened_since(close_ticket):
+                            pth_toplevels.minimize_all_app_windows()
+                        pth_android.close_app(close_pkg, keep_hidden=True, wait=False, ticket=close_ticket)
                 else:
+                    if going_launcher:
+                        pth_toplevels.minimize_all_app_windows()
                     pth_android.close_active()
             elif w_fg is not None:
                 pth_toplevels.close_window(w_fg)

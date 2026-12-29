@@ -126,6 +126,43 @@ def tile_rank(tile, cfg, app_id, android_active_pkg=None, loose=False):
     return None
 
 
+def filter_android_toplevels(toplevels, open_packages=None):
+    """Kiszűri a már bezárt Android-appok hátramaradt Wayland-felületeit az egységes `open_packages` alapján.
+
+    Ha `open_packages` None, nem szűr (régi hívók / tesztek kompatibilitása).
+    Ha gyűjtemény (akár üres), csak a benne lévő Android-csomagok maradnak futónak; ha van élő
+    Waydroid-felület, az egyablakos módban háttérben futó nyitott csomagok is bekerülnek.
+    """
+    if open_packages is None:
+        return list(toplevels or ())
+    open_set = {str(p or "").strip().lower() for p in open_packages if str(p or "").strip()}
+    out = []
+    seen_android = set()
+    has_android_surface = False
+    for aid, title in toplevels or ():
+        la = str(aid or "").strip().lower()
+        if la == "waydroid":
+            has_android_surface = True
+            if open_set:
+                out.append((aid, title))
+        elif la.startswith("waydroid."):
+            has_android_surface = True
+            pkg = la.split(".", 1)[1].strip()
+            if pkg in open_set:
+                seen_android.add(pkg)
+                out.append((aid, title))
+        else:
+            out.append((aid, title))
+    if has_android_surface:
+        for p in open_packages:
+            ps = str(p or "").strip()
+            pl = ps.lower()
+            if pl and pl not in seen_android:
+                seen_android.add(pl)
+                out.append((f"waydroid.{ps}", ps))
+    return out
+
+
 def best_ranks(tiles, cfg, toplevels, android_active_pkg=None):
     """Ablakonként a csempék legpontosabb egyezése (`is_tile_running`, `best`)."""
     out = {}

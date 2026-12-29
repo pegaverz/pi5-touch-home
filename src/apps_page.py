@@ -577,7 +577,9 @@ class AppsPage:
         wins = getattr(self.app, "_toplevel_monitor_wins", None)
         if isinstance(wins, list):
             self.app._toplevels = [(str(w.get("app_id") or ""), str(w.get("title") or "")) for w in wins]
-            self.app._android_active_pkg = (pth_android.get_runtime_state() or {}).get("package")
+            apkg, open_pkgs = pth_android.read_running_state()
+            self.app._android_active_pkg = apkg or None
+            self.app._android_open_pkgs = open_pkgs
         self.app.apply_running_states(animate=False)
 
     # ------------------------------------------------------------ az appok

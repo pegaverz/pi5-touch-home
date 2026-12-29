@@ -57,10 +57,40 @@ _RECENT_CLOSE_RETRY_WINDOW_S = 4.0
 # Bezárás és megnyitás versenye (a Kezdőlap folyamatán belül): mindig a később kért megnyitás nyer
 _OPENS = itertools.count(1)
 _OPENED = {"": 0}               # csomag -> a legutóbbi megnyitás sorszáma; "" = bármelyik app
+_OPEN_LOCK = threading.Lock()
 _CLOSE_LOCK = threading.Lock()
 _LAUNCH_LOCK = threading.Lock()  # egyszerre egy bezárás: az alvó Androidot csak az első ébreszti
 _closing_pkg = ""
 WAKE_CLOSE_MAINT_S = 5.0        # bezárásért ébresztve a karbantartás várjon: a többi bezárás elől fogná a zárat
+_STATE_LISTENERS = []
+_STATE_LISTENERS_LOCK = threading.Lock()
+
+
+def add_open_packages_listener(fn):
+    """Feliratkozás a nyitott Android-csomagok változására (azonnali frissítéshez)."""
+    if not callable(fn):
+        return
+    with _STATE_LISTENERS_LOCK:
+        if fn not in _STATE_LISTENERS:
+            _STATE_LISTENERS.append(fn)
+
+
+def remove_open_packages_listener(fn):
+    with _STATE_LISTENERS_LOCK:
+        try:
+            _STATE_LISTENERS.remove(fn)
+        except ValueError:
+            pass
+
+
+def _notify_open_packages_changed():
+    with _STATE_LISTENERS_LOCK:
+        cbs = list(_STATE_LISTENERS)
+    for fn in cbs:
+        try:
+            fn()
+        except Exception as e:
+            pth_event_log.log_event("android", "listener_err", "android", ok=False, err=str(e))
 
 # Takarításnál letiltandó alapértelmezett rendszerappok (pm disable-user --user 0).
 # A Play Áruház, Google Play szolgáltatások (gms, gsf), WebView, Beállítások és Fájlok megmarad.
@@ -925,6 +955,33 @@ def set_runtime_state(pkg, mode, width=None, height=None, home_dir=None, open_pa
         _set_runtime_state_unlocked(
             pkg, mode, width=width, height=height, home_dir=home_dir, open_packages=open_packages,
         )
+    _notify_open_packages_changed()
+
+
+def parse_running_state(rt):
+    """Egységes futó Android-állapot: `(active_pkg, open_packages)`.
+
+    `open_packages` mindig lista: üres lista esetén egyetlen Android-app sem számít futónak
+    (a hátramaradt Waydroid Wayland-felület halott vagy épp bezáródó szellemablak).
+    """
+    st = rt if isinstance(rt, dict) else {}
+    cur = str(st.get("package") or "").strip()
+    raw = st.get("open_packages")
+    pkgs = []
+    if isinstance(raw, list):
+        for p in raw:
+            ps = str(p or "").strip()
+            if valid_package(ps) and ps not in pkgs:
+                pkgs.append(ps)
+    elif valid_package(cur):
+        pkgs.append(cur)
+    active = cur if (valid_package(cur) and cur in pkgs) else (pkgs[0] if pkgs else "")
+    return active, pkgs
+
+
+def read_running_state(home_dir=None):
+    """A futó Android-appok egységes állapota: `(active_pkg, open_packages)`."""
+    return parse_running_state(get_runtime_state(home_dir))
 
 
 def _get_open_packages_unlocked(home_dir=None):
@@ -956,7 +1013,8 @@ def record_open_package(pkg, home_dir=None):
         pkgs = [p for p in _get_open_packages_unlocked(home_dir) if p != pkg]
         pkgs.insert(0, pkg)
         _set_runtime_state_unlocked(pkg, "landscape", home_dir=home_dir, open_packages=pkgs)
-        return pkgs
+    _notify_open_packages_changed()
+    return pkgs
 
 
 def _restore_open_package(pkg, home_dir=None, as_front=False):
@@ -971,7 +1029,8 @@ def _restore_open_package(pkg, home_dir=None, as_front=False):
         else:
             pkgs.append(pkg)
         _set_runtime_state_unlocked(pkgs[0], "landscape", home_dir=home_dir, open_packages=pkgs)
-        return pkgs
+    _notify_open_packages_changed()
+    return pkgs
 
 
 def remove_open_package(pkg, home_dir=None):
@@ -983,7 +1042,8 @@ def remove_open_package(pkg, home_dir=None):
             _set_runtime_state_unlocked(pkgs[0], "landscape", home_dir=home_dir, open_packages=pkgs)
         else:
             _clear_runtime_state_unlocked(home_dir)
-        return pkgs
+    _notify_open_packages_changed()
+    return pkgs
 
 
 def expected_dimensions(mode=None, home_dir=None, settings_path=None):
@@ -1002,6 +1062,7 @@ def _clear_runtime_state_unlocked(home_dir=None):
 def clear_runtime_state(home_dir=None):
     with _runtime_state_lock(home_dir):
         _clear_runtime_state_unlocked(home_dir)
+    _notify_open_packages_changed()
 
 
 def touch_runtime_state(home_dir=None):
@@ -1429,15 +1490,104 @@ def top_android_package():
     return val[-1].strip() if val else "none"
 
 
+def mark_opening(pkg):
+    """Nem blokkoló jelzés a főszálról: a csomagot most nyitják meg, a korábbi bezárás kimarad."""
+    p = str(pkg or "").strip()
+    if not p:
+        return 0
+    with _OPEN_LOCK:
+        seq = next(_OPENS)
+        _OPENED[""] = _OPENED[p] = seq
+        return seq
+
+
 def note_opening(pkg):
     """A megnyitás ELSŐ lépése: a korábban kért, még hátralévő bezárás kimarad, a már futót megvárja."""
-    _OPENED[""] = _OPENED[pkg] = next(_OPENS)
-    if _closing_pkg == pkg:
+    p = str(pkg or "").strip()
+    mark_opening(p)
+    if _closing_pkg == p:
         with _CLOSE_LOCK:
             pass
 
 
-def close_app(pkg, home_dir=None, keep_hidden=True, wait=True):
+def _opened_snapshot(pkg):
+    with _OPEN_LOCK:
+        return _OPENED.get(pkg, 0), _OPENED[""]
+
+
+def is_close_superseded(ticket):
+    """Igaz, ha a bezárás kérése óta ugyanezt az appot már újra megnyitották."""
+    if not isinstance(ticket, dict):
+        return False
+    pkg = ticket.get("pkg") or ""
+    opened = ticket.get("opened") or (0, 0)
+    with _OPEN_LOCK:
+        return _OPENED.get(pkg, 0) != opened[0]
+
+
+def is_any_opened_since(ticket):
+    """Igaz, ha a bezárás kérése óta bármilyen Android-appot megnyitottak."""
+    if not isinstance(ticket, dict):
+        return False
+    opened = ticket.get("opened") or (0, 0)
+    with _OPEN_LOCK:
+        return _OPENED[""] != opened[1]
+
+
+def begin_close_app(pkg, home_dir=None, keep_hidden=True):
+    """A bezárás azonnali, nem blokkoló része: kiveszi a csomagot a futók közül és szól a felületnek.
+
+    Visszaadja a háttérben befejezendő művelet jegyét (`finish_close_app`), vagy None-t hibás csomagnál.
+    """
+    pkg = str(pkg or "").strip()
+    if not valid_package(pkg):
+        return None
+    opened = _opened_snapshot(pkg)
+    started_at = time.monotonic()
+    was_open = pkg in get_open_packages(home_dir=home_dir)
+    try:
+        import window_thumbs as pth_thumbs
+        pth_thumbs.delete_thumb(pth_thumbs.thumb_key(android_pkg=pkg))
+    except Exception:  # noqa: S110  # opcionális bélyegkép-takarítás bezáráskor
+        pass
+    _clear_live_package(pkg)
+    rem = remove_open_package(pkg, home_dir=home_dir)
+    pth_event_log.log_event("app", "close", "android", kind="android", pkg=pkg, remaining=len(rem), keep_hidden=bool(keep_hidden))
+    return {
+        "pkg": pkg,
+        "opened": opened,
+        "rem": rem,
+        "was_open": was_open,
+        "started_at": started_at,
+        "home_dir": home_dir,
+    }
+
+
+def finish_close_app(ticket, keep_hidden=True, wait=True):
+    """A bezárás Wayland- és Android-oldali befejezése egy korábbi `begin_close_app` jegyhez."""
+    if not isinstance(ticket, dict):
+        return False
+    if is_close_superseded(ticket):
+        pth_event_log.log_event("app", "close_skipped", "android", kind="android", pkg=ticket.get("pkg") or "", reason="reopened")
+        return True
+    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
+        return True
+    st = _fast_container_state()
+    if st not in ("running", "frozen"):
+        return True
+    if keep_hidden and not is_any_opened_since(ticket):
+        _minimize_android(ticket["pkg"])
+    args = (
+        ticket["pkg"], ticket["opened"], ticket["rem"], keep_hidden,
+        ticket["home_dir"], ticket["was_open"], ticket["started_at"],
+    )
+    if not wait:
+        threading.Thread(target=_close_running, args=args, daemon=True).start()
+        return True
+    return _close_running(*args)
+
+
+def close_app(pkg, home_dir=None, keep_hidden=True, wait=True, ticket=None):
     """Bezár egy konkrét Android alkalmazást (csak azt az egyet, a többi futva marad).
 
     `keep_hidden=True` (alapértelmezett): ha marad más nyitott Android-app, NEM hozza
@@ -1449,40 +1599,16 @@ def close_app(pkg, home_dir=None, keep_hidden=True, wait=True):
     Waydroid ott hagyja a leállított app halott ablakát (lerakva): azt az app újranyitásakor a
     fullscreen_watch.py zárja be. Itt nem lehet, mert attól a másik app ablaka jönne elő.
 
-    Alvó Androidnál az ablak azonnal lekerül, aztán az Android felébred, bezárja az appot, és az
-    alvásfigyelő a szokásos tétlenség után altatja vissza. `wait=False`: ezt a hívó nem várja meg.
+    Alvó Androidnál a futásjel azonnal eltűnik, az ablak lekerül, aztán az Android felébred,
+    bezárja az appot, és az alvásfigyelő a szokásos tétlenség után altatja vissza.
+    `wait=False`: az Android-oldali bezárás háttérszálon fut, a hívó nem vár rá.
     Álló Android bezárásért nem indul el.
     """
-    pkg = str(pkg or "").strip()
-    if not valid_package(pkg):
+    if ticket is None:
+        ticket = begin_close_app(pkg, home_dir=home_dir, keep_hidden=keep_hidden)
+    if ticket is None:
         return False
-    opened = (_OPENED.get(pkg, 0), _OPENED[""])
-    started_at = time.monotonic()
-    was_open = pkg in get_open_packages(home_dir=home_dir)
-    try:
-        import window_thumbs as pth_thumbs
-        pth_thumbs.delete_thumb(pth_thumbs.thumb_key(android_pkg=pkg))
-    except Exception:  # noqa: S110  # opcionális bélyegkép-takarítás bezáráskor
-        pass
-    _clear_live_package(pkg)
-    rem = remove_open_package(pkg, home_dir=home_dir)
-    pth_event_log.log_event("app", "close", "android", kind="android", pkg=pkg, remaining=len(rem), keep_hidden=bool(keep_hidden))
-    if os.environ.get("PTH_TEST") or not os.path.isfile(ROOT_HELPER):
-        return True
-    st = _fast_container_state()
-    if st in ("running", "frozen"):
-        if keep_hidden:
-            _minimize_android(pkg)
-        if not wait:
-            threading.Thread(
-                target=_close_running,
-                args=(pkg, opened, rem, keep_hidden, home_dir, was_open, started_at),
-                daemon=True,
-            ).start()
-            return True
-    else:
-        return True
-    return _close_running(pkg, opened, rem, keep_hidden, home_dir, was_open=was_open, started_at=started_at)
+    return finish_close_app(ticket, keep_hidden=keep_hidden, wait=wait)
 
 
 def _clear_live_package(pkg=""):
@@ -1516,8 +1642,16 @@ def _close_running(pkg, opened, rem, keep_hidden, home_dir=None, was_open=True, 
     """A bezárás Androidot igénylő része; `opened`: a megnyitások állása a bezárás kérésekor."""
     global _LAST_CLOSE_TS, _closing_pkg
 
+    def _pkg_reopened():
+        with _OPEN_LOCK:
+            return _OPENED.get(pkg, 0) != opened[0]
+
+    def _replaced():
+        with _OPEN_LOCK:
+            return _OPENED[""] != opened[1]     # közben Android-app nyílt: az ablaka nem kerülhet le
+
     def _maybe_restore():
-        if not was_open or _OPENED.get(pkg, 0) != opened[0]:
+        if not was_open or _pkg_reopened():
             return
         if started_at > 0.0 and _LAST_SESSION_STOP_TS >= started_at:
             return
@@ -1525,7 +1659,7 @@ def _close_running(pkg, opened, rem, keep_hidden, home_dir=None, was_open=True, 
             return
         now_pkgs = get_open_packages(home_dir=home_dir)
         same_front = (not now_pkgs) or (bool(rem) and now_pkgs[0] == rem[0])
-        _restore_open_package(pkg, home_dir=home_dir, as_front=(_OPENED[""] == opened[1] and same_front))
+        _restore_open_package(pkg, home_dir=home_dir, as_front=(not _replaced() and same_front))
 
     woke = False
     with _CLOSE_LOCK:
@@ -1537,7 +1671,7 @@ def _close_running(pkg, opened, rem, keep_hidden, home_dir=None, was_open=True, 
                 if not woke:
                     _maybe_restore()
                     return False
-            if _OPENED.get(pkg, 0) != opened[0]:
+            if _pkg_reopened():
                 pth_event_log.log_event("app", "close_skipped", "android", kind="android", pkg=pkg, reason="reopened")
                 return True
             _LAST_CLOSE_TS = time.monotonic()
@@ -1551,9 +1685,6 @@ def _close_running(pkg, opened, rem, keep_hidden, home_dir=None, was_open=True, 
             _closing_pkg = ""
             if woke:
                 _spawn_wake_maintenance(delay_s=WAKE_CLOSE_MAINT_S)
-
-    def _replaced():
-        return _OPENED[""] != opened[1]     # közben Android-app nyílt: az ablaka nem kerülhet le
 
     if rem:
         if not keep_hidden:

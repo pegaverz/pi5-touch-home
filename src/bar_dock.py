@@ -16,6 +16,7 @@ import threading
 import time
 import uuid
 
+import android as pth_android
 import bar_layout as pth_layout
 import bar_link as pth_link
 import event_log as pth_event_log
@@ -29,7 +30,6 @@ try:
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
-    import android as pth_android  # noqa: E402
     import design as pth_design  # noqa: E402
     import ds as pth_ds  # noqa: E402
     import tiles as pth_tiles  # noqa: E402
@@ -39,7 +39,7 @@ try:
     except Exception:
         LS = None
 except Exception:  # pragma: no cover - unit tesztek GTK nélkül
-    Gdk = Gio = GLib = Gtk = LS = pth_android = pth_design = pth_ds = pth_tiles = None
+    Gdk = Gio = GLib = Gtk = LS = pth_design = pth_ds = pth_tiles = None
 
 AGAIN_S = 0.6           # ugyanarra az ikonra ennyin belül a második koppintás ugyanaz a mozdulat
 ARMED_MS = 60           # ennyit vár a koppintás az érintésolvasó jelzésére, hogy a kész képpel indulhasson
@@ -79,12 +79,15 @@ def resolve_place(wanted, linked, mode, was):
     return True if linked else False if mode == "waybar" else was
 
 
-def states(tiles, cfg, wins, front, android_pkg=""):
+def states(tiles, cfg, wins, front, android_pkg="", open_pkgs=None):
     """Csempénként 0, 1 (fut) vagy 2 (elöl van). `front`: az elöl lévő ablakok (osztott nézetben kettő)."""
     def named(ws):
         return [(str(w.get("app_id") or ""), str(w.get("title") or "")) for w in ws]
-    apps = named(w for w in wins if not pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title")))
-    top = named(front)
+    apps = pth_running.filter_android_toplevels(
+        named(w for w in wins if not pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title"))),
+        open_pkgs,
+    )
+    top = pth_running.filter_android_toplevels(named(front), open_pkgs)
     best = pth_running.best_ranks(tiles, cfg, [*apps, *top], android_pkg)
     return [2 if pth_running.is_tile_running(t, cfg, top, android_active_pkg=android_pkg, demo_tokens=(), best=best) else
             int(pth_running.is_tile_running(t, cfg, apps, android_active_pkg=android_pkg, best=best)) for t in tiles]
@@ -414,16 +417,8 @@ class Dock:
 
     def _read_android_runtime(self, wins):
         if pth_android is None or not any(pth_toplevels.is_android_app_id(w.get("app_id")) for w in wins):
-            return "", None
-        rt = pth_android.get_runtime_state() or {}
-        pkg = str(rt.get("package") or "").strip()
-        if isinstance(rt.get("open_packages"), list):
-            open_pkgs = [str(p).strip() for p in rt["open_packages"] if pth_settings.valid_package(str(p or "").strip())]
-        elif not rt:
-            open_pkgs = []
-        else:
-            open_pkgs = None
-        return pkg, open_pkgs
+            return "", []
+        return pth_android.read_running_state()
 
     def _resolve_desktop(self, app_id):
         aid = str(app_id or "").strip()
@@ -586,7 +581,7 @@ class Dock:
         dock_msg = {"keys": [t.key for t in all_tiles], "px": px, "sig": sig}
         if self.extra or not self.tiles:
             dock_msg["pinned"] = len(self.tiles)
-        self.app.bar.tell(dock=dock_msg, run=self._states(wins, front, pkg), busy=self._busy())
+        self.app.bar.tell(dock=dock_msg, run=self._states(wins, front, pkg, open_pkgs), busy=self._busy())
 
     def on_layout_changed(self):
         """Elrendezés-, méret- vagy Gombok/Gesztusok váltáskor újraszámolja a kitűzetlen helyeket."""
@@ -620,15 +615,14 @@ class Dock:
             return [front]
         return [w for w in wins if pth_pairs.pair_matches_window(pair, w) is not None] or [front]
 
-    def _states(self, wins=None, front=None, pkg=None):
+    def _states(self, wins=None, front=None, pkg=None, open_pkgs=None):
         if wins is None:
             wins = getattr(self.app, "_toplevel_monitor_wins", None) or []
         if front is None:
             front = self.front_windows(wins)
-        if pkg is None:
-            pkg = str((pth_android.get_runtime_state() or {}).get("package") or "") if (
-                pth_android is not None and any(pth_toplevels.is_android_app_id(w.get("app_id")) for w in wins)) else ""
-        pinned_st = states([t.cfg for t in self.tiles.values()], self.m.SETTINGS, wins, front, pkg)
+        if pkg is None or open_pkgs is None:
+            pkg, open_pkgs = self._read_android_runtime(wins)
+        pinned_st = states([t.cfg for t in self.tiles.values()], self.m.SETTINGS, wins, front, pkg, open_pkgs=open_pkgs)
         extra_st = [2 if (t.item or {}).get("front") else 1 for t in self.extra.values()]
         return pinned_st + extra_st
 
@@ -649,7 +643,7 @@ class Dock:
         for it in extra_items:
             self.extra[it["key"]].item = it
         if self._sig is not None:
-            self.app.bar.tell(run=self._states(wins, front, pkg))
+            self.app.bar.tell(run=self._states(wins, front, pkg, open_pkgs))
 
     def _busy(self):
         return next((t.key for t in (*self.tiles.values(), *self.extra.values()) if t.has_css_class("launching")), "")
@@ -758,9 +752,9 @@ class Dock:
                 switcher.close(notify_nav=False, immediate=True)
 
     def _state_of(self, tile, wins):
-        pkg = str((pth_android.get_runtime_state() or {}).get("package") or "")
+        pkg, open_pkgs = self._read_android_runtime(wins)
         tiles = list(self.tiles.values())           # a többivel együtt: egy hasonló nevű app ablaka ne számítson az övének
-        return states([t.cfg for t in tiles], self.m.SETTINGS, wins, self.front_windows(wins), pkg)[tiles.index(tile)]
+        return states([t.cfg for t in tiles], self.m.SETTINGS, wins, self.front_windows(wins), pkg, open_pkgs=open_pkgs)[tiles.index(tile)]
 
     @staticmethod
     def _after_panels(panels, fn):
@@ -928,15 +922,16 @@ class Dock:
             cur = next((it for it in live_items if it["key"] == tile.key), None)
             if cur is not None and cur.get("front") and getattr(self.app, "nav", None) is not None:
                 self.app.nav.close_active(source="bar")
-                if GLib is not None:
-                    GLib.idle_add(lambda: (self.tell_running(), False)[1])
             else:
-                def work_android(p=pkg):
-                    if pth_android is not None:
-                        pth_android.close_app(p, keep_hidden=True, wait=False)
-                    if GLib is not None:
-                        GLib.idle_add(lambda: (self.tell_running(), False)[1])
-                threading.Thread(target=work_android, name="bar-close-android", daemon=True).start()
+                ticket = pth_android.begin_close_app(pkg, keep_hidden=True)
+                if ticket is not None:
+                    threading.Thread(
+                        target=pth_android.finish_close_app,
+                        args=(ticket,),
+                        kwargs={"keep_hidden": True, "wait": False},
+                        name="bar-close-android",
+                        daemon=True,
+                    ).start()
             return
         canon = canonical_app_id(item.get("app_id"))
         targets = [w for w in wins if not _is_bar_ignored(w.get("app_id"), w.get("title"))

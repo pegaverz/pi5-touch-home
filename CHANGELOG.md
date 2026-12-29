@@ -15,6 +15,7 @@
 - **Kézi ventilátor és ablakkezelés:** a ventilátor-parancsok sorrendje biztosított, az automatikus visszaállás minden helyzetben érvényesül, az ablakparancsok nem tévesztenek célt, a szélső csíkok és a belső kapcsolatok hibából is helyreállnak, a billentyűzet zárása pedig nem akadhat be.
 - **Kevesebb felesleges munka:** csukott gyorspanel mellett nem töltődik borítókép, a percenkénti átszínezés csak valódi téma-, szín- vagy méretváltáskor fut, a megszakított Appváltó-mozgás azonnal elengedi a képét, és kikerült a használaton kívüli kód.
 - **Ablakmozgás, Android-fejléc és billentyűzet:** teljes képernyőből kilépve a képkivágás mind a négy oldalon vág (üres téglalapnál azonnali váltás), Android-app bezárásakor a fejléc azonnal eltűnik vagy az előkerülő appot mutatja, gyors nyit-zárnál a billentyűzet parancsai sorrendben hajtódnak végre, a sáv érintésolvasója pedig ismétlődő hibánál sem pörög.
+- **Android-app azonnali eltűnése bezáráskor:** a bezárás kérésekor az app azonnal kikerül az egységes futóállapotból a sávon, az Összes appban, a Kezdőlapon és az Appváltóban is; késő ablakesemény nem hozza vissza, sikertelen bezárásnál visszakerül, bezárás közbeni újranyitásnál pedig nyitva marad.
 
 ---
 

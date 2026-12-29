@@ -319,15 +319,10 @@ def collect_switcher_snapshot(cfg, list_windows_fn=None, proc_root="/proc",
     active_pkg = ""
     open_pkgs = None
     if any(pth_toplevels.is_android_app_id(w.get("app_id")) for w in wins):
-        rt_fn = runtime_state_fn or pth_android.get_runtime_state
-        rt = rt_fn() or {}
-        active_pkg = str(rt.get("package") or "").strip()
-        if isinstance(rt.get("open_packages"), list):
-            open_pkgs = [str(p).strip() for p in rt["open_packages"] if pth_android.valid_package(p)]
-        elif not rt:
-            # Üres android-window.json = minden Android app be lett zárva;
-            # ne jelenjen meg hátramaradt Wayland szellem-ablak.
-            open_pkgs = []
+        if runtime_state_fn is not None:
+            active_pkg, open_pkgs = pth_android.parse_running_state(runtime_state_fn())
+        else:
+            active_pkg, open_pkgs = pth_android.read_running_state()
     entries = build_window_entries(wins, cfg, android_active_pkg=active_pkg, android_open_pkgs=open_pkgs)
     needs_proc = any(
         (e.get("app_id") or "").strip()
@@ -1107,6 +1102,7 @@ class AppSwitcher:
         if adj is not None:
             adj.set_value(0.0)
         self._shown_windows = [w for e in cards for w in entry_windows(e)]
+        self._shown_android_pkgs = {str(e.get("android_pkg") or "").strip() for e in cards if e.get("android_pkg")}
         if n == 0 and self._had_cards:
             self._close_empty()
             return False
@@ -1485,24 +1481,40 @@ class AppSwitcher:
         self._load_gen += 1
         gen = self._load_gen
         self._shown_windows = []
+        self._shown_android_pkgs = set()
         card = self.plate.get_first_child()
         while card is not None:
             card.set_sensitive(False)
             card.add_css_class("is-closing")
             card = card.get_next_sibling()
+        # Azonnal kikerül minden nyitott Android-app a közös futóállapotból (a háttérszál előtt)
+        pre_pkgs = list(pth_android.get_open_packages())
+        if loading is not None and loading.get("android_pkg"):
+            lpkg = str(loading["android_pkg"]).strip()
+            if lpkg and lpkg not in pre_pkgs:
+                pre_pkgs.append(lpkg)
+        hdr = getattr(self.app, "android_header", None)
+        pre_tickets = {}
+        for p in pre_pkgs:
+            if hdr is not None and hasattr(hdr, "mark_closed"):
+                hdr.mark_closed(p)
+            t = pth_android.begin_close_app(p, keep_hidden=True)
+            if t is not None:
+                pre_tickets[p] = t
 
         def work():
             _ram, entries = collect_switcher_snapshot(cfg_snap)
             pth_pairs.clear_all(delete_thumbs=True)
             pth_pairs.request_splitter_detach(wait_s=0.35)
+            for t in pre_tickets.values():
+                pth_android.finish_close_app(t, keep_hidden=True, wait=False)
             for e in entries:
                 pkg = str(e.get("android_pkg") or "").strip()
                 if pkg:
-                    pth_android.close_app(pkg, keep_hidden=True, wait=False)
+                    if pkg not in pre_tickets:
+                        pth_android.close_app(pkg, keep_hidden=True, wait=False)
                 else:
                     pth_toplevels.close_window(e)
-            if loading is not None and loading.get("android_pkg"):
-                pth_android.close_app(str(loading["android_pkg"]), keep_hidden=True, wait=False)
             time.sleep(0.2)
             self._finish_closing(gen, cfg_snap, [w for e in entries for w in entry_windows(e)])
 
@@ -1712,16 +1724,15 @@ class AppSwitcher:
         hdr = getattr(self.app, "android_header", None)
         if pkg_top and hdr is not None and hasattr(hdr, "mark_closed"):
             hdr.mark_closed(pkg_top)
+        close_ticket = pth_android.begin_close_app(pkg_top, keep_hidden=True) if pkg_top else None
+        if pkg_top and hasattr(self, "_shown_android_pkgs"):
+            self._shown_android_pkgs.discard(pkg_top)
         if was_front and hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.commit_home_underneath(reason="switcher_close_front")
 
         def work():
-            pkg = str(entry.get("android_pkg") or "").strip()
-            if pkg:
-                pth_android.close_app(pkg, keep_hidden=True, wait=False)
-                dock = getattr(self.app, "dock", None)
-                if dock is not None and GLib is not None:
-                    GLib.idle_add(lambda d=dock: (d.tell_running(), False)[1])
+            if close_ticket is not None:
+                pth_android.finish_close_app(close_ticket, keep_hidden=True, wait=False)
             elif entry.get("id") is not None or not entry.get("synthetic_loading"):
                 pth_toplevels.close_window(entry)
             rem_s = min_wait_s - (time.monotonic() - t0)
@@ -1745,6 +1756,14 @@ class AppSwitcher:
         if not self.visible:
             return
         self._populate()
+
+    def on_android_state_changed(self, open_pkgs):
+        """Ha sikertelen bezárás után visszakerült egy Android-app nyitott Appváltó mellett, frissítjük."""
+        if not self.visible:
+            return
+        shown = getattr(self, "_shown_android_pkgs", set())
+        if any(p not in shown for p in (open_pkgs or ())):
+            self._populate()
 
     def _clear_suspend_timer(self):
         tid = getattr(self, "_suspend_tid", 0)

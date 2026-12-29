@@ -1565,6 +1565,7 @@ class Launcher(Gtk.Application):
     def do_shutdown(self):
         # Kilépéskor minden háttérfigyelőt, futtatót és gyermekfolyamatot tisztán leállítunk
         for fn in (
+            lambda: pth_android.remove_open_packages_listener(self._on_android_running_changed),
             lambda: self._stop_toplevel_monitor(),
             lambda: getattr(self, "audio_monitor", None) and self.audio_monitor.stop(timeout=0.5),
             lambda: getattr(self, "android_sleep", None) and self.android_sleep.stop(timeout=0.5),
@@ -2017,6 +2018,7 @@ class Launcher(Gtk.Application):
                 self.android_sleep.start()
             self._watch_osk_dbus()
             self._start_toplevel_monitor()
+            pth_android.add_open_packages_listener(self._on_android_running_changed)
             if self.photo_frame is not None:
                 self.photo_frame.start_watching()
             if self.live_home is not None:
@@ -2907,6 +2909,8 @@ class Launcher(Gtk.Application):
                 package=pkg,
                 source=source,
             )
+        # Bezárás közbeni azonnali újranyitásnál a régi bezárás már ne léphessen életbe
+        pth_android.mark_opening(pkg)
 
         # Előző, másik appra irányuló indítás tiszta leváltása (háttérben betölthet, nem ugrik elő)
         if isinstance(cur_state, dict):
@@ -3913,6 +3917,9 @@ class Launcher(Gtk.Application):
         if self.live_home is not None:
             self.live_home.scenes.forget(wins)
         self.dock.tell_running()
+        self._toplevels = [(str(w.get("app_id") or ""), str(w.get("title") or "")) for w in wins]
+        if not self.dock.on or (getattr(self, "apps_page", None) is not None and self.apps_page._live):
+            self.apply_running_states()
         self._labwc_reload_check()
         if self.home_board is not None:
             self.home_board.check()
@@ -5319,9 +5326,32 @@ class Launcher(Gtk.Application):
         if self.home_board is not None:
             self.home_board.touch(self.dock_wrap)
 
+    def _on_android_running_changed(self):
+        """A futó Android-appok listája megváltozott (bezárás, megnyitás, sikertelen bezárás visszaállítása)."""
+        if threading.current_thread() is threading.main_thread():
+            self._sync_android_running_ui()
+        else:
+            GLib.idle_add(self._sync_android_running_ui)
+
+    def _sync_android_running_ui(self):
+        apkg, open_pkgs = pth_android.read_running_state()
+        self._android_active_pkg = apkg or None
+        self._android_open_pkgs = open_pkgs
+        if isinstance(self._toplevel_monitor_wins, list):
+            self._toplevels = [(str(w.get("app_id") or ""), str(w.get("title") or "")) for w in self._toplevel_monitor_wins]
+        if getattr(self, "dock", None) is not None:
+            self.dock.tell_running()
+        self.apply_running_states()
+        if getattr(self, "app_switcher", None) is not None and self.app_switcher.is_visible():
+            self.app_switcher.on_android_state_changed(open_pkgs)
+        return False
+
     def apply_running_states(self, animate=True):
-        toplevels = getattr(self, "_toplevels", ())
-        apkg = getattr(self, "_android_active_pkg", None)
+        raw_toplevels = getattr(self, "_toplevels", ())
+        apkg, open_pkgs = pth_android.read_running_state()
+        self._android_active_pkg = apkg or None
+        self._android_open_pkgs = open_pkgs
+        toplevels = pth_running_apps.filter_android_toplevels(raw_toplevels, open_pkgs)
         demo = pth_running_apps.demo_running_tokens()
         animate = animate and bool((SETTINGS.get("display") or {}).get("animations", True))
         buttons = getattr(self, "dock_buttons", ())
@@ -5348,7 +5378,9 @@ class Launcher(Gtk.Application):
 
         def done(rc, out, _err):
             self._toplevels = pth_running_apps.parse_toplevels(out) if rc == 0 else []
-            self._android_active_pkg = (pth_android.get_runtime_state() or {}).get("package")
+            apkg, open_pkgs = pth_android.read_running_state()
+            self._android_active_pkg = apkg or None
+            self._android_open_pkgs = open_pkgs
             self.apply_running_states()
 
         run_async(["wlrctl", "toplevel", "list"], done, 2)
