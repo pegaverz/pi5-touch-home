@@ -1477,6 +1477,9 @@ class Launcher(Gtk.Application):
         self.home_panel = None            # az Otthon gomb és ablak (home_panel.py), csak kulcs mellett
         self.nav_mode = pth_nav_mode.NavMode(self)
         self.bar = pth_bar_link.BarHost(self, self._on_bar, self._on_bar_layout, self._on_bar_strip)
+        self._bar_status = {}
+        self.bar.on_status = self._on_bar_status
+        self.bar.on_status_down = self._on_bar_status_down
         self._press_reset_roots = set()   # érintés: lenyomás-állapot törlése (lásd lent)
         self._press_releases = 0
         self.dyn = None
@@ -2364,7 +2367,7 @@ class Launcher(Gtk.Application):
         if getattr(self, "quick_settings", None) is not None:
             self.quick_settings.on_radio(kind, on)
 
-    def set_wifi_state(self, ssid, sig):
+    def set_wifi_state(self, ssid, sig, from_bus=False):
         """Közös WiFi-állapot: kezdőlap állapotsora, Beállítások bal sáv és Hálózat oldal."""
         if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_WIFI") is not None:
             dw = os.environ["PTH_DEMO_WIFI"].strip().lower()
@@ -2386,7 +2389,8 @@ class Launcher(Gtk.Application):
                 self.show_toast("WiFi kapcsolat bontva", "wifi_off")
         if hasattr(self, "st_wifi"):
             self.st_wifi.set_label(pth_netops.wifi_summary(*self.wifi_state))
-        self._poll_radios(bool(self.wifi_state[0]), None)
+        if not from_bus:
+            self._poll_radios(bool(self.wifi_state[0]), None)
         self._sync_radio_pills()
         if getattr(self, "quick_settings", None) is not None:
             self.quick_settings.wifi_ssid = self.wifi_state[0]
@@ -2402,7 +2406,7 @@ class Launcher(Gtk.Application):
             if net is not None:
                 net.on_status()
 
-    def set_bt_state(self, names):
+    def set_bt_state(self, names, from_bus=False):
         """Közös Bluetooth-állapot, mint a WiFi-é; `names`: a csatlakozott eszközök."""
         bt_lbl = names[0] if names else "Nincs csatlakoztatva"
         prev_bt = self.st_bt.get_label()
@@ -2421,10 +2425,15 @@ class Launcher(Gtk.Application):
             if self.quick_settings.is_visible():
                 self.quick_settings._sync_ui(update_sliders=False)
         self._bt_names = names
-        self._poll_radios(None, bool(names))
+        if not from_bus:
+            self._poll_radios(None, bool(names))
         self._sync_radio_pills()
-        if self.stack.get_visible_child_name() == "settings":
-            self.settings_frame.refresh_rail()
+        fr = getattr(self, "settings_frame", None)
+        if fr is not None and self.stack.get_visible_child_name() == "settings":
+            fr.refresh_rail()
+            net = fr.impl("halozat")
+            if net is not None:
+                net.on_status()
 
     def _sync_radio_pills(self):
         """A felső sáv WiFi- és Bluetooth-kapszulája. Amíg egy elveszett kapcsolat oka még kérdés (megszakadt, vagy
@@ -5213,9 +5222,12 @@ class Launcher(Gtk.Application):
         polls, before = self._polls or {}, len(self._polls or ())
         for every, name, _last, _old in self.POLLS:
             # a kézi ventilátorfokozat hőfokőre (_poll_power) takarásban is kell
-            need = not covered or (name == "_poll_power" and (
-                fan_is_manual(self.cfg) or self._fan_busy or self._fan_queued is not None
-            ))
+            if name == "_poll_status":
+                need = not covered and not self._status_event_driven()
+            else:
+                need = not covered or (name == "_poll_power" and (
+                    fan_is_manual(self.cfg) or self._fan_busy or self._fan_queued is not None
+                ))
             if need and name not in polls:
                 polls[name] = GLib.timeout_add_seconds(every, getattr(self, name))
             elif not need and name in polls:
@@ -5297,32 +5309,101 @@ class Launcher(Gtk.Application):
     def _android_installed():
         return pth_android.is_installed()
 
+    def _bar_status_live(self):
+        bar = getattr(self, "bar", None)
+        return bool(bar is not None and bar.linked and bar.has_status and not os.environ.get("PTH_TEST"))
+
+    def _status_event_driven(self):
+        """Igaz, ha a WiFi, a Bluetooth, a hangerő és az ablakok is élő jelzésekből jönnek (nincs 10 mp-es poll)."""
+        if not self._bar_status_live():
+            return False
+        st = getattr(self, "_bar_status", None) or {}
+        dock = getattr(self, "dock", None)
+        return bool(
+            st.get("nm_up") and st.get("bt_up")
+            and getattr(self, "audio_monitor", None) is not None
+            and getattr(self, "volume", None) is not None
+            and dock is not None and dock.on
+        )
+
+    def _on_bar_status(self, st):
+        """Az alsó sáv rendszer D-Bus figyelőjének (NM + BlueZ) állapotjelzése — egyetlen közös forrás."""
+        if os.environ.get("PTH_TEST") or not isinstance(st, dict):
+            return
+        self._bar_status = dict(st)
+        qs = getattr(self, "quick_settings", None)
+        qs_dirty = False
+        if st.get("nm_up"):
+            self._wired = bool(st.get("wired"))
+            self.net.wired = self._wired
+            if not self.net.wifi.turning:
+                w_on = st.get("wifi_on")
+                ssid = st.get("wifi_ssid")
+                sig = int(st.get("wifi_signal") or 0)
+                if w_on is not None:
+                    self._radio_on["wifi"] = bool(w_on)
+                    self._radio_asked.discard("wifi")
+                    self.net.radio_seen("wifi", bool(w_on))
+                    if qs is not None:
+                        qs.wifi_enabled = bool(w_on)
+                        qs_dirty = True
+                self.set_wifi_state(ssid, sig, from_bus=True)
+                self.net.wifi_seen(ssid, sig)
+        if st.get("bt_up"):
+            if not self.net.bt.turning:
+                b_on = st.get("bt_on")
+                names = list(st.get("bt_names") or ())
+                if b_on is not None:
+                    self._radio_on["bt"] = bool(b_on)
+                    self._radio_asked.discard("bt")
+                    self.net.radio_seen("bt", bool(b_on))
+                    if qs is not None:
+                        qs.bt_powered = bool(b_on)
+                        qs_dirty = True
+                self.set_bt_state(names, from_bus=True)
+                self.net.bt_seen(names)
+        if qs_dirty and qs is not None and qs.is_visible():
+            qs._sync_ui(update_sliders=False)
+        if hasattr(self, "_pace"):
+            self._pace()
+
+    def _on_bar_status_down(self):
+        """A sáv megszakadt vagy tartalék módba váltott: egyszeri lekérdezés és tartalék figyelés."""
+        self._bar_status = {}
+        if hasattr(self, "_pace"):
+            self._pace()
+        self._poll_status(force=True)
+
     def _poll_status(self, force=False):
         cur_p = self.stack.get_visible_child_name()
         if not force and cur_p not in ("home", "settings"):
             return True
         self._last_status_poll = time.monotonic()
+        bus_live = self._bar_status_live()
+        bus_st = getattr(self, "_bar_status", None) or {}
 
-        def wifi_done(_rc, out, _err):
-            if self.net.wifi.turning:
-                return
-            now_on = pth_netops.active_wifi(pth_netops.parse_wifi_list(out))
-            self.set_wifi_state(*now_on)
-            self.net.wifi_seen(*now_on)
-        run_async(["nmcli", "-t", "-f", "IN-USE,SIGNAL,SECURITY,SSID",
-                   "dev", "wifi", "list", "--rescan", "no"], wifi_done)
+        if not (bus_live and bus_st.get("nm_up")):
+            def wifi_done(_rc, out, _err):
+                if self.net.wifi.turning:
+                    return
+                now_on = pth_netops.active_wifi(pth_netops.parse_wifi_list(out))
+                self.set_wifi_state(*now_on)
+                self.net.wifi_seen(*now_on)
+            run_async(["nmcli", "-t", "-f", "IN-USE,SIGNAL,SECURITY,SSID",
+                       "dev", "wifi", "list", "--rescan", "no"], wifi_done)
 
-        def bt_done(_rc, out, _err):
-            if self.net.bt.turning:
-                return
-            names = [ln.split(" ", 2)[2] for ln in out.splitlines()
-                     if ln.startswith("Device ") and len(ln.split(" ", 2)) == 3]
-            if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_BT") is not None:
-                dbt = os.environ["PTH_DEMO_BT"].strip()
-                names = [dbt] if dbt and dbt not in ("0", "off", "none") else []
-            self.set_bt_state(names)
-            self.net.bt_seen(names)
-        run_async(["bluetoothctl", "devices", "Connected"], bt_done, 10)
+        if not (bus_live and bus_st.get("bt_up")):
+            def bt_done(_rc, out, _err):
+                if self.net.bt.turning:
+                    return
+                names = [ln.split(" ", 2)[2] for ln in out.splitlines()
+                         if ln.startswith("Device ") and len(ln.split(" ", 2)) == 3]
+                if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_BT") is not None:
+                    dbt = os.environ["PTH_DEMO_BT"].strip()
+                    names = [dbt] if dbt and dbt not in ("0", "off", "none") else []
+                self.set_bt_state(names)
+                self.net.bt_seen(names)
+            run_async(["bluetoothctl", "devices", "Connected"], bt_done, 10)
 
         if (self.volume is None or not getattr(self, "audio_monitor", None)
                 or (getattr(self, "vol_popover", None) is not None and self.vol_popover.visible)):
@@ -5613,6 +5694,8 @@ class Launcher(Gtk.Application):
         if not getattr(self, "_vol_seen", False):
             if self.volume is not None:
                 self._vol_seen = True
+                if hasattr(self, "_pace"):
+                    self._pace()
         elif (not from_popover) and (self.volume != prev_v or self.muted != prev_m):
             txt = "Hangerő: Néma" if self.muted else f"Hangerő: {self.volume}%"
             v_now = self.volume if self.volume is not None else 50

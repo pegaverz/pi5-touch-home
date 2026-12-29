@@ -389,5 +389,155 @@ class TestVncGuardSingleLoop(unittest.TestCase):
             self.assertEqual(open(cnt_file, encoding="utf-8").read().strip(), "2")
 
 
+class TestUnifiedStatusSource(unittest.TestCase):
+    """6. pont: a Kezdőlap a sáv D-Bus állapotjelzéseit használja (0 nmcli/bluetoothctl poll)."""
+
+    def test_bar_status_snapshot_includes_ssid_bt_names_and_radios(self):
+        import bar_status
+
+        self.assertTrue(hasattr(bar_status, "decode_ssid"), "hiányzik a bar_status.decode_ssid")
+        self.assertEqual(bar_status.decode_ssid(list(b"TesztHalo")), "TesztHalo")
+        self.assertEqual(bar_status.decode_ssid(b"Teszt_5G"), "Teszt_5G")
+        self.assertIsNone(bar_status.decode_ssid(b""))
+
+        changes = []
+        st = bar_status.Status(lambda: changes.append(st.snapshot()))
+        self.assertTrue(hasattr(st, "snapshot"), "hiányzik a bar_status.Status.snapshot()")
+
+        # NM + WiFi AP szimuláció (SSID + jelerősség + rádió)
+        st._nm_up = True
+        st._root = {"PrimaryConnectionType": "802-11-wireless", "WirelessEnabled": True}
+        st._dev_path = "/dev/wifi0"
+        st._dev = {"State": bar_status.CONNECTED}
+        st._ap_path = "/ap/1"
+        st._ap_props("/ap/1", {"Ssid": list(b"KonyhaNet"), "Strength": 78})
+        snap = st.snapshot()
+        self.assertEqual(snap["wifi_ssid"], "KonyhaNet")
+        self.assertEqual(snap["wifi_signal"], 78)
+        self.assertIs(snap["wifi_on"], True)
+        self.assertIs(snap["wired"], False)
+
+        # BlueZ adapter + csatlakozott eszköz
+        st._bt_up = True
+        st._bt_apply_objects({
+            "/org/bluez/hci0": {bar_status.ADAPTER1: {"Powered": True}},
+            "/org/bluez/hci0/dev_1": {bar_status.DEV1: {"Connected": True, "Alias": "Hangszoro"}},
+            "/org/bluez/hci0/dev_2": {bar_status.DEV1: {"Connected": False, "Alias": "Masik"}},
+        })
+        snap = st.snapshot()
+        self.assertIs(snap["bt_on"], True)
+        self.assertEqual(snap["bt_names"], ["Hangszoro"])
+        self.assertTrue(st.bt)
+
+        # WiFi kikapcsolása -> azonnal None SSID és wifi_on=False
+        st._root["WirelessEnabled"] = False
+        st._dev["State"] = 30
+        st._sync()
+        snap = st.snapshot()
+        self.assertIsNone(snap["wifi_ssid"])
+        self.assertIs(snap["wifi_on"], False)
+
+    def test_bar_host_forwards_status_and_clears_on_disconnect(self):
+        import bar_link
+
+        got = []
+        host = bar_link.BarHost(None, lambda *_: None, lambda: None, lambda *_: None)
+        self.assertTrue(hasattr(host, "on_status"), "hiányzik a BarHost.on_status")
+        host.on_status = got.append
+        host._line(json.dumps({"status": {"nm_up": True, "wifi_ssid": "Halo", "wifi_signal": 70}}))
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["wifi_ssid"], "Halo")
+        self.assertTrue(host.has_status)
+
+    def test_launcher_poll_status_skips_nmcli_and_btctl_when_bar_status_live(self):
+        from test_round5_threading import _load_class_methods
+        import net_model
+        import netops
+        import topbar
+
+        spawned = []
+        env = {
+            "time": time, "os": os, "pth_netops": netops, "pth_topbar": topbar,
+            "run_async": lambda cmd, done, *_a: spawned.append(cmd),
+            "SETTINGS": {"audio": {}},
+        }
+        fns = _load_class_methods(
+            "launcher.py", "Launcher",
+            ["_bar_status_live", "_on_bar_status", "_poll_status"],
+            env,
+        )
+        qs = types.SimpleNamespace(
+            wifi_ssid=None, wifi_signal=0, wifi_enabled=False,
+            bt_device="", bt_powered=False,
+            is_visible=lambda: True, _sync_ui=mock.Mock(),
+        )
+        sf = types.SimpleNamespace(refresh_rail=mock.Mock(), impl=lambda _k: None)
+        app = types.SimpleNamespace(
+            bar=types.SimpleNamespace(linked=True, has_status=True),
+            _bar_status={},
+            stack=types.SimpleNamespace(get_visible_child_name=lambda: "home"),
+            net=net_model.NetModel(None, None),
+            _radio_on={"wifi": None, "bt": None},
+            _radio_asked=set(),
+            _wired=False,
+            wifi_state=(None, 0),
+            _bt_names=[],
+            volume=50,
+            audio_monitor=object(),
+            vol_popover=types.SimpleNamespace(visible=False),
+            quick_settings=qs,
+            settings_frame=sf,
+            set_wifi_state=mock.Mock(),
+            set_bt_state=mock.Mock(),
+            _sync_radio_pills=mock.Mock(),
+            _vol_read=mock.Mock(),
+            _poll_running_apps=mock.Mock(),
+            _last_status_poll=0.0,
+        )
+        for name, fn in fns.items():
+            setattr(app, name, types.MethodType(fn, app))
+
+        app._on_bar_status({
+            "nm_up": True, "wifi_ssid": "KonyhaNet", "wifi_signal": 80, "wifi_on": True, "wired": False,
+            "bt_up": True, "bt_on": True, "bt_names": ["Hangszoro"],
+        })
+        self.assertTrue(app._bar_status_live())
+        app.set_wifi_state.assert_called_once_with("KonyhaNet", 80, from_bus=True)
+        app.set_bt_state.assert_called_once_with(["Hangszoro"], from_bus=True)
+        qs._sync_ui.assert_called()
+
+        # _poll_status nem indíthat nmcli-t és bluetoothctl-t!
+        app._poll_status(force=True)
+        self.assertEqual(spawned, [], f"nem lett volna szabad külső programot indítani: {spawned}")
+
+    def test_status_source_reconnects_and_queries_once(self):
+        """Ha a D-Bus vagy a sáv leáll és visszajön, újrakapcsolódik és egyszer lekérdezi az állapotot."""
+        import bar_status
+
+        st = bar_status.Status(lambda: None)
+        calls = []
+        st._call = lambda dest, path, iface, method, *_a, **_kw: calls.append((dest, method))
+        st._schedule_reconnect = mock.Mock()
+        st._nm_up = True
+        st._bt_up = True
+        st._on_bus_closed()
+        self.assertFalse(st.snapshot()["nm_up"])
+        self.assertFalse(st.snapshot()["bt_up"])
+        st._schedule_reconnect.assert_called_once()
+
+        # NM visszatér -> egyszeri állapotlekérdezés
+        fake_glib = types.SimpleNamespace(Variant=lambda sig, val: (sig, val))
+        with mock.patch.object(bar_status, "GLib", fake_glib):
+            st._load_nm()
+            self.assertTrue(st.snapshot()["nm_up"])
+            self.assertTrue(any(d == bar_status.NM and m == "GetAll" for d, m in calls))
+            self.assertTrue(any(d == bar_status.NM and m == "GetDevices" for d, m in calls))
+
+            # BlueZ visszatér -> egyszeri állapotlekérdezés
+            st._load_bt()
+            self.assertTrue(st.snapshot()["bt_up"])
+            self.assertTrue(any(d == bar_status.BLUEZ and m == "GetManagedObjects" for d, m in calls))
+
+
 if __name__ == "__main__":
     unittest.main()

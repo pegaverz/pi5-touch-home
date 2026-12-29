@@ -198,11 +198,17 @@ class BarHost:
         self._dock_shape = (0, 0)
         self.on_hold = self.on_swap = None      # egy app hosszú nyomása a sávon; és hogy a saját sáv vagy a tartalék került ki
         self.on_pull = None                     # egérrel húzzák a sávról: (jel, x, y)
+        self.on_status = self.on_status_down = None   # a sáv rendszer-állapotjelzései (WiFi/BT D-Bus)
+        self._has_status = False
         self._mode_mon = None
 
     @property
     def linked(self):
         return bool(self.conns)
+
+    @property
+    def has_status(self):
+        return bool(self._has_status)
 
     def start(self):
         _load_gi()
@@ -231,7 +237,18 @@ class BarHost:
             sock, _ = self._srv.accept()
         except OSError:
             return True
-        conn = Conn(sock, self._line, lambda: self.conns.remove(conn) if conn in self.conns else None)
+
+        def _closed():
+            if conn in self.conns:
+                self.conns.remove(conn)
+            if not self.conns:
+                had = self._has_status
+                self._has_status = False
+                if had and self.on_status_down is not None:
+                    self.on_status_down()
+                self._swapped()
+
+        conn = Conn(sock, self._line, _closed)
         self.conns.append(conn)
         if self.state:
             conn.send(json.dumps(self.state, ensure_ascii=False))
@@ -283,6 +300,10 @@ class BarHost:
                     self.on_strip(*msg["strip"], f.read())
             except OSError:
                 pass
+        if "status" in msg and isinstance(msg["status"], dict):
+            self._has_status = True
+            if self.on_status is not None:
+                self.on_status(msg["status"])
         if "frames" in msg:
             self.answer = msg
 

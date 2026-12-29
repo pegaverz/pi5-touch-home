@@ -657,6 +657,7 @@ class Dock:
         self._fit()
         self.covered, self._strip_src, self._wl, self._wl_watch = False, 0, None, 0
         self._timer = -1
+        self._sent_status = None
         self.status = pth_status.Status(self._status_changed)
         # a kapcsolódáskor a másik oldal azonnal elküldi az állapotát
         self.home = pth_link.Link(pth_link.sock_path(), self._from_home, self._home_up, self._home_down)
@@ -820,6 +821,14 @@ class Dock:
         return False
 
     # ---- állapotok
+    def _send_status(self, force=False):
+        if os.environ.get("PTH_TEST") or getattr(self, "home", None) is None or not self.home.up:
+            return
+        snap = self.status.snapshot()
+        if force or snap != self._sent_status:
+            self._sent_status = snap
+            self._say(status=snap)
+
     def _status_changed(self):
         b, st = self.bar, self.status
         if st.net is not None:
@@ -829,6 +838,7 @@ class Dock:
                 b.net = Face(*st.net)
         self._icon_there("net", st.net is not None)
         self._icon_there("bt", st.bt)
+        self._send_status()
         self._changed()
 
     # ---- az appok sora
@@ -882,6 +892,7 @@ class Dock:
             return
         if self.bar.get_width() > 0:
             self._say(layout=pth_layout.pack(self.bar.layout(settled=True)))
+        self._send_status(force=True)
         self._strip_soon()
 
     def _home_down(self):
