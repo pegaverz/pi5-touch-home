@@ -188,5 +188,115 @@ class TestSpeakerEventDrivenServer(unittest.TestCase):
             s.close()
 
 
+class TestCpuGraphSamplingAndVisibility(unittest.TestCase):
+    """3. pont: CPU-grafikon olcsó mintavétel (1 előre nyitott fd, gyűrűpuffer), hézagmentes jitter-tűrés."""
+
+    def test_cpu_load_uses_single_pread_and_handles_jitter_without_gaps(self):
+        import topbar
+
+        # 1. Legyen előre megnyitott olvasó (ProcStatReader vagy close() támogatás)
+        self.assertTrue(hasattr(topbar, "ProcStatReader"), "hiányzik az egyetlen nyitott fd-s ProcStatReader")
+
+        with tempfile.TemporaryDirectory() as d:
+            stat_p = os.path.join(d, "stat")
+            samples_raw = [
+                b"cpu  100 0 100 800 0 0 0 0 0 0\n",
+                b"cpu  150 0 150 800 0 0 0 0 0 0\n",  # +100 busy, +0 idle -> 100%
+                b"cpu  150 0 150 900 0 0 0 0 0 0\n",  # +0 busy, +100 idle -> 0%
+                b"cpu  175 0 175 950 0 0 0 0 0 0\n",  # +50 busy, +50 idle -> 50%
+            ]
+            with open(stat_p, "wb") as f:
+                f.write(samples_raw[0])
+            reader = topbar.ProcStatReader(stat_p)
+            try:
+                now_box = [100.0]
+                cl = topbar.CpuLoad(read=reader, clock=lambda: now_box[0])
+                # 1,55 mp-es GLib-csúszás nem okozhat hézagot (None)!
+                with open(stat_p, "wb") as f:
+                    f.write(samples_raw[1])
+                now_box[0] = 101.55
+                cl.sample()
+                self.assertAlmostEqual(cl.now, 100.0, places=1)
+                self.assertEqual(cl.bars[-1], cl.now)
+                # Túl korai (0.2 mp) hívás nem dupláz mintát
+                now_box[0] = 101.75
+                cl.sample()
+                self.assertAlmostEqual(cl.now, 100.0, places=1)
+                # Következő normál 1 mp
+                with open(stat_p, "wb") as f:
+                    f.write(samples_raw[2])
+                now_box[0] = 102.60
+                cl.sample()
+                self.assertAlmostEqual(cl.now, 0.0, places=1)
+                # Előző minta nem None (nincs hézag)
+                self.assertIsNotNone(cl.bars[-2])
+                # Valódi nagy kimaradás (5 mp) -> None hézagok, nincs hamis kiugrás
+                with open(stat_p, "wb") as f:
+                    f.write(samples_raw[3])
+                now_box[0] = 107.60
+                cl.sample()
+                self.assertIsNone(cl.now)
+            finally:
+                reader.close()
+
+    def test_cpu_step_skips_drawing_when_hidden_and_coalesces_timer(self):
+        """Takarásban csak mér (0 rajz/changed/say_now), külső órával összevonva nem indít külön időzítőt."""
+        import ast
+
+        added, removed = [], []
+        fake_glib = types.SimpleNamespace(
+            timeout_add_seconds=lambda sec, fn: (added.append((sec, fn)), len(added))[1],
+            source_remove=lambda sid: removed.append(sid),
+        )
+        with open(os.path.join(SRC_DIR, "topbar.py"), encoding="utf-8") as f:
+            tree = ast.parse(f.read(), filename="topbar.py")
+        cls_node = next(n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == "TopBar")
+        want = {"_sync_cpu_timer", "set_cpu_driver", "cpu_step", "wake"}
+        ns = {"GLib": fake_glib}
+        for node in cls_node.body:
+            if isinstance(node, ast.FunctionDef) and node.name in want:
+                mod = ast.Module(body=[node], type_ignores=[])
+                ast.fix_missing_locations(mod)
+                exec(compile(mod, "topbar.py", "exec"), ns)  # noqa: S102
+        fns = {k: ns[k] for k in want}
+        load = mock.Mock()
+        load.sample.return_value = True
+        load.clock.return_value = 10.0
+        load.at = 10.0
+        graph = mock.Mock()
+        cpu = types.SimpleNamespace(load=load, graph=graph, say_now=mock.Mock())
+        visible = mock.Mock(return_value=True)
+        changed = mock.Mock()
+        bar = types.SimpleNamespace(
+            _cpu_on=True, _cpu_driven=False, _cpu_hidden=False, _cpu_src=0,
+            cpu=cpu, visible=visible, changed=changed, _cpu_beat=lambda: True,
+        )
+        for name, fn in fns.items():
+            setattr(bar, name, types.MethodType(fn, bar))
+
+        # Külső óra hajtja, rejtve (pl. képkeret) -> nincs saját időzítő, és cpu_step nem rajzol
+        bar.set_cpu_driver(True, hidden=True)
+        self.assertEqual(len(added), 0)
+        bar.cpu_step()
+        load.sample.assert_called_once()
+        visible.assert_not_called()
+        changed.assert_not_called()
+        graph.queue_draw.assert_not_called()
+        cpu.say_now.assert_not_called()
+
+        # App mögött: külső óra megáll -> saját 1 mp-es időzítő indul, rajzolás továbbra sincs
+        bar.set_cpu_driver(False, hidden=True)
+        self.assertEqual(len(added), 1)
+        self.assertEqual(bar._cpu_src, 1)
+
+        # Visszatérés Kezdőlapra: külső óra átveszi -> saját időzítő törlődik, wake() rajzol
+        bar.set_cpu_driver(True, hidden=False)
+        self.assertEqual(removed, [1])
+        self.assertEqual(bar._cpu_src, 0)
+        bar.wake()
+        cpu.say_now.assert_called_once()
+        graph.queue_draw.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3983,6 +3983,7 @@ class Launcher(Gtk.Application):
         self.stack.set_visible_child_name(name)
         self.stack.set_transition_type(prev_type)
         self.stack.set_transition_duration(prev_dur)
+        self._pace()
         self.sync_nav_state(notify=False)
         if name == "home":
             self._maybe_refresh_weather()
@@ -4038,6 +4039,7 @@ class Launcher(Gtk.Application):
             self.win.set_focus(None)
         self.stack.set_visible_child_name(name)
         self.sync_nav_state()
+        self._pace()
         if self.win:
             self.win.set_focus(None)
         self.schedule_press_reset()
@@ -5220,15 +5222,18 @@ class Launcher(Gtk.Application):
                 GLib.source_remove(polls.pop(name))
         self._polls = polls
         bar = getattr(self, "topbar", None)
-        if bar is not None and not covered:
-            bar.wake()
-        elif bar is not None and bar.moving:
-            bar.settle()                    # takarásban nem jön több képkocka
+        hidden = covered or self.stack.get_visible_child_name() != "home"
         if len(polls) > before and not start:
             GLib.timeout_add(POLL_AFTER_MS, self._poll_late)       # az előkerülés mozgása után
         if not self._tick_src and self._tick_needed():
             self._tick_src = GLib.timeout_add_seconds(1, self._beat)
             self._tick()
+        if bar is not None:
+            bar.set_cpu_driver(bool(self._tick_src), hidden=hidden)
+            if not hidden:
+                bar.wake()
+            elif bar.moving:
+                bar.settle()                    # takarásban nem jön több képkocka
 
     def _framed(self):
         return self.photo_frame is not None and self.photo_frame.is_open()
@@ -5242,10 +5247,15 @@ class Launcher(Gtk.Application):
 
     def _beat(self):
         self._tick()
+        bar = getattr(self, "topbar", None)
+        if bar is not None:
+            bar.cpu_step()
         self._pace()
         if self._tick_needed():
             return True
         self._tick_src = 0
+        if bar is not None:
+            bar.set_cpu_driver(False, hidden=self._home_hidden() or self.stack.get_visible_child_name() != "home")
         return False
 
     def _tick(self):
