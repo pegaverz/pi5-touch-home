@@ -255,7 +255,7 @@ class CpuLoad:
         if dt < 0.5:
             return False
         got = self.read()
-        if dt < 1.8:
+        if dt < 2.3:
             load = None
             if got and self.last and got[1] > self.last[1]:
                 load = max(0.0, min(100.0, 100.0 * (1.0 - (got[0] - self.last[0]) / (got[1] - self.last[1]))))
