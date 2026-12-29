@@ -448,9 +448,10 @@ class TestCameraQueueStaleAndIcons(unittest.TestCase):
         hub.subscribe("camera.c2", "prefetch", 320, 180, mode="once", ha_state="idle")
         hub.subscribe("camera.c3", "grid", 320, 180, mode="live", ha_state="idle")
         release_c1.set()
-        self.assertTrue(wait_for(lambda: "camera.c3" in order, 2.0))
+        self.assertTrue(wait_for(lambda: ("camera.c2" in order and "camera.c3" in order), 2.0))
         # A lejátszott c3 megelőzte a sorban váró c2-t
-        self.assertLess(order.index("camera.c3"), order.index("camera.c2"))
+        with lock:
+            self.assertLess(order.index("camera.c3"), order.index("camera.c2"))
         t0 = time.monotonic()
         hub.clear_all()
         self.assertLess(time.monotonic() - t0, 1.0)
