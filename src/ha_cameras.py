@@ -5,7 +5,10 @@ Semmi nem dönthet kamera neve, gyártója vagy nyelve alapján; a kulcs a Home 
 nyilvántartási azonosítója („r:<id>”), így az átnevezést túléli. A valódi képfájlok és a
 címek itt soha nem íródnak naplóba vagy lemezre.
 """
+import gzip
+import http.client
 import re
+import ssl
 from datetime import datetime
 from urllib.parse import quote, urlsplit
 
@@ -18,6 +21,12 @@ REQUEST_TIMEOUT_S = 10.0
 POLL_INTERVAL_S = 1.0
 PREFETCH_MAX_AGE_S = 30.0        # ennyi idő után újra a sorba kerül a Kamerák oldal nyitásakor
 STALE_S = 10.0                   # ennyi csend után lejátszás közben „Nincs friss kép”
+VIDEO_TIMEOUT_S = 8.0            # ha ennyi idő alatt nem jön első kocka, visszavált képre
+VIDEO_LAG_SKIP_S = 10.0          # ennél nagyobb késésnél ugrás az élő végére
+VIDEO_RETRY_MAX = 1              # hiba/időtúllépés után egyszer újrapróbálja a videót
+HLS_STREAM_FEATURE = 2           # Home Assistant CameraEntityFeature.STREAM
+MAX_H264_WIDTH = 1920
+MAX_H264_HEIGHT = 1080
 BACKOFF_S = (1.0, 2.0, 4.0, 8.0, 16.0, 30.0)
 
 ASPECT_DEFAULT = 16.0 / 9.0
@@ -203,6 +212,126 @@ def parse_proxy_url(address, entity_id):
     p = urlsplit(norm)
     port = p.port or (443 if p.scheme == "https" else store.DEFAULT_PORT)
     return p.scheme, p.hostname, port, f"/api/camera_proxy/{quote(entity_id, safe='.')}"
+
+
+def has_hls(features):
+    """Igaz, ha a kamera a HA szerint támogat élő folyamot (CameraEntityFeature.STREAM)."""
+    try:
+        return bool(int(features or 0) & HLS_STREAM_FEATURE)
+    except (TypeError, ValueError):
+        return False
+
+
+def mjpeg_stream_url(address, entity_id):
+    """A HA MJPEG folyamának címe (kulcs nélkül; a kulcs csak fejlécben megy)."""
+    norm = store.normalize_address(address)
+    if norm is None or not isinstance(entity_id, str) or not _ENTITY_RE.fullmatch(entity_id):
+        return None
+    return f"{norm}/api/camera_proxy_stream/{quote(entity_id, safe='.')}"
+
+
+def join_ha_url(address, rel_or_abs):
+    """Relatív HA folyamútvonal összeillesztése a báziscímmel (nem naplózza)."""
+    norm = store.normalize_address(address)
+    if norm is None or not isinstance(rel_or_abs, str):
+        return None
+    s = rel_or_abs.strip()
+    if not s:
+        return None
+    if s.startswith(("http://", "https://")):
+        base = urlsplit(norm)
+        cand = urlsplit(s)
+        if (cand.scheme, cand.hostname, cand.port) != (base.scheme, base.hostname, base.port):
+            return None
+        return s
+    if not s.startswith("/"):
+        s = "/" + s
+    return norm + s
+
+
+def pick_hls_subplaylist(master_url, playlist_text, address):
+    """A HA master_playlist.m3u8 szövegéből az al-lejátszási lista címe (hlsdemux2 kompatibilis)."""
+    if not isinstance(master_url, str) or not isinstance(playlist_text, str):
+        return master_url
+    for ln in playlist_text.splitlines():
+        s = ln.strip()
+        if not s or s.startswith("#"):
+            continue
+        if ".m3u8" in s:
+            if s.startswith(("http://", "https://")):
+                return join_ha_url(address, s) or master_url
+            if s.startswith("/"):
+                return join_ha_url(address, s) or master_url
+            return master_url.rsplit("/", 1)[0] + "/" + s
+    return master_url
+
+
+def _fetch_playlist_bytes(url, timeout=VIDEO_TIMEOUT_S, max_bytes=256 * 1024):
+    """Egyetlen GET kérés http.client-tel (átirányítás nélkül, így a kulcs nem szivároghat)."""
+    p = urlsplit(url)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        raise ValueError("bad_stream_url")
+    port = p.port or (443 if p.scheme == "https" else store.DEFAULT_PORT)
+    path = p.path + (f"?{p.query}" if p.query else "")
+    conn = None
+    try:
+        if p.scheme == "https":
+            conn = http.client.HTTPSConnection(p.hostname, port, timeout=timeout, context=ssl.create_default_context())
+        else:
+            conn = http.client.HTTPConnection(p.hostname, port, timeout=timeout)
+        conn.request("GET", path, headers={"Accept": "application/vnd.apple.mpegurl, */*", "Connection": "close"})
+        resp = conn.getresponse()
+        if resp.status != 200:
+            raise OSError(f"http_{resp.status}")
+        raw = resp.read(max_bytes)
+        return raw
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+
+def resolve_hls_subplaylist(address, master_url, timeout=VIDEO_TIMEOUT_S, opener=None):
+    """Letölti a master HLS-listát (gzip-támogatással), és visszaadja a közvetlen al-lista címét.
+
+    A kulcsot tartalmazó címet soha nem írja naplóba. Hibánál ValueError vagy OSError.
+    """
+    full = join_ha_url(address, master_url)
+    if full is None:
+        raise ValueError("bad_stream_url")
+    if opener is not None:
+        raw = opener(full, timeout=timeout)
+    else:
+        raw = _fetch_playlist_bytes(full, timeout=timeout)
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    text = raw.decode("utf-8", "replace")
+    return pick_hls_subplaylist(full, text, address)
+
+
+def should_probe_hls_frame(fail_count, features, is_playing):
+    """Állókép kinyerése a HLS-videó egy kockájából: 2 egymás utáni 500/időtúllépés után, ha nem megy lejátszás."""
+    return int(fail_count or 0) >= 2 and has_hls(features) and not bool(is_playing)
+
+
+def sanitize_gst_err(text):
+    """Eltávolít URL-t, útvonalat és tokengyanús szót a GStreamer hibaüzenetből naplózás előtt."""
+    if not text:
+        return "gst_err"
+    kept = []
+    for w in str(text).split():
+        low = w.lower()
+        if any(bad in low for bad in ("http", "://", "/", "token", "bearer", "eyj", "camera.")):
+            continue
+        kept.append(w)
+    return (" ".join(kept)[:60] or "gst_err")
+
+
+def h264_allowed(width, height):
+    """H.264 szoftveres dekódolás legfeljebb FullHD-ig."""
+    return int(width or 0) <= MAX_H264_WIDTH and int(height or 0) <= MAX_H264_HEIGHT
 
 
 def clamp_aspect(width, height):

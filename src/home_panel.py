@@ -723,12 +723,13 @@ class HomePanel:
         self.sum.set_label(ha_text.headline(snap, "Kamerák"))
         self._fill_off(snap)
 
-    def open_camera_modal(self, eid, rect):
+    def open_camera_modal(self, eid, rect, handover_p=None, handover_stats=None):
         """Nagy kameraablak a rácsból kinőve, az Otthon ablak fölé."""
         if self.cameras is None or not self._can_open():
             return
         self._disarm()
-        self._put_card(home_cameras.CameraModal(self, self.cameras, eid, rect))
+        self._put_card(home_cameras.CameraModal(self, self.cameras, eid, rect,
+                                                handover_p=handover_p, handover_stats=handover_stats))
         self._grow("camera")
 
     def sync_region(self):

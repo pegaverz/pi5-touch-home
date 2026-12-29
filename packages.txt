@@ -83,6 +83,7 @@ wlr-randr
 ddcutil
 mpv
 playerctl
+gstreamer1.0-gtk4        # optional
 smartmontools
 stress-ng
 glmark2-es2-wayland

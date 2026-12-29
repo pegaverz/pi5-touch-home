@@ -168,12 +168,13 @@ fi
 # ---------------------------------------------------------------------
 log "Hiányzó csomagok (packages.txt)"
 [ -f "$SRC/packages.txt" ] || { echo "!! Hiányzik: $SRC/packages.txt" >&2; exit 1; }
-PKGS="$(awk '{sub(/#.*/, ""); if ($1 != "") print $1}' "$SRC/packages.txt")"
+REQ_PKGS="$(awk '/#[[:space:]]*optional/{next} {sub(/#.*/, ""); if ($1 != "") print $1}' "$SRC/packages.txt")"
+OPT_PKGS="$(awk '/#[[:space:]]*optional/{sub(/#.*/, ""); if ($1 != "") print $1}' "$SRC/packages.txt")"
 pkg_installed() {
     [ "$(dpkg-query -W -f='${Status}\n' "$1" 2>/dev/null || true)" = "install ok installed" ]
 }
 MISSING=""
-for p in $PKGS; do pkg_installed "$p" || MISSING="$MISSING $p"; done
+for p in $REQ_PKGS; do pkg_installed "$p" || MISSING="$MISSING $p"; done
 if [ -n "$MISSING" ]; then
     EXTRA_APT=""
     if ! pkg_installed xdg-desktop-portal-gnome; then
@@ -193,10 +194,24 @@ if [ -n "$MISSING" ]; then
         exit 1
     fi
     STILL_MISSING=""
-    for p in $PKGS; do pkg_installed "$p" || STILL_MISSING="$STILL_MISSING $p"; done
+    for p in $REQ_PKGS; do pkg_installed "$p" || STILL_MISSING="$STILL_MISSING $p"; done
     if [ -n "$STILL_MISSING" ]; then
         echo "!! HIBA: a csomagtelepítés után is hiányzik:$STILL_MISSING – a frissítés megállt." >&2
         exit 1
+    fi
+fi
+OPT_MISSING=""
+for p in $OPT_PKGS; do pkg_installed "$p" || OPT_MISSING="$OPT_MISSING $p"; done
+if [ -n "$OPT_MISSING" ]; then
+    # Opcionális csomag (pl. gstreamer1.0-gtk4 kamera-videóhoz): internet nélkül a frissítés
+    # hiba nélkül folytatódik, a felület frissülő képekkel fut tovább, és a következő frissítés pótolja.
+    if [ -z "$MISSING" ]; then
+        apt-get -o DPkg::Lock::Timeout=900 update || \
+            warn "A csomaglista frissítése most nem sikerült – az opcionális csomagok ($OPT_MISSING) később kerülnek fel."
+    fi
+    # shellcheck disable=SC2086  # szándékos szóbontás: az opcionális csomagok külön argumentumok
+    if ! apt-get -o DPkg::Lock::Timeout=900 -y install --no-install-recommends $OPT_MISSING; then
+        warn "Az opcionális csomagok ($OPT_MISSING) telepítése most nem sikerült; a felület nélkülük is működik, a következő frissítés pótolja."
     fi
 fi
 
@@ -348,6 +363,7 @@ install -m 644 "$SRC/src/home_arrange.py" "$APP/home_arrange.py"
 install -m 644 "$SRC/src/ha_temps.py" "$APP/ha_temps.py"
 install -m 644 "$SRC/src/ha_cameras.py" "$APP/ha_cameras.py"
 install -m 644 "$SRC/src/ha_camera_feed.py" "$APP/ha_camera_feed.py"
+install -m 644 "$SRC/src/ha_camera_video.py" "$APP/ha_camera_video.py"
 install -m 644 "$SRC/src/ha_weather.py" "$APP/ha_weather.py"
 install -m 644 "$SRC/src/home_temps.py" "$APP/home_temps.py"
 install -m 644 "$SRC/src/home_cameras.py" "$APP/home_cameras.py"

@@ -72,16 +72,26 @@ if [ ! -f "$PKG_LIST" ]; then
 else
     INSTALLED="$(dpkg-query -W -f='${Package} ${Status}\n' 2>/dev/null | awk '/install ok installed/{print $1}')"
     MISSING_PKGS=""
+    OPT_MISSING_PKGS=""
     while read -r p; do
         [ -n "$p" ] || continue
         if ! grep -qxF -- "$p" <<< "$INSTALLED"; then
             MISSING_PKGS="$MISSING_PKGS $p"
         fi
-    done < <(awk '{sub(/#.*/, ""); if ($1 != "") print $1}' "$PKG_LIST")
+    done < <(awk '/#[[:space:]]*optional/{next} {sub(/#.*/, ""); if ($1 != "") print $1}' "$PKG_LIST")
+    while read -r p; do
+        [ -n "$p" ] || continue
+        if ! grep -qxF -- "$p" <<< "$INSTALLED"; then
+            OPT_MISSING_PKGS="$OPT_MISSING_PKGS $p"
+        fi
+    done < <(awk '/#[[:space:]]*optional/{sub(/#.*/, ""); if ($1 != "") print $1}' "$PKG_LIST")
     if [ -z "$MISSING_PKGS" ]; then
-        ok "A packages.txt minden csomagja telepítve van"
+        ok "A packages.txt minden kötelező csomagja telepítve van"
     else
         err "Hiányzó apt csomagok:$MISSING_PKGS"
+    fi
+    if [ -n "$OPT_MISSING_PKGS" ]; then
+        warn "Hiányzó opcionális csomagok (a következő online frissítés pótolja):$OPT_MISSING_PKGS"
     fi
 fi
 if command -v chromium >/dev/null 2>&1; then
@@ -280,6 +290,7 @@ REQ_FILES=(
     "$APP/ha_temps.py"
     "$APP/ha_cameras.py"
     "$APP/ha_camera_feed.py"
+    "$APP/ha_camera_video.py"
     "$APP/ha_weather.py"
     "$APP/home_temps.py"
     "$APP/home_cameras.py"

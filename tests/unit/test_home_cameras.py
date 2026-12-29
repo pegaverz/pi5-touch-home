@@ -537,5 +537,193 @@ class TestCameraQueueStaleAndIcons(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(icons_dir, icon_name + ".svg")), icon_name)
 
 
+class TestCameraVideoHelpersAndPackaging(unittest.TestCase):
+    def test_video_helpers_and_privacy_sanitization(self):
+        import gzip
+        self.assertTrue(cams.has_hls(2))
+        self.assertTrue(cams.has_hls(3))
+        self.assertFalse(cams.has_hls(1))
+        self.assertFalse(cams.has_hls(0))
+        self.assertEqual(
+            cams.mjpeg_stream_url("http://127.0.0.1:8123", "camera.cam_1"),
+            "http://127.0.0.1:8123/api/camera_proxy_stream/camera.cam_1",
+        )
+        self.assertIsNone(cams.mjpeg_stream_url("http://127.0.0.1:8123", "camera.a?token=x"))
+        self.assertIsNone(cams.join_ha_url("http://127.0.0.1:8123", "https://evil.example/a.m3u8"))
+        self.assertEqual(
+            cams.join_ha_url("http://127.0.0.1:8123", "/api/hls/abc/master_playlist.m3u8"),
+            "http://127.0.0.1:8123/api/hls/abc/master_playlist.m3u8",
+        )
+        master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=700000\nplaylist.m3u8\n"
+        gz = gzip.compress(master.encode("utf-8"))
+        sub = cams.resolve_hls_subplaylist(
+            "http://127.0.0.1:8123",
+            "/api/hls/tok123/master_playlist.m3u8",
+            opener=lambda _u, timeout=8: gz,
+        )
+        self.assertEqual(sub, "http://127.0.0.1:8123/api/hls/tok123/playlist.m3u8")
+        # 2 hiba után HLS állókép-kinyerés csak ha van HLS és nem megy lejátszás
+        self.assertFalse(cams.should_probe_hls_frame(1, 2, False))
+        self.assertTrue(cams.should_probe_hls_frame(2, 2, False))
+        self.assertFalse(cams.should_probe_hls_frame(2, 1, False))
+        self.assertFalse(cams.should_probe_hls_frame(2, 2, True))
+        # H.264 legfeljebb FullHD
+        self.assertTrue(cams.h264_allowed(1920, 1080))
+        self.assertFalse(cams.h264_allowed(3840, 2160))
+        # Hibanapló-szűrés: cím, kulcs és kamera-azonosító nem maradhat benne
+        san = cams.sanitize_gst_err("GET http://127.0.0.1:8123/api/hls/secret?token=abc camera.cam_1 Bearer eyJ123 failed")
+        for bad in ("127.0.0.1", "secret", "token", "camera.cam_1", "Bearer", "eyJ123"):
+            self.assertNotIn(bad, san)
+        self.assertIn("failed", san)
+
+    def test_video_module_lazy_and_missing_plugin_fallback(self):
+        from unittest import mock
+        import ha_camera_video as vid
+        # Lusta betöltés: importáláskor nincs GStreamer inicializálás
+        events = []
+        with mock.patch.object(vid, "_ensure_gst", return_value=None):
+            ctrl = vid.CameraVideoController(
+                dispatch=lambda fn: fn(),
+                request_stream=lambda _e, cb: cb("/api/hls/x/master_playlist.m3u8", None),
+                credentials_fn=lambda: ("http://127.0.0.1:8123", "tok"),
+            )
+            ok = ctrl.start("camera.c1", 2, lambda ev, eid, _p, reason: events.append((ev, eid, reason)))
+            self.assertFalse(ok)
+            self.assertEqual(events, [("fallback", "camera.c1", "no_gtk4")])
+            self.assertIsNone(ctrl.active_eid())
+            ctrl.stop_all()
+
+    def test_video_controller_single_active_and_blocks_probe(self):
+        from unittest import mock
+        import ha_camera_video as vid
+        started = []
+        stopped = []
+
+        class FakeSess:
+            def __init__(self, eid, kind, callbacks, **_kw):
+                self.eid = eid
+                self.kind = kind
+                self.paintable = object()
+                self._cb = callbacks
+
+            def start(self, _uri, token=""):
+                started.append((self.eid, self.kind, bool(token)))
+                return True
+
+            def stop(self, notify=True):
+                stopped.append(self.eid)
+
+            def is_live_fresh(self):
+                return True
+
+            def stats(self):
+                return {"width": 1280, "height": 720}
+
+        with mock.patch.object(vid, "is_available", return_value=True), \
+             mock.patch.object(vid, "VideoSession", FakeSess):
+            ctrl = vid.CameraVideoController(
+                dispatch=lambda fn: fn(),
+                request_stream=lambda _e, cb: cb("/api/hls/x/master_playlist.m3u8", None),
+                credentials_fn=lambda: ("http://127.0.0.1:8123", "tok"),
+                resolve_fn=lambda _a, _r, timeout=8: "http://127.0.0.1:8123/api/hls/x/playlist.m3u8",
+            )
+            evs = []
+            ctrl.start("camera.c1", 2, lambda ev, eid, *_a: evs.append((ev, eid)))
+            self.assertTrue(wait_for(lambda: any(e[0] == "camera.c1" for e in started), 2.0))
+            self.assertFalse(ctrl.probe_hls_frame("camera.c2", 320, 180, lambda *_a: None, lambda *_a: None))
+            # Második kamera indítása megállítja az elsőt
+            ctrl.start("camera.c2", 1, lambda ev, eid, *_a: evs.append((ev, eid)))
+            self.assertIn("camera.c1", stopped)
+            self.assertTrue(wait_for(lambda: any(e[0] == "camera.c2" for e in started), 2.0))
+            self.assertEqual(started[-1], ("camera.c2", "mjpeg", True))
+            ctrl.stop_all()
+            self.assertIn("camera.c2", stopped)
+            self.assertIsNone(ctrl.active_eid())
+
+    def test_optional_package_and_offline_update_resilience(self):
+        root = os.path.dirname(_helpers.SRC)
+        with open(os.path.join(root, "packages.txt"), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        opt = [ln for ln in lines if ln.strip().startswith("gstreamer1.0-gtk4")]
+        self.assertEqual(len(opt), 1)
+        self.assertIn("# optional", opt[0])
+        with open(os.path.join(root, "config.sh"), encoding="utf-8") as f:
+            cfg = f.read()
+        self.assertIn("REQ_PKGS=", cfg)
+        self.assertIn("OPT_PKGS=", cfg)
+        self.assertIn("OPT_MISSING", cfg)
+        self.assertIn("ha_camera_video.py", cfg)
+        with open(os.path.join(_helpers.SRC, "pi5-touch-home-check"), encoding="utf-8") as f:
+            chk = f.read()
+        self.assertIn("OPT_MISSING_PKGS", chk)
+        self.assertIn("ha_camera_video.py", chk)
+
+    def test_outside_update_waits_for_idle_then_restarts(self):
+        timers = []
+        toasts = []
+        quits = []
+
+        class FakeGLib:
+            @staticmethod
+            def timeout_add_seconds(s, fn):
+                timers.append((s, fn))
+                return len(timers)
+
+        class FakeGio:
+            class FileMonitorFlags:
+                NONE = 0
+
+            class File:
+                @staticmethod
+                def new_for_path(_p):
+                    class M:
+                        def connect(self, *_a):
+                            pass
+
+                    class F:
+                        def monitor_file(self, *_a):
+                            return M()
+                    return F()
+
+        ns = _helpers.load_defs(
+            "updates.py", ["OutsideUpdate"],
+            extra={
+                "Gio": FakeGio, "GLib": FakeGLib, "os": os,
+                "pth_post_update": type("P", (), {"build_id": staticmethod(lambda: ("v1", 0))}),
+                "APP_PENDING_FILE": "/nonexistent-pth-pending-test",
+                "RESTART_RETRY_S": 10,
+            },
+        )
+
+        in_front = [True]
+
+        class FakeApp:
+            def app_in_front(self):
+                return in_front[0]
+
+            def show_toast(self, msg, _ic):
+                toasts.append(msg)
+
+            def quit(self):
+                quits.append(True)
+
+        ver = ["v1"]
+        ou = ns["OutsideUpdate"](FakeApp(), lambda: False, build_id=lambda: (ver[0], 0))
+        ver[0] = "v2"
+        ou.check()
+        # App elöl -> várakozik, újrapróbálás ütemezve
+        self.assertEqual(toasts, [])
+        self.assertEqual(quits, [])
+        self.assertEqual(len(timers), 1)
+        # Vissza a Kezdőlapra -> azonnal jelzi és kilépést időzít
+        in_front[0] = False
+        keep = timers[0][1]()
+        self.assertFalse(keep)
+        self.assertEqual(len(toasts), 1)
+        self.assertEqual(len(timers), 2)
+        timers[1][1]()
+        self.assertEqual(quits, [True])
+
+
 if __name__ == "__main__":
     unittest.main()

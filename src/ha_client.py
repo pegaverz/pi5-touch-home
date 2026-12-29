@@ -1159,6 +1159,31 @@ class HomeAssistant:
             return "", ""
         return core.address or "", core._token or ""
 
+    def request_camera_stream(self, entity_id, on_done, timeout=8.0):
+        """A kamera HLS-útvonalának lekérése a meglévő WebSocket-kapcsolaton: on_done(rel_url | None, err | None).
+
+        A visszaadott útvonal aláírt kulcsot tartalmaz: naplóba vagy pillanatképbe soha nem kerül.
+        """
+        core = self._core
+        if core is None or core.ws is None or core.status != "connected":
+            self._dispatch(lambda: on_done(None, "offline"))
+            return
+
+        async def _ask():
+            try:
+                res = await core._request("camera/stream", timeout=timeout, entity_id=entity_id, format="hls")
+                rel = (res or {}).get("url") if isinstance(res, dict) else None
+                if isinstance(rel, str) and rel.strip():
+                    u = rel.strip()
+                    self._dispatch(lambda u=u: on_done(u, None))
+                else:
+                    self._dispatch(lambda: on_done(None, "no_stream"))
+            except (HaError, TimeoutError, WsError) as e:
+                code = e.reason if isinstance(e, WsError) else "stream_err"
+                self._dispatch(lambda c=code: on_done(None, c))
+
+        core.post(core._spawn, _ask())
+
     def watch_history(self, on):
         """Amíg be van kapcsolva, az elmúlt nap a pillanatképben van, és ötpercenként frissül."""
         self._post("watch_history", bool(on))
