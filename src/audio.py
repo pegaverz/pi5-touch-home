@@ -381,10 +381,8 @@ class AudioMonitor:
 
     def _notify(self):
         if self._on_change:
-            now_t = time.monotonic()
-            if now_t - self._last_notify >= 0.25:
-                self._last_notify = now_t
-                self._on_change()
+            self._last_notify = time.monotonic()
+            self._on_change()
 
     def _check_transitions(self):
         st = get_audio_state()

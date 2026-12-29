@@ -1491,6 +1491,8 @@ class Launcher(Gtk.Application):
         self.dock_fallback_icons = []
         self.ask_modal = None
         self.wifi_state = None     # (ssid, signal) vagy None az első lekérdezés előtt
+        self._wifi_connecting = False
+        self._vol_retry_src = 0
         self.net = self._make_net()
         self.countdown = pth_countdown.Countdown(wall=lambda: now().timestamp())
         self.timer_end = None      # a futó időzítő vége a valódi idő szerint (datetime)
@@ -2366,8 +2368,9 @@ class Launcher(Gtk.Application):
 
     def set_radio(self, kind, on):
         """Ki- vagy bekapcsolták: a kapszulák és a csempék rögtön követik, a rendszer válasza előtt is."""
-        if not on and kind == "wifi" and self.wifi_state:
+        if not on and kind == "wifi" and (self.wifi_state or getattr(self, "_wifi_connecting", False)):
             self.wifi_state = (None, 0)
+            self._wifi_connecting = False
             if hasattr(self, "st_wifi"):
                 self.st_wifi.set_label(pth_netops.wifi_summary(None, 0))
         elif not on and kind == "bt" and getattr(self, "_bt_names", ()):
@@ -2377,17 +2380,19 @@ class Launcher(Gtk.Application):
         if getattr(self, "quick_settings", None) is not None:
             self.quick_settings.on_radio(kind, on)
 
-    def set_wifi_state(self, ssid, sig, from_bus=False):
+    def set_wifi_state(self, ssid, sig, from_bus=False, connecting=False):
         """Közös WiFi-állapot: kezdőlap állapotsora, Beállítások bal sáv és Hálózat oldal."""
         if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_WIFI") is not None:
             dw = os.environ["PTH_DEMO_WIFI"].strip().lower()
             if dw in ("off", "none", "0", ""):
-                ssid, sig = None, 0
+                ssid, sig, connecting = None, 0, False
             else:
                 ssid = os.environ.get("PTH_DEMO_SSID") or "KonyhaWiFi"
                 sig = int(dw) if dw.isdigit() else 85
+                connecting = False
         prev_ssid = self.wifi_state[0] if getattr(self, "wifi_state", None) else None
         self.wifi_state = (ssid, int(sig or 0)) if ssid else (None, 0)
+        self._wifi_connecting = bool(connecting) and not bool(self.wifi_state[0])
         if not getattr(self, "_wifi_seen", False):
             self._wifi_seen = True
         elif prev_ssid != self.wifi_state[0]:
@@ -2398,14 +2403,15 @@ class Launcher(Gtk.Application):
                 pth_event_log.log_event("net", "wifi_down", "launcher", connected=False, signal=0)
                 self.show_toast("WiFi kapcsolat bontva", "wifi_off")
         if hasattr(self, "st_wifi"):
-            self.st_wifi.set_label(pth_netops.wifi_summary(*self.wifi_state))
+            self.st_wifi.set_label(pth_netops.wifi_summary(*self.wifi_state, connecting=self._wifi_connecting))
         if not from_bus:
             self._poll_radios(bool(self.wifi_state[0]), None)
         self._sync_radio_pills()
         if getattr(self, "quick_settings", None) is not None:
             self.quick_settings.wifi_ssid = self.wifi_state[0]
             self.quick_settings.wifi_signal = self.wifi_state[1]
-            if self.wifi_state[0]:
+            self.quick_settings.wifi_connecting = self._wifi_connecting
+            if self.wifi_state[0] or self._wifi_connecting:
                 self.quick_settings.wifi_enabled = True
             if self.quick_settings.is_visible():
                 self.quick_settings._sync_ui(update_sliders=False)
@@ -2452,11 +2458,12 @@ class Launcher(Gtk.Application):
         if bar is None:
             return
         ssid, signal = getattr(self, "wifi_state", None) or (None, 0)
+        connecting = bool(getattr(self, "_wifi_connecting", False))
         names, had_bt = getattr(self, "_bt_names", ()), bool((SETTINGS.get("audio") or {}).get("bt_last_mac"))
         on = self._radio_on
-        if ssid or "wifi" not in self._radio_asked:
-            state = pth_netops.radio_state(bool(ssid), on["wifi"], not self._wired)
-            bar.show("wifi", pth_topbar.wifi_look(ssid, signal, state), known=bool(ssid) or on["wifi"] is not None)
+        if ssid or connecting or "wifi" not in self._radio_asked:
+            state = pth_netops.radio_state(bool(ssid), on["wifi"], not self._wired, connecting=connecting)
+            bar.show("wifi", pth_topbar.wifi_look(ssid, signal, state), known=bool(ssid) or connecting or on["wifi"] is not None)
         if names or "bt" not in self._radio_asked:
             state = pth_netops.radio_state(bool(names), on["bt"], had_bt)
             bar.show("bt", pth_topbar.bt_look(names, state), known=bool(names) or on["bt"] is not None)
@@ -5355,6 +5362,7 @@ class Launcher(Gtk.Application):
                 w_on = st.get("wifi_on")
                 ssid = st.get("wifi_ssid")
                 sig = int(st.get("wifi_signal") or 0)
+                conn = bool(st.get("wifi_connecting"))
                 if w_on is not None:
                     self._radio_on["wifi"] = bool(w_on)
                     self._radio_asked.discard("wifi")
@@ -5362,7 +5370,10 @@ class Launcher(Gtk.Application):
                     if qs is not None:
                         qs.wifi_enabled = bool(w_on)
                         qs_dirty = True
-                self.set_wifi_state(ssid, sig, from_bus=True)
+                if conn:
+                    self.set_wifi_state(ssid, sig, from_bus=True, connecting=True)
+                else:
+                    self.set_wifi_state(ssid, sig, from_bus=True)
                 self.net.wifi_seen(ssid, sig)
         if st.get("bt_up"):
             if not self.net.bt.turning:
@@ -5692,6 +5703,8 @@ class Launcher(Gtk.Application):
             self.photo_frame.on_audio_event()
         if getattr(self, "vol_popover", None) is not None and self.vol_popover.visible:
             self.vol_popover._refresh_output()
+        if getattr(self, "quick_settings", None) is not None and self.quick_settings.is_visible():
+            self.quick_settings.on_audio_event()
         if self.stack.get_visible_child_name() == "settings":
             self.settings_frame.refresh_rail()
             snd = self.settings_frame.impl("hang")
@@ -5733,7 +5746,11 @@ class Launcher(Gtk.Application):
             if snd is not None and self.settings_frame.current == "hang":
                 snd.on_volume()
 
-    def _vol_read(self):
+    def _vol_read(self, retry=True):
+        if getattr(self, "_vol_retry_src", 0):
+            GLib.source_remove(self._vol_retry_src)
+            self._vol_retry_src = 0
+
         def done(_rc, out, _err):
             vol, muted = pth_volume_popover.parse_wpctl_volume(out)
             if vol is None:
@@ -5741,9 +5758,12 @@ class Launcher(Gtk.Application):
                         os.environ.get("PTH_DEMO_VOL") or os.environ.get("PTH_DEMO_MUTED") is not None):
                     vol = 50
                 else:
-                    # pl. épp váltó hangkimenet: a legutóbbi ismert érték marad kint
+                    # pl. épp váltó hangkimenet: a legutóbbi ismert érték marad kint, és egyszer újraolvassuk
                     if self.volume is None:
                         self.st_vol.set_label("…")
+                    if retry and not getattr(self, "_vol_retry_src", 0):
+                        self._vol_retry_src = GLib.timeout_add(
+                            500, lambda: (setattr(self, "_vol_retry_src", 0), self._vol_read(retry=False), False)[2])
                     return
             if os.environ.get("PTH_TEST"):
                 if os.environ.get("PTH_DEMO_VOL") and os.environ["PTH_DEMO_VOL"].isdigit():

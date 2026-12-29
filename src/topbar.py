@@ -74,6 +74,8 @@ def wifi_look(ssid, signal, state):
     if ssid:
         icon = {0: "wifi_0", 1: "wifi_1", 2: "wifi_2", 3: "wifi_3"}.get(pth_netops.signal_bars(signal), "halozat")
         return Look(icon, "on", one_line(ssid), "", f"WiFi, csatlakozva: {one_line(ssid)}")
+    if state == "connecting":
+        return Look("wifi_0", "grey", "Kapcsolódás…", "", "WiFi, kapcsolódás")
     if state == "lost":
         return Look("wifi_off", "warn", "Nincs kapcsolat", "", "WiFi, nincs kapcsolat")
     return Look("wifi_off", "none", say="WiFi, kikapcsolva" if state == "off" else "WiFi, nincs csatlakozva")

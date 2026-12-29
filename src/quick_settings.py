@@ -79,11 +79,13 @@ def brightness_method_label(method):
     return pth_bright.method_label(method)
 
 
-def wifi_tile_subtitle(enabled, ssid=None, signal=0):
+def wifi_tile_subtitle(enabled, ssid=None, signal=0, connecting=False):
     if not enabled:
         return "Kikapcsolva"
     if ssid:
         return str(ssid)
+    if connecting:
+        return "Kapcsolódás…"
     return "Nincs hálózat"
 
 
@@ -122,6 +124,7 @@ class QuickSettingsPanel:
         self.wifi_enabled = True
         self.wifi_ssid = None
         self.wifi_signal = 0
+        self.wifi_connecting = False
         self.bt_powered = False
         self.bt_device = ""
         self.muted = False
@@ -645,6 +648,8 @@ class QuickSettingsPanel:
             bars = pth_netops.signal_bars(self.wifi_signal)
             ic = {0: "wifi_0", 1: "wifi_1", 2: "wifi_2", 3: "wifi_3", 4: "halozat"}.get(bars, "halozat")
             self._set_tile_state(self.wifi_tile, "on", self.wifi_ssid, icon_name=ic)
+        elif self.wifi_enabled and self.wifi_connecting:
+            self._set_tile_state(self.wifi_tile, "on", "Kapcsolódás…", icon_name="wifi_0")
         elif self.wifi_enabled:
             self._set_tile_state(self.wifi_tile, "on", "Nincs hálózat", icon_name="wifi_0")
         else:
@@ -985,7 +990,7 @@ class QuickSettingsPanel:
             btn.set_sensitive(self.power_actions.sensitive_for(key))
 
     # ------------------------------------------------------------ élő frissítés
-    def _refresh_live_async(self):
+    def _refresh_output_async(self):
         if os.environ.get("PTH_TEST") or self._out_loading:
             return
         self._out_loading = True
@@ -1006,7 +1011,19 @@ class QuickSettingsPanel:
                 lbl = None
             GLib.idle_add(apply, lbl)
         threading.Thread(target=work, daemon=True).start()
-        self.app.net.refresh_radios()
+
+    def _refresh_live_async(self):
+        self._refresh_output_async()
+        if not os.environ.get("PTH_TEST"):
+            self.app.net.refresh_radios()
+
+    def on_audio_event(self):
+        """Hangkimenet változott (pl. Bluetooth hangszóró le- vagy felcsatlakozott)."""
+        if not self.visible:
+            return
+        self._refresh_output_async()
+        if self.nav.current() == "sound":
+            self._load_sound_outputs_async()
 
     def on_radio(self, kind, on):
         """Ki- vagy bekapcsolták a WiFi-t vagy a Bluetoothot, itt, a Beállításokban vagy máshol."""
@@ -1014,6 +1031,7 @@ class QuickSettingsPanel:
             self.wifi_enabled = bool(on)
             if not on:
                 self.wifi_ssid = None
+                self.wifi_connecting = False
         else:
             self.bt_powered = bool(on)
             if not on:
@@ -1031,10 +1049,17 @@ class QuickSettingsPanel:
             self.brightness = clamp_brightness(bctl.brightness)
             self.bright_method = bctl.method
             self.bright_supported = bool(bctl.supports_brightness())
+        net = getattr(self.app, "net", None)
+        if net is not None:
+            if net.wifi.on is not None:
+                self.wifi_enabled = bool(net.wifi.on)
+            if net.bt.on is not None:
+                self.bt_powered = bool(net.bt.on)
+        self.wifi_connecting = bool(getattr(self.app, "_wifi_connecting", False))
         ws = getattr(self.app, "wifi_state", None)
         if ws:
             self.wifi_ssid, self.wifi_signal = ws[0], int(ws[1] or 0)
-            if ws[0]:
+            if ws[0] or self.wifi_connecting:
                 self.wifi_enabled = True
         bt_lbl = self.app.st_bt.get_label() if hasattr(self.app, "st_bt") else ""
         if bt_lbl and bt_lbl not in ("Nincs csatlakoztatva", "…"):

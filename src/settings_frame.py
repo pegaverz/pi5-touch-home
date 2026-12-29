@@ -509,7 +509,7 @@ class SettingsFrame:
             return w.get_label() if w is not None else "…"
 
         ws = getattr(app, "wifi_state", None)
-        wifi = "…" if ws is None else netops.wifi_summary(*ws)
+        wifi = "…" if ws is None else netops.wifi_summary(*ws, connecting=bool(getattr(app, "_wifi_connecting", False)))
         bt = lbl("st_bt")
         net = wifi if bt in ("…", "Nincs csatlakoztatva", "nincs csatlakoztatva", "") else f"{wifi}, {bt}"
         ds_ = self.m.display_state()

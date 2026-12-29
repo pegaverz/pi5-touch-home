@@ -16,7 +16,9 @@ NM, NM_PATH = "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager
 BLUEZ, DEV1, ADAPTER1 = "org.bluez", "org.bluez.Device1", "org.bluez.Adapter1"
 PROPS, OBJMAN = "org.freedesktop.DBus.Properties", "org.freedesktop.DBus.ObjectManager"
 WIFI_TYPE, CONNECTED = 2, 100
-LOST_MS = 2500              # hálózatváltás közben ne villanjon fel a megszakadás
+CONNECTING_MIN, CONNECTING_MAX = 40, 90     # NMDeviceState: PREPARE..SECONDARIES
+LOST_MS = 2500              # 2 mp-nél rövidebb kiesésnél sehol ne villogjon
+SETTLE_MS = 800             # állapotváltások elcsendesedése után egyszeri valódi lekérdezés
 RECONNECT_MS = 1500         # D-Bus megszakadás után ennyi múlva kapcsolódik újra
 ICONS = {0: "wifi_0", 1: "wifi_1", 2: "wifi_2", 3: "wifi_3"}
 
@@ -37,7 +39,7 @@ def decode_ssid(raw):
     return s or None
 
 
-def net_look(wired, has_wifi, enabled, connected, strength):
+def net_look(wired, has_wifi, enabled, connected, strength, connecting=False):
     """(ikon, figyelmeztető-e), vagy None, ha nincs mit mutatni."""
     if wired:
         return "net_cable", False
@@ -45,6 +47,8 @@ def net_look(wired, has_wifi, enabled, connected, strength):
         return None
     if connected:
         return ICONS.get(pth_netops.signal_bars(strength), "halozat"), False
+    if connecting:
+        return "wifi_0", False
     return "wifi_off", bool(enabled)
 
 
@@ -60,7 +64,19 @@ class Status:
         self._nm_up, self._bt_up = False, False
         self._linked, self._bt_devs, self._bt_adapters = set(), {}, {}
         self._lost_src, self._asked, self._reconnect_src = 0, 0, 0
+        self._nm_settle_src, self._bt_settle_src = 0, 0
+        self._pub_wifi = {
+            "look": None, "connected": False, "connecting": False,
+            "ssid": None, "signal": 0, "wifi_on": None, "wired": False,
+        }
         self._last_snap = None
+
+    def _cancel_timer(self, attr):
+        tid = getattr(self, attr, 0)
+        if tid:
+            if GLib is not None:
+                GLib.source_remove(tid)
+            setattr(self, attr, 0)
 
     def start(self):
         self._reconnect_src = 0
@@ -92,8 +108,8 @@ class Status:
         sub = self.bus.signal_subscribe
         none = Gio.DBusSignalFlags.NONE
         sub(NM, PROPS, "PropertiesChanged", None, None, none, self._nm_props)
-        sub(NM, NM, "DeviceAdded", NM_PATH, None, none, lambda *_: self._find_device())
-        sub(NM, NM, "DeviceRemoved", NM_PATH, None, none, lambda *_: self._find_device())
+        sub(NM, NM, "DeviceAdded", NM_PATH, None, none, lambda *_: (self._find_device(), self._schedule_nm_settle()))
+        sub(NM, NM, "DeviceRemoved", NM_PATH, None, none, lambda *_: (self._find_device(), self._schedule_nm_settle()))
         sub(BLUEZ, PROPS, "PropertiesChanged", None, DEV1, none, self._bt_props)
         sub(BLUEZ, PROPS, "PropertiesChanged", None, ADAPTER1, none, self._bt_adapter_props)
         sub(BLUEZ, OBJMAN, "InterfacesAdded", None, None, none, self._bt_added)
@@ -122,26 +138,48 @@ class Status:
         self._call(dest, path, PROPS, "GetAll", GLib.Variant("(s)", (iface,)), done)
 
     # ---- pillanatkép a Kezdőlapnak
-    def _wifi_connected(self):
-        return self._dev.get("State") == CONNECTED and self._ap_path not in (None, "/")
+    def _raw_wifi(self):
+        wired = bool(str(self._root.get("PrimaryConnectionType") or "").startswith("802-3"))
+        has_wifi = self._dev_path is not None and "State" in self._dev
+        w_on = self._root.get("WirelessEnabled") if self._nm_up else None
+        if w_on is not None:
+            w_on = bool(w_on)
+        state = self._dev.get("State")
+        has_ap = self._ap_path not in (None, "/")
+        connected = bool(self._nm_up and state == CONNECTED and has_ap and self._ssid)
+        connecting = bool(
+            self._nm_up and not connected and not wired and w_on is not False
+            and (
+                (state is not None and CONNECTING_MIN <= state <= CONNECTING_MAX)
+                or (state == CONNECTED and has_ap and not self._ssid)
+            )
+        )
+        look = net_look(wired, has_wifi, w_on, connected, self._strength, connecting=connecting)
+        return {
+            "look": look,
+            "connected": connected,
+            "connecting": connecting,
+            "ssid": self._ssid if connected else None,
+            "signal": int(self._strength) if connected else 0,
+            "wifi_on": w_on,
+            "wired": wired,
+        }
 
     def _bt_connected_names(self):
         return [d["name"] for _p, d in sorted(self._bt_devs.items()) if d.get("connected") and d.get("name")]
 
     def snapshot(self):
-        up = self._wifi_connected()
-        w_on = self._root.get("WirelessEnabled") if self._nm_up else None
-        if w_on is not None:
-            w_on = bool(w_on)
+        pub = self._pub_wifi if self._lost_src else self._raw_wifi()
         bt_on = None
         if self._bt_up:
             bt_on = any(self._bt_adapters.values()) if self._bt_adapters else False
         return {
             "nm_up": bool(self._nm_up),
-            "wifi_ssid": self._ssid if up else None,
-            "wifi_signal": int(self._strength) if up else 0,
-            "wifi_on": w_on,
-            "wired": bool(str(self._root.get("PrimaryConnectionType") or "").startswith("802-3")),
+            "wifi_ssid": pub["ssid"],
+            "wifi_signal": int(pub["signal"]),
+            "wifi_on": pub["wifi_on"],
+            "wifi_connecting": bool(pub["connecting"]),
+            "wired": bool(pub["wired"]),
             "bt_up": bool(self._bt_up),
             "bt_on": bt_on,
             "bt_names": self._bt_connected_names(),
@@ -159,15 +197,38 @@ class Status:
 
     # ---- hálózat
     def _load_nm(self):
+        self._cancel_timer("_nm_settle_src")
         self._nm_up = True
         self._get_all(NM_PATH, NM, self._root_known)
         self._find_device()
 
     def _nm_gone(self):
+        self._cancel_timer("_lost_src")
+        self._cancel_timer("_nm_settle_src")
         self._nm_up = False
         self._root, self._dev, self._dev_path, self._ap_path = {}, {}, None, None
         self._ssid, self._strength = None, 0
         self._sync()
+
+    def _schedule_nm_settle(self):
+        """Állapotváltás után elcsendesedve egyszer lekérdezi a valódi NM állapotot."""
+        if GLib is None or not self._nm_up or self.bus is None:
+            return
+        self._cancel_timer("_nm_settle_src")
+        self._nm_settle_src = GLib.timeout_add(SETTLE_MS, self._nm_settle_run)
+
+    def _nm_settle_run(self):
+        self._nm_settle_src = 0
+        if not self._nm_up or self.bus is None:
+            return False
+        self._get_all(NM_PATH, NM, self._root_known)
+        if self._dev_path is None:
+            self._find_device()
+        else:
+            p = self._dev_path
+            self._get_all(p, NM + ".Device", lambda props, dev=p: self._device_props(dev, props, force_ap=True))
+            self._get_all(p, NM + ".Device.Wireless", lambda props, dev=p: self._device_props(dev, props, force_ap=True))
+        return False
 
     def _root_known(self, props):
         self._root = {k: props.get(k) for k in ("PrimaryConnectionType", "WirelessEnabled")}
@@ -203,23 +264,33 @@ class Status:
         if path is None:
             self._sync()
             return
-        self._get_all(path, NM + ".Device", lambda props: self._device_props(path, props))
-        self._get_all(path, NM + ".Device.Wireless", lambda props: self._device_props(path, props))
+        self._get_all(path, NM + ".Device", lambda props: self._device_props(path, props, force_ap=True))
+        self._get_all(path, NM + ".Device.Wireless", lambda props: self._device_props(path, props, force_ap=True))
 
-    def _device_props(self, path, props):
+    def _device_props(self, path, props, force_ap=False):
         if path != self._dev_path:
             return
         if "State" in props:
-            self._dev["State"] = props["State"]
-            if props["State"] != CONNECTED:
+            st = props["State"]
+            self._dev["State"] = st
+            # Köztes kapcsolódási állapotoknál (40..90) nem töröljük az AP adatait, mert
+            # az ActiveAccessPoint már ilyenkor beáll, és 100-nál nem változik újra.
+            if st < CONNECTING_MIN or st > CONNECTED:
                 self._ssid, self._strength = None, 0
         ap = props.get("ActiveAccessPoint")
-        if ap is not None and ap != self._ap_path:
+        if ap is not None and (force_ap or ap != self._ap_path):
             self._ap_path = ap
             if ap == "/":
                 self._ssid, self._strength = None, 0
             else:
-                self._get_all(ap, NM + ".AccessPoint", lambda got: self._ap_props(ap, got))
+                self._get_all(ap, NM + ".AccessPoint", lambda got, a=ap: self._ap_props(a, got))
+        elif self._dev.get("State") == CONNECTED:
+            if self._ap_path not in (None, "/") and self._ssid is None:
+                ap_cur = self._ap_path
+                self._get_all(ap_cur, NM + ".AccessPoint", lambda got, a=ap_cur: self._ap_props(a, got))
+            elif self._ap_path in (None, "/"):
+                self._get_all(path, NM + ".Device.Wireless",
+                              lambda got, p=path: self._device_props(p, got, force_ap=True))
         self._sync()
 
     def _ap_props(self, path, props):
@@ -242,35 +313,41 @@ class Status:
             if mine:
                 self._root.update(mine)
                 self._sync()
+                self._schedule_nm_settle()
         elif iface.startswith(NM + ".Device"):
             self._device_props(path, props)
+            if path == self._dev_path and ("State" in props or "ActiveAccessPoint" in props):
+                self._schedule_nm_settle()
         elif iface == NM + ".AccessPoint":
             self._ap_props(path, props)
 
     def _sync(self):
-        wired = str(self._root.get("PrimaryConnectionType") or "").startswith("802-3")
-        up = self._wifi_connected()
-        look = net_look(wired, self._dev_path is not None and "State" in self._dev, self._root.get("WirelessEnabled"),
-                        up, self._strength)
+        raw = self._raw_wifi()
+        hold = (
+            self._nm_up
+            and self._pub_wifi["connected"]
+            and not raw["connected"]
+            and not raw["wired"]
+            and raw["wifi_on"] is True
+            and GLib is not None
+        )
         if self._lost_src:
-            if look is not None and look[1]:
-                self._notify_snap_if_changed()
+            if hold:
                 return
-            if GLib is not None:
-                GLib.source_remove(self._lost_src)
-            self._lost_src = 0
-        if look is not None and look[1] and self.net is not None and not self.net[1] and GLib is not None:
-            self._lost_src = GLib.timeout_add(LOST_MS, self._lost, look)
-            self._notify_snap_if_changed()
+            self._cancel_timer("_lost_src")
+        if hold:
+            self._lost_src = GLib.timeout_add(LOST_MS, self._lost)
             return
-        self._show(look)
+        self._publish_wifi(raw)
 
-    def _lost(self, look):
+    def _lost(self):
         self._lost_src = 0
-        self._show(look)
+        self._publish_wifi(self._raw_wifi())
         return False
 
-    def _show(self, look):
+    def _publish_wifi(self, raw):
+        self._pub_wifi = raw
+        look = raw["look"]
         if look != self.net:
             self.net = look
             self._emit_change()
@@ -298,15 +375,31 @@ class Status:
         self._sync_bt()
 
     def _load_bt(self):
+        self._cancel_timer("_bt_settle_src")
         self._bt_up = True
         self._call(BLUEZ, "/", OBJMAN, "GetManagedObjects", None, self._bt_apply_objects)
 
     def _bt_gone(self):
+        self._cancel_timer("_bt_settle_src")
         self._bt_up = False
         self._linked = set()
         self._bt_devs = {}
         self._bt_adapters = {}
         self._sync_bt()
+
+    def _schedule_bt_settle(self):
+        """Bluetooth-váltás után elcsendesedve egyszer lekérdezi a valódi BlueZ állapotot."""
+        if GLib is None or not self._bt_up or self.bus is None:
+            return
+        self._cancel_timer("_bt_settle_src")
+        self._bt_settle_src = GLib.timeout_add(SETTLE_MS, self._bt_settle_run)
+
+    def _bt_settle_run(self):
+        self._bt_settle_src = 0
+        if not self._bt_up or self.bus is None:
+            return False
+        self._call(BLUEZ, "/", OBJMAN, "GetManagedObjects", None, self._bt_apply_objects)
+        return False
 
     def _bt_dev_loaded(self, path, props):
         cur = self._bt_devs.setdefault(path, {"connected": False, "name": ""})
@@ -335,12 +428,14 @@ class Status:
             self._get_all(path, DEV1, lambda got, p=path: self._bt_dev_loaded(p, got), dest=BLUEZ)
         if changed:
             self._sync_bt()
+            self._schedule_bt_settle()
 
     def _bt_adapter_props(self, _bus, _sender, path, _iface, _signal, params):
         _name, props, _gone = params.unpack()
         if "Powered" in props:
             self._bt_adapters[path] = bool(props["Powered"])
             self._sync_bt()
+            self._schedule_bt_settle()
 
     def _bt_added(self, _bus, _sender, _path, _iface, _signal, params):
         path, ifaces = params.unpack()
@@ -356,6 +451,7 @@ class Status:
             changed = True
         if changed:
             self._sync_bt()
+            self._schedule_bt_settle()
 
     def _bt_removed(self, _bus, _sender, _path, _iface, _signal, params):
         path, ifaces = params.unpack()
@@ -370,10 +466,12 @@ class Status:
             changed = True
         if changed:
             self._sync_bt()
+            self._schedule_bt_settle()
 
     def _sync_bt(self):
-        if bool(self._linked) != self.bt:
-            self.bt = bool(self._linked)
+        on = bool(self._bt_connected_names())
+        if on != self.bt:
+            self.bt = on
             self._emit_change()
         else:
             self._notify_snap_if_changed()

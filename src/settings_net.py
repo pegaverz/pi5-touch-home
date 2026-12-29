@@ -80,7 +80,8 @@ class NetworkCategory:
     def on_status(self):
         """A közös WiFi- és BT-állapotból (a kezdőlap és a bal sáv is ezt használja)."""
         ws = getattr(self.app, "wifi_state", None)
-        self.wifi_row.set_value("…" if ws is None else (ws[0] or "Nincs kapcsolat"))
+        connecting = bool(getattr(self.app, "_wifi_connecting", False))
+        self.wifi_row.set_value("…" if ws is None else (ws[0] or ("Kapcsolódás…" if connecting else "Nincs kapcsolat")))
         bt = self.app.st_bt.get_label() if hasattr(self.app, "st_bt") else "…"
         self.bt_row.set_value(bt)
         aud = self.m.SETTINGS.get("audio") or {}
