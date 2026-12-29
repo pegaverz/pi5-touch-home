@@ -5115,6 +5115,8 @@ class Launcher(Gtk.Application):
     def _alarm_start(self):
         if getattr(self, "photo_frame", None) is not None:
             self.photo_frame.close("alarm")
+        if self.home_panel_open():
+            self.home_panel.close(immediate=True)
         self.countdown.stop()
         self.timer_end = None
         self._timer_persist()

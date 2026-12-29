@@ -594,11 +594,15 @@ def forecast(kind, now, temp=-1.0, extra=True):
 
 
 class FakeHA:
-    def __init__(self, house=None, token=None, port=0, noise=0.0, suggestions=None):
+    def __init__(self, house=None, token=None, port=0, noise=0.0, suggestions=None, camera_handler=None):
         self.house = house or demo_house()
         self.token = token or make_token()
         self.port, self.noise = port, noise
         self.suggestions = suggestions          # None: ez a HA nem tud javaslatot adni
+        self.camera_handler = camera_handler    # fn(eid, req_index) -> (status, content_type, body, delay_s)
+        self.camera_requests = []               # [(eid, auth_ok, has_query_token, ts)]
+        self.camera_in_flight = {}              # eid -> count
+        self.camera_max_parallel = {}           # eid -> max concurrent
         self.calls, self.auths, self.connects, self.pings = [], [], 0, 0
         self.asked = []                         # az előzmény-kérések
         self.rejected, self.muted = set(), set()
@@ -727,12 +731,54 @@ class FakeHA:
         if not w.is_closing():
             w.write(ha_ws.encode_frame(ha_ws.OP_TEXT, json.dumps(obj, ensure_ascii=False).encode()))
 
+    async def _handle_camera_proxy(self, w, first_line, headers):
+        from urllib.parse import unquote, urlsplit
+        parts = first_line.split(" ")
+        raw_target = parts[1] if len(parts) > 1 else ""
+        parsed = urlsplit(raw_target)
+        eid = unquote(parsed.path[len("/api/camera_proxy/"):])
+        auth_hdr = headers.get("authorization", "")
+        auth_ok = auth_hdr == f"Bearer {self.token}"
+        has_q_tok = "token=" in parsed.query.lower() or "access_token=" in parsed.query.lower()
+        self.camera_requests.append((eid, auth_ok, has_q_tok, time.monotonic()))
+        if not auth_ok:
+            w.write(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            await w.drain()
+            return
+        if self.camera_handler is None or eid not in self.house.states:
+            w.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            await w.drain()
+            return
+        cur = self.camera_in_flight.get(eid, 0) + 1
+        self.camera_in_flight[eid] = cur
+        self.camera_max_parallel[eid] = max(self.camera_max_parallel.get(eid, 0), cur)
+        idx = sum(1 for r in self.camera_requests if r[0] == eid)
+        try:
+            status, ctype, body, delay_s = self.camera_handler(eid, idx)
+            if delay_s > 0:
+                await asyncio.sleep(delay_s)
+            head = (f"HTTP/1.1 {status} {'OK' if status == 200 else 'Error'}\r\n"
+                    f"Content-Type: {ctype}\r\n"
+                    f"Content-Length: {len(body)}\r\n"
+                    "Connection: close\r\n\r\n").encode("latin-1")
+            w.write(head + body)
+            await w.drain()
+        except (OSError, asyncio.CancelledError):
+            pass
+        finally:
+            self.camera_in_flight[eid] = max(0, self.camera_in_flight.get(eid, 1) - 1)
+
     async def _client(self, r, w):
         try:
             head = (await r.readuntil(b"\r\n\r\n")).decode("latin-1")
-            key = next((ln.split(":", 1)[1].strip() for ln in head.split("\r\n")
-                        if ln.lower().startswith("sec-websocket-key:")), None)
-            if not head.startswith("GET /api/websocket ") or key is None:
+            lines = head.split("\r\n")
+            first_line = lines[0] if lines else ""
+            hdrs = {k.strip().lower(): v.strip() for k, _s, v in (ln.partition(":") for ln in lines[1:]) if k}
+            if first_line.startswith("GET /api/camera_proxy/"):
+                await self._handle_camera_proxy(w, first_line, hdrs)
+                return
+            key = hdrs.get("sec-websocket-key")
+            if not first_line.startswith("GET /api/websocket ") or key is None:
                 w.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
                 await w.drain()
                 return
@@ -897,23 +943,114 @@ class FakeHA:
         self._set(eid, state, attrs)
 
 
+def _gen_camera_jpeg(w, h, bg, accent, label, seq):
+    """Generált teszt-kamerakép (nincs valódi fotó): sorszám és színes sávok, hogy a frissülés látszódjon."""
+    import io
+    from PIL import Image, ImageDraw
+    im = Image.new("RGB", (w, h), bg)
+    dr = ImageDraw.Draw(im)
+    # Mozgó sáv és sorszám-kocka, így képen azonnal látszik a képcsere
+    stripe_w = max(8, w // 12)
+    sx = (seq * stripe_w) % max(1, w)
+    dr.rectangle([sx, 0, min(w, sx + stripe_w), h], fill=accent)
+    dr.rectangle([w // 10, h // 4, w * 9 // 10, h * 3 // 4], outline=accent, width=max(3, min(w, h) // 90))
+    # Egyszerű kontrasztos sávok a sarkokban (vágás és arány ellenőrzéséhez!)
+    c = max(12, min(w, h) // 10)
+    dr.rectangle([0, 0, c, c], fill=(230, 50, 50))
+    dr.rectangle([w - c, 0, w, c], fill=(50, 200, 90))
+    dr.rectangle([0, h - c, c, h], fill=(60, 130, 240))
+    dr.rectangle([w - c, h - c, w, h], fill=(240, 210, 40))
+    dr.text((w // 6, h // 2 - 12), f"{label}  #{seq}  {w}x{h}", fill=(17, 20, 22) if sum(bg) > 500 else (245, 247, 248))
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=82)
+    im.close()
+    return buf.getvalue()
+
+
+def cameras_house(n=4, scenario="normal"):
+    """Kitalált kamerás ház: 0, 1, 2, 4, 7 kamerával, eltérő arányokkal és hibákkal."""
+    h = House()
+    h.area("nappali", "Nappali")
+    h.area("konyha", "Konyha")
+    h.entity("light.nappali", "on", h.device("Állólámpa", "nappali"), attrs={**DIM, "brightness": 180})
+    h.sensor("sensor.nappali_t", 21.5, "temperature", "°C", h.device("Hőmérő", "nappali"), "Hőmérséklet")
+    names = [
+        "Előszoba", "Terasz", "Garázs", "Kert", "Kapu", "Padlás", "Pince",
+    ]
+    for i in range(n):
+        d = h.device(names[i % len(names)], "nappali" if i == 0 else None)
+        state = "unavailable" if scenario == "mixed" and i == 3 else "idle"
+        h.entity(f"camera.cam_{i + 1}", state, d, attrs={"supported_features": 2})
+    return h
+
+
+def make_camera_handler(scenario="normal"):
+    """Generált kamerakép-kezelő az ál-HA-hoz (nincs lemezre mentés, nincs valódi fotó)."""
+    palettes = [
+        ((32, 64, 96), (92, 180, 250), 1280, 720),     # 16:9 sötét
+        ((242, 244, 246), (25, 110, 180), 1280, 720),  # 16:9 nagyon világos (kontrasztpróba!)
+        ((38, 72, 48), (240, 195, 65), 1680, 1080),    # 14:9 nem-16:9 (mint a valódi!)
+        ((46, 36, 68), (235, 110, 145), 720, 1280),    # 9:16 álló arány!
+        ((22, 24, 28), (160, 170, 185), 3840, 2160),   # 4K sötét!
+        ((60, 48, 30), (245, 160, 60), 960, 720),      # 4:3
+        ((20, 60, 64), (100, 230, 200), 1920, 1080),   # FullHD
+    ]
+    names = ["Előszoba", "Terasz", "Garázs", "Kert", "Kapu", "Padlás", "Pince"]
+    cache = {}
+
+    def handler(eid, idx):
+        try:
+            num = int(eid.rsplit("_", 1)[1]) - 1
+        except (ValueError, IndexError):
+            num = 0
+        if scenario == "mixed":
+            if num == 2 and idx >= 2:
+                return 200, "image/jpeg", _gen_camera_jpeg(640, 360, (40, 40, 40), (240, 180, 60), names[num], idx), 11.0
+            if num == 3:
+                return 500, "text/plain", b"err", 0.1
+        if scenario == "slow":
+            delay = 8.0 if num == 0 else 0.05
+        elif scenario == "error":
+            return 500, "text/plain", b"err", 0.1
+        else:
+            delay = 0.05
+        bg, acc, w, h = palettes[num % len(palettes)]
+        if scenario == "normal":
+            # 1..4 vegyes sötét / világos / 14:9 / álló — 4K az 5. kamerán
+            if num == 4:
+                w, h = 3840, 2160
+        key = (eid, idx % 6)
+        if key not in cache:
+            cache[key] = _gen_camera_jpeg(w, h, bg, acc, names[num % len(names)], idx)
+        return 200, "image/jpeg", cache[key], delay
+
+    return handler
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=18123)
     ap.add_argument("--token-file", required=True)
     ap.add_argument("--noise", type=float, default=0.0, help="véletlen mérésváltozás másodpercenként")
-    ap.add_argument("--house", choices=("demo", "panel", "detail", "group", "temps", "tint"), default="demo")
+    ap.add_argument("--house", choices=("demo", "panel", "detail", "group", "temps", "tint", "cameras"), default="demo")
+    ap.add_argument("--cameras", type=int, default=4, help="kamerák száma (--house cameras)")
+    ap.add_argument("--camera-scenario", choices=("normal", "mixed", "slow", "error"), default="normal")
     ap.add_argument("--weather", default="", help="időjárás-források JSON-listában: az add_weather paraméterei")
     ap.add_argument("--forecast-delay", type=float, default=0.0)
     ap.add_argument("--temps", default="{}", help="a temps_house paraméterei JSON-ban; recorder: van-e naplózás")
     a = ap.parse_args()
     opts = json.loads(a.temps)
     recorder = opts.pop("recorder", True)
-    house = {"temps": lambda: temps_house(**opts), "panel": panel_house, "detail": detail_house, "demo": demo_house, "group": group_house, "tint": tint_house}[a.house]()
+    house = {
+        "temps": lambda: temps_house(**opts), "panel": panel_house, "detail": detail_house,
+        "demo": demo_house, "group": group_house, "tint": tint_house,
+        "cameras": lambda: cameras_house(n=a.cameras, scenario=a.camera_scenario),
+    }[a.house]()
     house.recorder = recorder
     for kw in json.loads(a.weather or "[]"):
         add_weather(house, **kw)
-    with FakeHA(house=house, port=a.port, noise=a.noise) as ha:
+    cam_handler = make_camera_handler(a.camera_scenario) if a.house == "cameras" else None
+    with FakeHA(house=house, port=a.port, noise=a.noise, camera_handler=cam_handler) as ha:
         ha.forecast_delay = a.forecast_delay
         ha.cover_s = 0.0 if a.house == "demo" else 4.0
         fd = os.open(a.token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -934,6 +1071,14 @@ def main():
                 ha.rename(p[1], p[2].strip())
             elif p[0] == "remove":
                 ha.remove(p[1])
+            elif p[0] == "addcam":
+                eid, name = p[1], p[2].strip()
+                def _add(house, eid=eid, name=name):
+                    house.entity(eid, "idle", house.device(name), attrs={"supported_features": 2})
+                    ha._fire("state_changed", {"entity_id": eid, "old_state": None, "new_state": house.states[eid]})
+                ha.edit(_add, "entity_registry_updated")
+            elif p[0] == "camlog":
+                print(f"cam_reqs {len(ha.camera_requests)} max_par {ha.camera_max_parallel}", flush=True)
             elif p[0] in ("drop", "down", "up"):
                 getattr(ha, p[0])()
             elif p[0] == "log":

@@ -21,6 +21,9 @@
 - **Ablakmozgás és képkivágás hibatűrése:** a képkivágás minden bemenetet egy helyen ellenőriz (véges, pozitív, pufferen belüli téglalap), hibás vagy hiányzó ablakhelynél és képméret-eltérésnél naplóval azonnali váltásra esik vissza, és egy animáció hibája egyik mozgásnál (teljes képernyő, osztott nézet, méretváltás, Appváltó) sem hagyhat beragadt réteget vagy omolhat össze.
 - **Billentyűhang a kijelző hangszóróján (Beállítások › Hang):** új háromállású választó (*Kijelző / Mint a többi hang / Ki*, alapértelmezett: *Kijelző*). *Kijelző* módban a kattanás HDMI-n szól Bluetooth-zene mellett is (a fő kimenet és a HDMI tárolt hangerejének átállítása nélkül, némításkor elhallgatva, eltűnő HDMI-nél visszaesve és visszatérve); *Mint a többi hang* módban Bluetooth-nál a csatorna nyitva marad, amíg a billentyűzet látszik, így nem marad ki az első hang.
 
+### Otthon ablak (Home Assistant)
+- **Kamerák az Otthon ablakban, frissülő képekkel:** új „Kamerák” sor közvetlenül a Hőmérséklet fölött (elrejthető és átrendezhető a *Beállítások › Szolgáltatások › Home Assistant › Eszközök* lapon). A rács 1, 2, 2×2 vagy görgethető nézetben azonnal megnyílik, a képek háttérszálon, a megjelenítési méretre kicsinyítve, egyidejű kérés nélkül érkeznek (a kulcs csak fejlécben megy, kép és cím nem kerül lemezre vagy naplóba). A nagy ablak az Otthon ablak fölé nő, arányt tartva fekete csík nélkül, teljes képernyős nézettel, lapozással és különválasztott képforrással meg megjelenítővel a következő kör videólejátszásához.
+
 ---
 
 ## v0.7.0 – 2026-12-28

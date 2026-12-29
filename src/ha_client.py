@@ -32,6 +32,7 @@ import traceback
 from datetime import UTC, datetime
 
 import event_log
+import ha_cameras as cameras
 import ha_model as model
 import ha_store as store
 import ha_temps as temps
@@ -51,7 +52,7 @@ SUGGEST_S = 5
 PREFS_SAVE_S = 3
 HISTORY_S = 300               # nyitott hőmérséklet-oldalnál ennyi időnként kérjük le újra a napot
 REGISTRIES = ("area", "device", "entity")
-_CONTROL = model.SHOWN_DOMAINS | model.EXTRA_DOMAINS
+_CONTROL = model.SHOWN_DOMAINS | model.EXTRA_DOMAINS | {"camera"}
 _SENSOR_CLASSES = frozenset({"temperature", "humidity", "power", "energy", "battery"})
 _BINARY_CLASSES = frozenset(model.OPENING_CLASSES) | frozenset(model.ALARM_CLASSES)
 _SHAPE = ("friendly_name", "device_class", *model.GROUP_ATTRS)
@@ -61,6 +62,7 @@ EMPTY = {"status": "off", "reason": None, "stale": False, "rooms": [], "tiles": 
              "lights_on": 0, "lights_off": 0, "rooms": {}, "open": [], "alarms": [], "openings_total": 0},
          "catalog": {"rooms": [], "hidden": [], "areas": []}, "here": "", "arranged": [], "counts": {"rooms": 0, "devices": 0},
          "temps": {"unit": "°C", "items": {}, "page": [], "outside": None, "history": None, "loading": True},
+         "cameras": {"on": True, "items": [], "page": []},
          "weather": {"rows": [], "choice": "", "source": None, "name": "", "state": None, "lost": None, "forecast": {}},
          "entities": {}}
 
@@ -151,6 +153,7 @@ class _Core:
         self._live, self._dirty, self._room_dirty = {}, set(), False
         self._catalog = EMPTY["catalog"]
         self.unit = None                   # a ház hőmérséklet-egysége a HA beállításából
+        self._cams = []                    # kamerák a HA sorrendjében
         self._thermos, self._thermo_ids = [], frozenset()       # a hőmérők; amelyik értékének változása számít
         self._history, self._history_ids, self._history_at = None, frozenset(), 0.0
         self._history_on = self._history_busy = False
@@ -466,6 +469,7 @@ class _Core:
         self._make_catalog()
         self._thermos = temps.find(self.layout, self.states, self.reg["entity"], self.classes)
         self._mark_thermometers()
+        self._cams = cameras.find(self.reg["area"], self.reg["device"], self.reg["entity"], self.states)
         self._weather_rows = weather.sources(self.others, self.reg["entity"], self.reg["device"], self._home)
         self._check_favorites()
         if publish:
@@ -546,7 +550,7 @@ class _Core:
             "here": self.prefs.here, "arranged": list(self.prefs.order),
             "counts": {"rooms": sum(1 for r in rows if r["id"] != model.OTHER),
                        "devices": len(self._live)},
-            "temps": self._temps(), "weather": self._weather(),
+            "temps": self._temps(), "cameras": cameras.snapshot_data(self._cams, self.prefs), "weather": self._weather(),
             "entities": {i: self.get(i) or self.others.get(i) for i in self._followed}})
 
     # -------------------------------------------------------------- hőmérők és az elmúlt nap
@@ -648,6 +652,24 @@ class _Core:
     def _thermometers_changed(self):
         self._prefs_changed()
         self._mark_thermometers()
+        self._publish()
+
+    # -------------------------------------------------------------- kamerák
+    def set_cameras_on(self, on):
+        self.prefs.cameras_on = bool(on)
+        self._prefs_changed()
+        self._publish()
+
+    def set_camera_visible(self, key, on):
+        c = next((c for c in self._cams if c.key == key), None)
+        if c is not None:
+            self.prefs.set_camera_visible(c.key, on, c.default)
+            self._prefs_changed()
+            self._publish()
+
+    def set_camera_order(self, keys):
+        self.prefs.set_camera_order(keys)
+        self._prefs_changed()
         self._publish()
 
     # -------------------------------------------------------------- időjárás és külön kért entitások
@@ -1116,6 +1138,25 @@ class HomeAssistant:
     def set_outside(self, entity_id):
         """A kinti hőmérő; üres: nincs megadva."""
         self._post("set_outside", entity_id)
+
+    def set_cameras_on(self, on):
+        """A kamerák csoport közös kapcsolója. Csak helyi."""
+        self._post("set_cameras_on", bool(on))
+
+    def set_camera_visible(self, key, on):
+        """Egy kamera láthatósága (nyilvántartási kulccsal). Csak helyi."""
+        self._post("set_camera_visible", key, bool(on))
+
+    def set_camera_order(self, keys):
+        """Saját kamerasorrend (nyilvántartási kulcsokkal); None: vissza a HA sorrendjére."""
+        self._post("set_camera_order", list(keys) if keys else None)
+
+    def camera_credentials(self):
+        """(cím, kulcs) a kamerakép-letöltőnek; naplóba vagy pillanatképbe soha nem kerül."""
+        core = self._core
+        if core is None:
+            return "", ""
+        return core.address or "", core._token or ""
 
     def watch_history(self, on):
         """Amíg be van kapcsolva, az elmúlt nap a pillanatképben van, és ötpercenként frissül."""

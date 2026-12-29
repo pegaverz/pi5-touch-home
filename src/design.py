@@ -810,6 +810,29 @@ window.ds-hp-win.ds.ds-dark { background: transparent; background-image: none; b
 .ds .ds-hp-segb.is-on label, .ds .ds-hp-btn.is-on label, .ds .ds-apps-filter-btn.is-sel label { font-weight: 700; }
 .ds .ds-hp-row { min-height: 48px; padding: 0; border-radius: 18px; }
 .ds .ds-hp-row label { font-size: 16px; font-weight: 500; }
+.ds .ds-cam-order { padding: 0 20px 0 4px; }
+.ds .ds-line.is-cam-row .ds-row { padding-right: 10px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.ds .ds-line.is-cam-row.is-first .ds-row { border-top-left-radius: 10px; border-top-right-radius: 0; }
+.ds .ds-line.is-cam-row.is-last .ds-row { border-bottom-left-radius: 10px; border-bottom-right-radius: 0; }
+.ds .ds-line.is-cam-row.is-first .ds-side { border-top-right-radius: 10px; }
+.ds .ds-line.is-cam-row.is-last .ds-side { border-bottom-right-radius: 10px; }
+.ds .ds-cam-hit { background: transparent; border: none; padding: 0; border-radius: 20px; }
+.ds .ds-cam-hit:active { background: rgba(255, 255, 255, 0.12); }
+.ds .ds-cam-play { min-width: 52px; min-height: 52px; border-radius: 999px; background: rgba(12, 13, 14, 0.78); border: 1px solid rgba(255, 255, 255, 0.24); }
+.ds .ds-cam-open { min-width: 48px; min-height: 48px; margin: 8px; padding: 0 12px; border-radius: 24px; background: rgba(12, 13, 14, 0.78); border: 1px solid rgba(255, 255, 255, 0.22); }
+.ds .ds-cam-open.is-icon-only { padding: 0; }
+.ds .ds-cam-open:active { background: rgba(12, 13, 14, 0.94); }
+.ds .ds-cam-open-lbl { font-size: 14px; font-weight: 600; color: #f2f4f5; }
+.ds .ds-cam-head { min-height: 56px; padding: 4px 8px 4px 18px; }
+.ds .ds-cam-title { font-size: 20px; font-weight: 700; }
+.ds .ds-cam-dot { min-width: 9px; min-height: 9px; border-radius: 999px; }
+.ds .ds-cam-status { font-size: 14px; font-weight: 500; font-feature-settings: "tnum"; }
+.ds .ds-cam-status.is-live, .ds .ds-cam-status.is-stale { font-weight: 700; }
+.ds .ds-cam-fs-bar { margin: 12px; }
+.ds .ds-cam-fs-btn { min-width: 48px; min-height: 48px; border-radius: 24px; background: rgba(12, 13, 14, 0.78); border: 1px solid rgba(255, 255, 255, 0.24); }
+.ds .ds-cam-fs-btn:active { background: rgba(12, 13, 14, 0.94); }
+.ds .ds-cam-fs-timer { margin: 12px; padding: 8px 14px; border-radius: 20px; background: rgba(12, 13, 14, 0.78); border: 1px solid rgba(255, 255, 255, 0.22); }
+.ds .ds-cam-fs-timer-lbl { font-size: 18px; font-weight: 700; color: #f2f4f5; font-feature-settings: "tnum"; }
 
 window.ds-toast-win,
 window.ds-toast-win.ds.ds-light,
@@ -1126,6 +1149,12 @@ COLORS = """
 {T} .ds-hp-btn.is-ask label {{ color: {warn_fg}; }}
 {T} .ds-hp-tile:active {{ background: alpha(currentColor, 0.10); }}
 {T} .ds-hp-num {{ color: {fg}; }}
+{T} .ds-cam-head {{ background: {sheet}; }}
+{T} .ds-cam-status {{ color: {dim}; }}
+{T} .ds-cam-status.is-live, {T} .ds-cam-status.is-stale {{ color: {fg}; }}
+{T} .ds-cam-dot {{ background: {danger}; }}
+{T} .ds-cam-dot.is-stale {{ background: {warn}; }}
+{T} .ds-cam-open-lbl, {T} .ds-cam-fs-timer-lbl {{ color: #f2f4f5; }}
 {T} .ds-hp-tile.is-warn .ds-hp-num {{ color: {warn_fg}; }}
 {T} .ds-hp-tile.is-warn {{ background: {warn}; box-shadow: {warn_ring}; color: {warn_fg}; }}
 {T} .ds-hp-tile.is-warn .ds-hp-name, {T} .ds-hp-tile.is-warn .ds-hp-state {{ color: {warn_fg}; }}
@@ -1277,6 +1306,9 @@ window:not(.no-anim) .ds .ds-rail-item:active {{
 window.ds.ds-hp-win:not(.no-anim) .ds-hp-name,
 window.ds.ds-hp-win:not(.no-anim) .ds-hp-state {{
     transition: color {m["light"]}ms {eo};
+}}
+window.ds.ds-hp-win:not(.no-anim) .ds-cam-fs-bar {{
+    transition: opacity 180ms {eio};
 }}
 window:not(.no-anim) .ds switch.ds-switch,
 window:not(.no-anim) .ds switch.ds-switch slider {{
