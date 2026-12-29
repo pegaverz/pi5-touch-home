@@ -298,5 +298,96 @@ class TestCpuGraphSamplingAndVisibility(unittest.TestCase):
         graph.queue_draw.assert_called_once()
 
 
+class TestVncGuardSingleLoop(unittest.TestCase):
+    """4. pont: egyszerre csak egy VNC-őr hurok és egy őr, frissítés után is; leálláskor újraindul."""
+
+    def test_already_running_exits_with_75(self):
+        import vnc_guard
+
+        self.assertEqual(getattr(vnc_guard, "EXIT_ALREADY_RUNNING", None), 75)
+        with mock.patch.object(vnc_guard, "fcntl", mock.MagicMock()), \
+             mock.patch.object(vnc_guard, "_acquire_single_instance_lock", return_value=None):
+            self.assertEqual(vnc_guard.run_loop(), 75)
+
+    def test_supervisor_loop_cmd_stops_on_75_and_restarts_on_crash(self):
+        import vnc_guard
+
+        self.assertTrue(hasattr(vnc_guard, "supervisor_loop_cmd"), "hiányzik a supervisor_loop_cmd")
+        cmd = vnc_guard.supervisor_loop_cmd("/opt/pi5-touch-home/vnc_guard.py")
+        self.assertIn("75", cmd)
+        self.assertIn("break", cmd)
+        self.assertIn("while kill -0", cmd)
+
+    def test_post_update_cleans_old_vnc_loop_and_config_breaks_on_75(self):
+        import pathlib
+        import post_update
+
+        cfg_sh = (pathlib.Path(SRC_DIR).parent / "config.sh").read_text(encoding="utf-8")
+        vnc_line = next(ln for ln in cfg_sh.splitlines() if "while kill -0" in ln and "vnc_guard.py" in ln)
+        self.assertIn("75", vnc_line)
+        self.assertIn("break", vnc_line)
+
+        cmds = []
+
+        def fake_run(cmd, timeout=15, env=None):
+            cmds.append(list(cmd))
+            return 0
+
+        with mock.patch.object(post_update, "_run", side_effect=fake_run), \
+             mock.patch.object(post_update, "_labwc_pid", return_value=1234), \
+             mock.patch.object(post_update, "restart_speaker", return_value="ok"), \
+             mock.patch.object(post_update, "_log"), \
+             mock.patch.object(post_update, "_set_waybar_reload_deadline"), \
+             mock.patch.object(post_update.os.path, "isfile", return_value=True):
+            post_update.reload_session()
+
+        loop_kill = [i for i, c in enumerate(cmds) if c[0] == "pkill" and any("while kill -0" in x and "vnc_guard" in x for x in c)]
+        hup_kill = [i for i, c in enumerate(cmds) if c[0] == "pkill" and "-HUP" in c and any("vnc_guard" in x for x in c)]
+        ens = [i for i, c in enumerate(cmds) if any("vnc_guard.py" in x for x in c) and "--ensure" in c]
+        self.assertTrue(loop_kill, f"post_update nem állítja le a régi VNC-őr hurkot: {cmds}")
+        self.assertTrue(hup_kill and ens)
+        self.assertLess(loop_kill[0], ens[0])
+        self.assertLess(hup_kill[0], ens[0])
+
+    def test_ensure_spawns_supervisor_loop_when_labwc_pid_present(self):
+        import vnc_guard
+
+        spawned = []
+        with mock.patch.dict(os.environ, {"LABWC_PID": str(os.getpid())}, clear=False), \
+             mock.patch.dict(os.environ, {"PTH_TEST": ""}, clear=False), \
+             mock.patch.object(vnc_guard, "_read_live_guard_pid", return_value=None), \
+             mock.patch.object(vnc_guard, "_has_live_loop", return_value=False), \
+             mock.patch.object(vnc_guard.os.path, "isfile", return_value=True), \
+             mock.patch.object(vnc_guard.pth_settings, "spawn_detached", side_effect=lambda cmd, **_kw: spawned.append(cmd)):
+            self.assertTrue(vnc_guard.ensure_guard_running("/opt/pi5-touch-home/vnc_guard.py"))
+        self.assertEqual(len(spawned), 1)
+        self.assertEqual(spawned[0][:2], ["sh", "-c"])
+        self.assertIn("while kill -0", spawned[0][2])
+        self.assertIn("75", spawned[0][2])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "sh hurok teszt Linuxon")
+    def test_supervisor_loop_restarts_on_crash_and_exits_on_75(self):
+        import subprocess
+        import vnc_guard
+
+        with tempfile.TemporaryDirectory() as d:
+            fake_guard = os.path.join(d, "fake_guard.py")
+            cnt_file = os.path.join(d, "count.txt")
+            with open(fake_guard, "w", encoding="utf-8") as f:
+                f.write(
+                    "import sys\n"
+                    f"p = {cnt_file!r}\n"
+                    "n = int(open(p).read()) if __import__('os').path.exists(p) else 0\n"
+                    "n += 1\n"
+                    "open(p, 'w').write(str(n))\n"
+                    "sys.exit(1 if n == 1 else 75)\n"
+                )
+            cmd = vnc_guard.supervisor_loop_cmd(fake_guard).replace("d=2;", "d=0;")
+            env = dict(os.environ, LABWC_PID=str(os.getpid()))
+            r = subprocess.run(["sh", "-c", cmd], env=env, timeout=5)
+            self.assertEqual(r.returncode, 0)
+            self.assertEqual(open(cnt_file, encoding="utf-8").read().strip(), "2")
+
+
 if __name__ == "__main__":
     unittest.main()

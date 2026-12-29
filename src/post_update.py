@@ -264,10 +264,18 @@ def reload_session():
         except OSError:
             pass
     _run(["pkill", "-u", uid, "-x", "lisgd"], 5)
-    # Régi vnc_guard.py leállítása SIGHUP-pal (a wayvnc marad, az élő VNC-kapcsolat nem szakadhat meg)
-    _run(["pkill", "-HUP", "-u", uid, "-f", "^[^ ]*python3? " + os.path.join(APP, "vnc_guard[.]py")], 5)
+    # Régi vnc_guard felügyeleti hurok leállítása, majd az őr SIGHUP-pal (a wayvnc marad,
+    # az élő VNC-kapcsolat nem szakadhat meg); utána egyetlen új hurok + őr indul (--ensure).
+    vnc_pat = "^[^ ]*python3? " + os.path.join(APP, "vnc_guard[.]py")
+    _run(["pkill", "-u", uid, "-f", "while kill -0.*vnc_guard[.]py"], 5)
+    _run(["pkill", "-HUP", "-u", uid, "-f", vnc_pat], 5)
+    for _ in range(15):
+        if _run(["pgrep", "-u", uid, "-f", vnc_pat], 2) != 0:
+            break
+        time.sleep(0.1)
     if os.path.isfile(os.path.join(APP, "vnc_guard.py")):
-        _run([sys.executable, os.path.join(APP, "vnc_guard.py"), "--ensure"], 10)
+        env_vnc = dict(os.environ, LABWC_PID=str(pid)) if pid else None
+        _run([sys.executable, os.path.join(APP, "vnc_guard.py"), "--ensure"], 10, env=env_vnc)
     _set_waybar_reload_deadline(3.5)
     speaker = restart_speaker()
     if pth_event_log is not None:
