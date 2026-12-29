@@ -88,6 +88,8 @@ def mix(a, b, t):
 def cover(region, w, h):
     """A `region` (x, y, szélesség, magasság) közepének az a legnagyobb része, amelynek az aránya `w`:`h`."""
     x, y, rw, rh = region
+    if w <= 0 or h <= 0 or rw <= 0 or rh <= 0:
+        return region
     s = min(rw / w, rh / h)
     cw, ch = w * s, h * s
     return x + (rw - cw) / 2, y + (rh - ch) / 2, cw, ch
@@ -101,6 +103,8 @@ def content(rect, head=0.0, border=0.0, low=0.0):
 
 def placed(rect, whole, card):
     """A kép `rect` részének helye a képernyőn, ha a teljes `whole` (szélesség, magasság) kép a `card` helyen áll."""
+    if whole[0] <= 0 or whole[1] <= 0:
+        return card
     kx, ky = card[2] / whole[0], card[3] / whole[1]
     return card[0] + rect[0] * kx, card[1] + rect[1] * ky, rect[2] * kx, rect[3] * ky
 
@@ -125,6 +129,8 @@ def _rect(r):
 
 def draw_region(snap, tex, rect, region):
     """A `tex` kép `region` része a `rect` helyen, a széleinél vágva."""
+    if tex is None or rect[2] <= 0 or rect[3] <= 0 or region[2] <= 0 or region[3] <= 0:
+        return
     k = rect[2] / region[2]
     snap.push_clip(_rect(rect))
     snap.append_scaled_texture(tex, Gsk.ScalingFilter.TRILINEAR if k < 0.7 else Gsk.ScalingFilter.LINEAR, _rect((
@@ -279,51 +285,67 @@ class Flight:
     def _on_tick(self, _w, clock):
         if self.state == "over":
             return False
-        self._ticks += 1
-        if self.state == "shown":
-            if self._ticks < 3:             # a második képkocka kérésekor az első már kint van
-                return True
-            self._begin()
-        self.frames.note(clock)
-        now = clock.get_frame_time() / 1e6
-        self._t0 = now if self._t0 is None else self._t0
-        self.t = min(1.0, (now - self._t0) / FLY_S)
-        for w in (self.sw.behind, self.sw.front):
-            w.queue_draw()
-        if self.t >= 1.0:
+        try:
+            self._ticks += 1
+            if self.state == "shown":
+                if self._ticks < 3:             # a második képkocka kérésekor az első már kint van
+                    return True
+                self._begin()
+            self.frames.note(clock)
+            now = clock.get_frame_time() / 1e6
+            self._t0 = now if self._t0 is None else self._t0
+            self.t = min(1.0, (now - self._t0) / FLY_S)
+            for w in (self.sw.behind, self.sw.front):
+                w.queue_draw()
+            if self.t >= 1.0:
+                self._tick = 0
+                self.land()
+                return False
+            return True
+        except Exception as e:  # noqa: BLE001  # animációs hiba ne hagyjon beragadt réteget
+            pth_event_log.log_event("ui", "live_error", "switcher_flight", ok=False, err=f"{type(e).__name__}: {e}")
             self._tick = 0
             self.land()
             return False
-        return True
 
     def _draw_back(self, snap):
         """A Kezdőlap a réteg képe szerint; mire a fátyol teljes, eltűnik mögüle, és a valódi app marad ott."""
-        a = 1.0 if self.t <= SCRIM_BY else (1.0 - self.t) / (1.0 - SCRIM_BY)
-        if self.back is not None and a > 0.0:
-            snap.push_opacity(a)
-            snap.append_node(self.back)
-            snap.pop()
-        if self.state == "fly":
-            snap.push_opacity(min(1.0, self.t / SCRIM_BY))
-            snap.append_color(self.scrim, _rect((0.0, 0.0, float(self.sw.root.get_width()), float(self.sw.root.get_height()))))
-            snap.pop()
+        try:
+            a = 1.0 if self.t <= SCRIM_BY else (1.0 - self.t) / (1.0 - SCRIM_BY)
+            if self.back is not None and a > 0.0:
+                snap.push_opacity(a)
+                snap.append_node(self.back)
+                snap.pop()
+            if self.state == "fly":
+                snap.push_opacity(min(1.0, self.t / SCRIM_BY))
+                snap.append_color(self.scrim, _rect((0.0, 0.0, float(self.sw.root.get_width()), float(self.sw.root.get_height()))))
+                snap.pop()
+        except Exception as e:  # noqa: BLE001
+            pth_event_log.log_event("ui", "live_error", "switcher_flight", ok=False, err=f"{type(e).__name__}: {e}")
+            GLib.idle_add(self.land)
 
     def _draw_front(self, snap):
-        w, h = float(self.sw.root.get_width()), float(self.sw.root.get_height())
-        snap.push_clip(_rect((0.0, 0.0, w, h)))
-        if not self.parts:
-            # Nincs hova mennie (a kártyája épp eltűnt): a helyén halványul el
-            snap.push_opacity(1.0 - self.t)
-            self._whole(snap)
-            snap.pop()
-        else:
-            e = pth_motion.ease(self.t)
-            for part in self.parts:
-                rect, region = part.at(e)
-                snap.push_rounded_clip(pth_motion.rounded(_rect(rect), self._radii(part, e)))
-                draw_region(snap, self.tex, rect, region)
+        try:
+            w, h = float(self.sw.root.get_width()), float(self.sw.root.get_height())
+            if w <= 0.0 or h <= 0.0:
+                return
+            snap.push_clip(_rect((0.0, 0.0, w, h)))
+            if not self.parts:
+                # Nincs hova mennie (a kártyája épp eltűnt): a helyén halványul el
+                snap.push_opacity(1.0 - self.t)
+                self._whole(snap)
                 snap.pop()
-        snap.pop()
+            else:
+                e = pth_motion.ease(self.t)
+                for part in self.parts:
+                    rect, region = part.at(e)
+                    snap.push_rounded_clip(pth_motion.rounded(_rect(rect), self._radii(part, e)))
+                    draw_region(snap, self.tex, rect, region)
+                    snap.pop()
+            snap.pop()
+        except Exception as e:  # noqa: BLE001
+            pth_event_log.log_event("ui", "live_error", "switcher_flight", ok=False, err=f"{type(e).__name__}: {e}")
+            GLib.idle_add(self.land)
 
     def _radii(self, part, e):
         """A sarkok a kép sarkaiból a kártyáéba; a pár két darabja közt a mozgás elején nincs kerek sarok."""

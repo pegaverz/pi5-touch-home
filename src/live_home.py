@@ -705,12 +705,17 @@ class LiveHome:
     def _measure(self):
         mw, mh = self.app._current_monitor_size()
         self._dock_px = int(pth_ds.dp(pth_design.SIZE["wb_height"]))
-        self._size = (mw, mh if self._full else mh - self._dock_px)
+        h = mh if self._full else mh - self._dock_px
+        self._size = (mw, h) if mw > 0 and h > 0 else (0, 0)
 
     def _ask_pictures(self):
         """Az app képe a saját szálon készül, a Kezdőlapé és a sávé itt; hamis, ha a Kezdőlapé nincs meg."""
-        self._ask_grab()
         w, h = self._size
+        if w <= 0 or h <= 0 or (self._full and h <= self._dock_px):
+            pth_event_log.log_event("ui", "live_skip", "live_home", why="bad_size", size=list(self._size),
+                                    dock=self._dock_px, full=self._full)
+            return False
+        self._ask_grab()
         self._home = self._home_texture(w, h - self._dock_px if self._full else h)
         if self._home is None:
             pth_event_log.log_event("ui", "live_skip", "live_home", why="no_home")
@@ -845,11 +850,20 @@ class LiveHome:
         if shot is None or (self._wanted is not None and now - self._wanted > LATE_S):
             self._give_up("black" if shot is None else "late")
             return False
+        if shot[1] <= 0 or shot[2] <= 0 or (shot[1], shot[2]) != self._size:
+            pth_event_log.log_event("ui", "live_skip", "live_home", why="size_mismatch",
+                                    shot=[shot[1], shot[2]], size=list(self._size))
+            self._give_up("size_mismatch")
+            return False
         self._shot = (GLib.Bytes.new(shot[0]), *shot[1:])
         self._tex_at = now
         if not self._small:
             self._tex = self._texture()
-        self._pictures_ready()
+        try:
+            self._pictures_ready()
+        except Exception as e:  # noqa: BLE001  # animáció hibája nem omlaszthatja össze a felületet
+            pth_event_log.log_event("ui", "live_error", "live_home", ok=False, err=f"{type(e).__name__}: {e}")
+            self._give_up("error")
         return False
 
     def _texture(self, shot=None):
@@ -869,7 +883,11 @@ class LiveHome:
                     return
         if self._then is not None:
             then, self._then = self._then, None
-            then()
+            try:
+                then()
+            except Exception as e:  # noqa: BLE001  # animáció hibája nem omlaszthatja össze a felületet
+                pth_event_log.log_event("ui", "live_error", "live_home", ok=False, err=f"{type(e).__name__}: {e}")
+                self._give_up("error")
         elif self._wanted is not None:
             self._show()
         elif self._small:
@@ -979,7 +997,8 @@ class LiveHome:
             dst = (known.rect if known else (w * e, h * e, w * s, h * s), 1.0)
         try:
             self._moving = pth_motion.Moving(self._shot, src, self._ssd, self._small, self.app.current_ds_theme(), scale)
-        except pth_motion.EmptyCropError:
+        except pth_motion.EmptyCropError as e:
+            pth_event_log.log_event("ui", "crop_invalid", "live_home", ok=False, err=str(e))
             self._give_up("empty_crop")
             return
         self._frame, self._to = Frame(tuple(float(v) for v in src), 0.0, 1.0, 0.0, 1.0), dst
@@ -1530,18 +1549,40 @@ class LiveHome:
         self.app.nav.cancel_reopening()
         btn.emit("clicked")
 
+    def _recover_error(self, gen=None):
+        """Animációs hiba után a réteg azonnal eltűnik, a függő váltás pedig lefut."""
+        if gen is not None and gen != self._gen:
+            return False
+        pending = self._shown_cb or self._held or (self._fallback if self.state == "armed" else None)
+        scene = self.scenes.placer is not None and self.state == "armed"
+        self.abort()
+        if pending is not None:
+            try:
+                pending()
+            except Exception as e:  # noqa: BLE001
+                pth_event_log.log_event("ui", "live_error", "live_home", ok=False, err=f"{type(e).__name__}: {e}")
+        if scene:
+            self.scenes.ended()
+        return False
+
     def _on_tick(self, _w, clock):
-        self._frames.note(clock)
-        old = (self._frame, self._alpha)
-        if self.state not in ("armed", "hold", "wait", "cards"):
-            self._step()
-        changed = self._home is not None and self._home.step(clock.get_frame_time() / 1e6)
-        if changed or (self._frame, self._alpha) != old:
-            self.canvas.queue_draw()
-        self._ticks += 1
-        if self._ticks >= 2 and self._shown_cb is not None:
-            self._run_shown()
-        return True
+        try:
+            self._frames.note(clock)
+            old = (self._frame, self._alpha)
+            if self.state not in ("armed", "hold", "wait", "cards"):
+                self._step()
+            changed = self._home is not None and self._home.step(clock.get_frame_time() / 1e6)
+            if changed or (self._frame, self._alpha) != old:
+                self.canvas.queue_draw()
+            self._ticks += 1
+            if self._ticks >= 2 and self._shown_cb is not None:
+                self._run_shown()
+            return True
+        except Exception as e:  # noqa: BLE001  # animációs hiba soha ne hagyjon takaró réteget vagy omoljon össze
+            pth_event_log.log_event("ui", "live_error", "live_home", ok=False, state=self.state,
+                                    err=f"{type(e).__name__}: {e}")
+            self._recover_error()
+            return False
 
     def _step(self):
         w, h = self._size
@@ -1595,19 +1636,32 @@ class LiveHome:
                 GLib.idle_add(self._end, self._gen)
 
     def _draw(self, snap, w, h):
-        if self._over_bar:
-            h -= self._dock_px
-        if self._scene is not None and self.state in ("scene", "hand"):
-            self._scene.paint(snap, w, h, self._home, self._still, self._alpha)
-        elif self._frame is not None and (self._tex is not None or self._moving is not None):
-            self._paint(snap, w, h, self._frame, self._home, self._moving or self._tex, self._dock if self._full else None, self._alpha)
-        elif self.state == "armed":     # látható tartalom nélkül a réteg nem kap mutatót
-            snap.append_color(_color(0.002), Graphene.Rect().init(0, 0, w, h))
+        try:
+            if self._over_bar:
+                h -= self._dock_px
+            if w <= 0.0 or h <= 0.0:
+                return
+            if self._scene is not None and self.state in ("scene", "hand"):
+                self._scene.paint(snap, w, h, self._home, self._still, self._alpha)
+            elif self._frame is not None and (self._tex is not None or self._moving is not None):
+                self._paint(snap, w, h, self._frame, self._home, self._moving or self._tex, self._dock if self._full else None, self._alpha)
+            elif self.state == "armed":     # látható tartalom nélkül a réteg nem kap mutatót
+                snap.append_color(_color(0.002), Graphene.Rect().init(0, 0, w, h))
+        except Exception as e:  # noqa: BLE001  # rajzolási hiba ne omlassza össze a felületet
+            pth_event_log.log_event("ui", "live_error", "live_home", ok=False, state=self.state,
+                                    err=f"{type(e).__name__}: {e}")
+            self._frame = self._scene = None
+            if GLib is not None:
+                GLib.idle_add(self._recover_error, self._gen)
+            else:
+                self._recover_error(self._gen)
 
     def _paint_others(self, snap, w, h, f):
         """A többi látszó ablak a helyén halványul el, amikor a kis ablak a Kezdőlapra megy: a képernyőképből, az elöl
         lévő helye nélkül."""
         x, y, cw, ch = self._card.rect
+        if cw <= 0 or ch <= 0:
+            return
         left = 1.0 - (1.0 - f.card[2] / cw) / 0.25 if self.state != "gone" else 0.0
         if self.state in ("drag", "cards", "fly", "back", "wait") and left > 0.0:
             if self._still is None:
@@ -1652,7 +1706,7 @@ class LiveHome:
                 snap.push_opacity(f.alpha)
             if isinstance(tex, (pth_motion.Moving, pth_motion.Scene)):
                 tex.draw(snap, f.card, f.radius)
-            else:
+            elif cw > 0.0 and ch > 0.0 and tex.get_width() > 0 and tex.get_height() > 0:
                 snap.push_rounded_clip(pth_motion.rounded(Graphene.Rect().init(x, y, cw, ch), f.radius))
                 s = max(cw / tex.get_width(), ch / tex.get_height())
                 tw, th = tex.get_width() * s, tex.get_height() * s

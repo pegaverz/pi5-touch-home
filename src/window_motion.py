@@ -12,6 +12,7 @@ Osztott nézetben és teljes képernyőre váltva (`Scenes`) egy kép (`Scene`) 
 helyek a `splitter.py` elrendezéséből ismertek. A valódi ablakokat a réteg alatt egy szál teszi a helyükre; ami addig nem
 látszott, annak a helyén a réteg kinyílik (`Show`), és a kész, valódi ablak tűnik elő."""
 import itertools
+import math
 import os
 import queue
 import subprocess
@@ -90,24 +91,60 @@ class EmptyCropError(ValueError):
     """A kivágandó téglalapból semmi nem maradt a képen."""
 
 
+def _finite(v):
+    return not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+
+
+def valid_rect(rect):
+    """Véges, pozitív méretű `(x, y, w, h)` téglalap-e."""
+    try:
+        x, y, w, h = rect
+    except (TypeError, ValueError):
+        return False
+    return all(_finite(v) for v in (x, y, w, h)) and w > 0 and h > 0
+
+
 def crop_bounds(w, h, rect):
-    """A `rect` téglalap a kép négy oldalára vágva: `(x, y, cw, ch)`, vagy None, ha semmi nem marad."""
+    """A `rect` téglalap a kép négy oldalára vágva: `(x, y, cw, ch)`, vagy None, ha érvénytelen vagy semmi nem marad."""
+    if not (_finite(w) and _finite(h)) or w <= 0 or h <= 0 or not valid_rect(rect):
+        return None
+    iw, ih = int(w), int(h)
     x0, y0 = max(0, round(rect[0])), max(0, round(rect[1]))
-    x1, y1 = min(int(w), round(rect[0] + rect[2])), min(int(h), round(rect[1] + rect[3]))
-    if x1 <= x0 or y1 <= y0:
+    x1, y1 = min(iw, round(rect[0] + rect[2])), min(ih, round(rect[1] + rect[3]))
+    if x1 <= x0 or y1 <= y0 or x0 >= iw or y0 >= ih:
         return None
     return x0, y0, x1 - x0, y1 - y0
 
 
+def _log_crop_invalid(rect, shot=None, why="bounds"):
+    info = None
+    if isinstance(shot, (tuple, list)) and len(shot) >= 4:
+        data, w, h, stride = shot[:4]
+        size = data.get_size() if hasattr(data, "get_size") else (len(data) if data is not None else -1)
+        info = [w, h, stride, size]
+    pth_event_log.log_event("ui", "crop_invalid", "window_motion", ok=False, why=why, rect=repr(rect), shot=info)
+
+
 def crop(shot, rect):
-    """A képernyőkép egy része másolás nélkül, vagy None, ha semmi nem marad. `shot`: (GLib.Bytes, szélesség, magasság, sorhossz, formátum)."""
+    """A képernyőkép egy része másolás nélkül, vagy None, ha érvénytelen vagy semmi nem marad. `shot`: (GLib.Bytes, szélesség, magasság, sorhossz, formátum)."""
+    if not isinstance(shot, (tuple, list)) or len(shot) != 5:
+        _log_crop_invalid(rect, shot, "shot")
+        return None
     data, w, h, stride, fmt = shot
     box = crop_bounds(w, h, rect)
-    if box is None:
+    if box is None or data is None or not _finite(stride) or int(stride) < int(w) * 4:
+        _log_crop_invalid(rect, shot, "bounds")
         return None
     x, y, cw, ch = box
-    part = GLib.Bytes.new_from_bytes(data, y * stride + x * 4, (ch - 1) * stride + cw * 4)
-    return Gdk.MemoryTexture.new(cw, ch, getattr(Gdk.MemoryFormat, fmt), part, stride)
+    st = int(stride)
+    offset = y * st + x * 4
+    length = (ch - 1) * st + cw * 4
+    total = data.get_size() if hasattr(data, "get_size") else len(data)
+    if offset < 0 or length <= 0 or offset + length > total:
+        _log_crop_invalid(rect, shot, "buffer")
+        return None
+    part = GLib.Bytes.new_from_bytes(data, offset, length)
+    return Gdk.MemoryTexture.new(cw, ch, getattr(Gdk.MemoryFormat, fmt), part, st)
 
 
 def grab_rect(x, y, w, h):
@@ -187,12 +224,18 @@ class Moving:
         self.small = 1.0 if small else 0.0      # mennyire kis ablak: a keret és a sarok ezzel megy át
         self.edge = edge                        # a keret, ha nem a sarokkal együtt változik
         self.lift = 1.0 if bare else 0.0        # a fejléc ekkora része úszott ki fölfelé
+        if not valid_rect(src):
+            _log_crop_invalid(src, shot, "src")
+            raise EmptyCropError(f"érvénytelen kiinduló téglalap: {src}")
         b = self.border if (small or edge) and ssd else 0
         x, y, w, h = src[0] + b, src[1] + b, src[2] - 2 * b, src[3] - 2 * b
-        self.head = head if bare else crop(shot, (x, y, w, self.bar)) if self.bar else None
+        top = 0 if bare else self.bar
+        if w <= 0 or h <= top:
+            _log_crop_invalid((x, y + top, w, h - top), shot, "body_size")
+            raise EmptyCropError(f"üres képkivágás: {src}")
+        self.head = head if bare else crop(shot, (x, y, w, self.bar)) if self.bar > 0 else None
         if not ssd and not bare and self.head is not None and self.bar > 0:
             self.fill = crop(shot, (max(x, x + w - self.right - 1), y, 1, self.bar))
-        top = 0 if bare else self.bar
         self.body = crop(shot, (x, y + top, w, h - top))
         if self.body is None:
             raise EmptyCropError(f"üres képkivágás: {src}")
@@ -209,10 +252,16 @@ class Moving:
         return c
 
     def draw(self, snap, rect, radii=None):
+        if not valid_rect(rect):
+            return
         if self.base is None:
             self._draw(snap, rect, radii)
             return
+        if not valid_rect(self.base):
+            return
         s = rect[2] / self.base[2]
+        if not _finite(s) or s <= 0.0:
+            return
         snap.save()
         snap.translate(Graphene.Point().init(rect[0], rect[1]))
         snap.scale(s, s)
@@ -221,21 +270,25 @@ class Moving:
         snap.restore()
 
     def _draw(self, snap, rect, radii):
+        if not valid_rect(rect):
+            return
         x, y, w, h = rect
         shape = rounded(grab_rect(x, y, w, h), self.radii() if radii is None else radii)
         snap.push_rounded_clip(shape)
         edge = self.small if self.edge is None else self.edge
         b = self.border * edge if self.ssd else 0.0
         x, y, w, h = x + b, y + b, w - 2 * b, h - 2 * b
-        bar = self.bar * (1.0 - self.lift)
-        if bar > 0.0:
-            self._draw_head(snap, x, y - self.bar * self.lift, w)
-        top, low = y + bar, h - bar
-        tw, th = self.body.get_width(), self.body.get_height()
-        s = max(w / tw, low / th)
-        snap.push_clip(grab_rect(x, top, w, max(0.0, low)))
-        snap.append_scaled_texture(self.body, Gsk.ScalingFilter.LINEAR, grab_rect(x, top, tw * s, th * s))
-        snap.pop()
+        if w > 0.0 and h > 0.0:
+            bar = self.bar * (1.0 - self.lift)
+            if bar > 0.0:
+                self._draw_head(snap, x, y - self.bar * self.lift, w)
+            top, low = y + bar, h - bar
+            tw, th = self.body.get_width(), self.body.get_height()
+            if tw > 0 and th > 0 and low > 0.0:
+                s = max(w / tw, low / th)
+                snap.push_clip(grab_rect(x, top, w, low))
+                snap.append_scaled_texture(self.body, Gsk.ScalingFilter.LINEAR, grab_rect(x, top, tw * s, th * s))
+                snap.pop()
         if b > 0.0:         # a tartalom fölött: a sarkok ívén is végigfut, mint a valódi kereten
             snap.append_border(shape, [b] * 4, [self._color(self.line, min(1.0, edge * 1.5))] * 4)
         snap.pop()
@@ -409,6 +462,8 @@ class Scene:
 
     def draw(self, snap, rect, radii):
         """A mozgó ablakok háttér nélkül, a `rect` helyre kicsinyítve (a Kezdőlap a mozgás közepén)."""
+        if not valid_rect(rect) or self.size[0] <= 0 or self.size[1] <= 0:
+            return
         snap.push_rounded_clip(rounded(grab_rect(*rect), radii))
         snap.save()
         snap.translate(Graphene.Point().init(rect[0], rect[1]))
@@ -555,8 +610,17 @@ class Scenes:
         elif cmd in ("split", "swap", "ratio", "full", "unfull"):
             kind = {"swap": "split", "unfull": "full"}.get(cmd, cmd)
             if not self.again(kind):
-                {"split": self.split, "swap": self.swap, "ratio": lambda: self.swap(ratio=float(arg)), "full": self.full,
-                 "unfull": lambda: self.full(on=False)}[cmd]()
+                if cmd == "ratio":
+                    try:
+                        val = float(arg)
+                    except ValueError:
+                        return
+                    if not math.isfinite(val):
+                        return
+                    self.swap(ratio=val)
+                else:
+                    {"split": self.split, "swap": self.swap, "full": self.full,
+                     "unfull": lambda: self.full(on=False)}[cmd]()
         elif cmd == "half" and not self.again(cmd):
             self.half("right" if arg == "right" else "left")
 
@@ -648,8 +712,13 @@ class Scenes:
         def _start():
             try:
                 scene = start()
-            except EmptyCropError:
+            except EmptyCropError as e:
+                pth_event_log.log_event("ui", "crop_invalid", "window_motion", ok=False, kind=kind, err=str(e))
                 live._give_up("empty_crop")
+                return
+            except Exception as e:  # noqa: BLE001  # animáció hibája soha ne állítsa meg a felületet
+                pth_event_log.log_event("ui", "live_error", "window_motion", ok=False, kind=kind, err=f"{type(e).__name__}: {e}")
+                live._give_up("error")
                 return
             self._play(scene)
             live._after_shown(lambda: live._keys.put(placer))
@@ -764,12 +833,18 @@ class Scenes:
 
         def _start():
             src = self._pose(front)
+            if src is None or not valid_rect(src.rect):
+                raise EmptyCropError(f"ismeretlen ablakhely (half): {src}")
             x, y, w, h = self._work()
             edge = dst.rect[0] + dst.rect[2]            # elválasztó nincs, a mögötte lévő ablak az éléig látszik
             rest = (edge, y, x + w - edge, h) if side == "left" else (x, y, dst.rect[0] - x, h)
             shows = {ident: Show(rest)} if behind else {}
             return Scene(self.live._size, [Track(ident, self._moving(ident, src), src, dst)], shows, {ident})
-        self._begin("half", _start, Placer([(ident, pth_splitter.key_for(side, 0.5), self._client(dst.rect))], self._from_thread, before=_record))
+        placer = Placer([(ident, pth_splitter.key_for(side, 0.5), self._client(dst.rect))], self._from_thread, before=_record)
+        if self._pose(front) is None:
+            self.live._keys.put(placer)
+            return
+        self._begin("half", _start, placer)
 
     def _pair_up(self, left, right, front, ratio, plain):
         if self._refused():
@@ -786,7 +861,7 @@ class Scenes:
         def _start():
             live, tracks, shows, ghost = self.live, [], {}, None
             mine, theirs = self._pose(front), None if other.get("minimized") else self._pose(other)
-            if theirs is not None and overlap(theirs.rect, mine.rect):
+            if theirs is not None and mine is not None and overlap(theirs.rect, mine.rect):
                 theirs = None           # takarva: a képén a másik ablak is rajta lenne
             for win, pose, side in ((other, theirs, pth_pairs.other_side(active)), (front, mine, active)):
                 ident = win["identifier"]
@@ -861,8 +936,13 @@ class Scenes:
         self.kind, self.placer = "reopen", self._pair_placer(pair, spawn=True, resized=False)
         live.state, live._first, placer = "armed", live.now(), self.placer
         idents = {s: pth_pairs.member_ref(pair, s)["identifier"] for s in ("left", "right")}
-        self._play(Scene(live._size, shows={i: Show(geo[s]) for s, i in idents.items()}, waits=set(idents.values()),
-                         strip=self._strip(geo["div"]), divider=True))
+        try:
+            self._play(Scene(live._size, shows={i: Show(geo[s]) for s, i in idents.items()}, waits=set(idents.values()),
+                             strip=self._strip(geo["div"]), divider=True))
+        except Exception as e:  # noqa: BLE001  # animáció hibája nem akadályozhatja meg a nyitást
+            pth_event_log.log_event("ui", "live_error", "window_motion", ok=False, kind="reopen", err=f"{type(e).__name__}: {e}")
+            live.abort()
+            return False
         live._after_shown(lambda: (live._keys.put(placer), on_done()))
         return True
 
@@ -975,7 +1055,7 @@ class Scenes:
         if not on:
             pair = pth_pairs.find_pair_for_window(pth_pairs.load_pairs(), front)[0]
         placer = Placer([(ident, "full" if on else "unfull", (0, 0))], self._from_thread)
-        if self._refused(full=now) or not on and self._pose(front, pair) is None:
+        if self._refused(full=now) or self._pose(front, pair) is None:
             self.live._keys.put(placer)
             return
         self._begin("full", (lambda: self._grow_full(front, pair)) if on else (lambda: self._shrink_full(front, pair, wins)), placer, full=True)
@@ -983,10 +1063,14 @@ class Scenes:
     def _grow_full(self, front, pair):
         live, ident = self.live, front["identifier"]
         w, h = live._size
+        if w <= 0 or h <= 0:
+            raise EmptyCropError(f"érvénytelen képernyőméret (full): {live._size}")
         src = self._pose(front, pair)
+        if src is None or not valid_rect(src.rect):
+            raise EmptyCropError(f"ismeretlen kiinduló hely (full): {src}")
         moving = self._moving(ident, src)
         dh = live._dock_px
-        dock = crop(live._shot, (0, h - dh, w, dh)) or live._dock_strip()
+        dock = (crop(live._shot, (0, h - dh, w, dh)) if dh > 0 else None) or live._dock_strip()
         self._head = (ident, live.app.current_ds_theme(), w, moving.head, moving.fill, dock)
         live._drop_home()
         live._still = live._texture()
@@ -996,11 +1080,15 @@ class Scenes:
     def _shrink_full(self, front, pair, wins):
         live, ident = self.live, front["identifier"]
         w, h = live._size
+        if w <= 0 or h <= 0:
+            raise EmptyCropError(f"érvénytelen képernyőméret (unfull): {live._size}")
         head, fill, dock = None, None, live._dock_strip()
         kept, self._head = self._head, None
         if kept is not None and kept[:3] == (ident, live.app.current_ds_theme(), w):
             head, fill, dock = kept[3:]
         dst, src = self._pose(front, pair), Pose((0.0, 0.0, float(w), float(h)), 0.0, 0.0, 1.0)
+        if dst is None or not valid_rect(dst.rect):
+            raise EmptyCropError(f"ismeretlen célhely (unfull): {dst}")
         behind = not front.get("maximized") and any(not x.get("minimized") for x in wins if x is not front)
         track = Track(ident, self._moving(ident, src, bare=True, head=head, fill=fill), src, dst)
         strip = self._strip(self._layout(pair.get("ratio"))["div"]) if pair is not None else None      # az osztó most indul újra
@@ -1032,7 +1120,11 @@ class Button:
 
     def _read(self, _fd, _cond):
         for line in os.read(self.fd, 1024).decode("utf-8", "replace").splitlines():
-            self.on_press(line.strip())
+            try:
+                self.on_press(line.strip())
+            except Exception as e:  # noqa: BLE001  # hibás parancs ne állítsa le a figyelőt és ne omoljon össze a felület
+                pth_event_log.log_event("ui", "live_error", "window_motion", ok=False, line=line.strip(),
+                                        err=f"{type(e).__name__}: {e}")
         return True
 
     def stop_file(self):

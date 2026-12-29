@@ -850,7 +850,7 @@ class Dock:
                 sig, data = f.read(16).decode("ascii", "replace"), f.read()
         except OSError:
             return None
-        if sig != dock["sig"] or len(data) != n * px * px * 4:
+        if px <= 0 or n <= 0 or sig != dock["sig"] or len(data) != n * px * px * 4:
             return None
         data, stride = GLib.Bytes.new(data), n * px * 4
         return [Gdk.MemoryTexture.new(px, px, Gdk.MemoryFormat.B8G8R8A8_PREMULTIPLIED,
