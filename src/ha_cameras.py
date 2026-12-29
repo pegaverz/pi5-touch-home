@@ -16,6 +16,7 @@ PAGE = "◎"                       # az oldal kulcsa a szobák sávjában (a szo
 MAX_BYTES = 16 * 1024 * 1024     # letöltési mérethatár egy állóképhez (4K JPEG bőven belefér)
 REQUEST_TIMEOUT_S = 10.0
 POLL_INTERVAL_S = 1.0
+PREFETCH_MAX_AGE_S = 30.0        # ennyi idő után újra a sorba kerül a Kamerák oldal nyitásakor
 STALE_S = 10.0                   # ennyi csend után lejátszás közben „Nincs friss kép”
 BACKOFF_S = (1.0, 2.0, 4.0, 8.0, 16.0, 30.0)
 
@@ -158,14 +159,21 @@ def format_time(wall_ts):
     return f"{d.hour:02d}:{d.minute:02d}"
 
 
-def status_text(playing, has_frame, last_ok_wall, last_ok_mono, live_fresh, error, now_mono, started_mono=None):
+def status_text(playing, has_frame, last_ok_wall, last_ok_mono, live_fresh, error, now_mono,
+                started_mono=None, powered_off=False, stale_same=False):
     """A kamera címkéjének szövege és fajtája: („szöveg”, „live” | „stale” | „error” | „time” | „empty”).
 
     Az „Élő” kizárólag akkor jelenik meg, ha lejátszás közben tényleg jött friss kép STALE_S időn belül.
+    Kikapcsolt (`powered_off`) kameránál idő, „Élő” és Lejátszás gomb nélkül „Nem elérhető”.
     """
+    if powered_off:
+        return "Nem elérhető", "error"
     if playing:
         if error and not has_frame:
             return "Nem elérhető", "error"
+        if stale_same and has_frame:
+            t = format_time(last_ok_wall)
+            return (f"Nincs friss kép · {t}" if t else "Nincs friss kép"), "stale"
         fresh = (live_fresh and last_ok_mono is not None and (now_mono - last_ok_mono) < STALE_S and not error)
         if fresh:
             return "Élő", "live"

@@ -538,7 +538,8 @@ class _Core:
         for t in lay.visible():
             if t.area not in self.prefs.rooms_off:      # onnan a csillagozott csak a Kedvencekben látszik
                 rooms.setdefault(t.area, []).append(t.key)
-        rows = [{"id": a, "name": n, "tiles": self._arranged(a, rooms[a]), "lights_on": summary["rooms"].get(a, 0),
+        rows = [{"id": a, "name": n, "icon": lay.room_icons.get(a, ""),
+                 "tiles": self._arranged(a, rooms[a]), "lights_on": summary["rooms"].get(a, 0),
                  "temperature": model.room_temperature(lay, a, self.get)}
                 for a, n in [*lay.rooms, (model.OTHER, model.OTHER_NAME)] if a in rooms]
         self.o.publish(self, {

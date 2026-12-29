@@ -1,7 +1,9 @@
 # Ikonok
 
 A mappában lévő SVG ikonokat ehhez a projekthez rajzoltuk (24×24-es rács, 2 egységnyi vonal,
-lekerekített végek, egy szín: `currentColor`). Külső ikonkészletből nem vettünk át semmit.
+lekerekített végek, egy szín: `currentColor`). Külső ikonkészletből nem vettünk át semmit
+(kivéve az alább jelölt Home Assistant emblémát). A `room_*.svg` szobaikonok szintén saját
+készítésű, egységes vonalas ikonok.
 
 Licencük megegyezik a tárolóéval: MIT, lásd a gyökérben lévő `LICENSE` fájlt.
 

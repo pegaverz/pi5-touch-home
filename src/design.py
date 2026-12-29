@@ -833,6 +833,8 @@ window.ds-hp-win.ds.ds-dark { background: transparent; background-image: none; b
 .ds .ds-cam-fs-btn:active { background: rgba(12, 13, 14, 0.94); }
 .ds .ds-cam-fs-timer { margin: 12px; padding: 8px 14px; border-radius: 20px; background: rgba(12, 13, 14, 0.78); border: 1px solid rgba(255, 255, 255, 0.22); }
 .ds .ds-cam-fs-timer-lbl { font-size: 18px; font-weight: 700; color: #f2f4f5; font-feature-settings: "tnum"; }
+.ds .ds-cam-wait { margin: 10px; padding: 5px 10px; border-radius: 999px; background: rgba(12, 13, 14, 0.72); border: 1px solid rgba(255, 255, 255, 0.18); }
+.ds .ds-cam-wait-lbl { font-size: 12px; font-weight: 600; color: #f2f4f5; }
 
 window.ds-toast-win,
 window.ds-toast-win.ds.ds-light,
@@ -1154,7 +1156,7 @@ COLORS = """
 {T} .ds-cam-status.is-live, {T} .ds-cam-status.is-stale {{ color: {fg}; }}
 {T} .ds-cam-dot {{ background: {danger}; }}
 {T} .ds-cam-dot.is-stale {{ background: {warn}; }}
-{T} .ds-cam-open-lbl, {T} .ds-cam-fs-timer-lbl {{ color: #f2f4f5; }}
+{T} .ds-cam-open-lbl, {T} .ds-cam-fs-timer-lbl, {T} .ds-cam-wait-lbl {{ color: #f2f4f5; }}
 {T} .ds-hp-tile.is-warn .ds-hp-num {{ color: {warn_fg}; }}
 {T} .ds-hp-tile.is-warn {{ background: {warn}; box-shadow: {warn_ring}; color: {warn_fg}; }}
 {T} .ds-hp-tile.is-warn .ds-hp-name, {T} .ds-hp-tile.is-warn .ds-hp-state {{ color: {warn_fg}; }}

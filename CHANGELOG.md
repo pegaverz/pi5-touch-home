@@ -23,6 +23,7 @@
 
 ### Otthon ablak (Home Assistant)
 - **Kamerák az Otthon ablakban, frissülő képekkel:** új „Kamerák” sor közvetlenül a Hőmérséklet fölött (elrejthető és átrendezhető a *Beállítások › Szolgáltatások › Home Assistant › Eszközök* lapon). A rács 1, 2, 2×2 vagy görgethető nézetben azonnal megnyílik, a képek háttérszálon, a megjelenítési méretre kicsinyítve, egyidejű kérés nélkül érkeznek (a kulcs csak fejlécben megy, kép és cím nem kerül lemezre vagy naplóba). A nagy ablak az Otthon ablak fölé nő, arányt tartva fekete csík nélkül, teljes képernyős nézettel, lapozással és különválasztott képforrással meg megjelenítővel a következő kör videólejátszásához.
+- **Sorba állított kameraképek, régi kép felismerése, sima mozgás és menüikonok:** az Otthon ablak nyitásakor a látható kamerák egyesével, sorban előre töltődnek (lejátszáskor elsőbbséggel, hibánál egyszeri újrapróbálással, halk töltésjelzéssel); az elérhetetlen és bájtra azonos képet adó kamera elhalványítva „Nem elérhető” marad idő, „Élő” és Lejátszás gomb nélkül, elérhetőnél 10 mp azonos kép után „Nincs friss kép”. A teljes képernyő, a kilépés és az X egyetlen sima mozgással jár (kikapcsolt animációnál azonnal), és a bal sáv minden sora azonos oszlopban saját HA- vagy semleges szobaikont kapott.
 
 ---
 

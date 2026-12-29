@@ -367,6 +367,7 @@ class HomePanel:
         self.pages, self.page, self.room = {}, None, FAVORITES
         self._scrolled = None        # a görgethető részben lévő lap
         self._rooms, self._room_btns = None, {}
+        self._room_icons = {}
         self._cam_row_icon = None
         self.pal = {}
         self._layouts = {}
@@ -578,9 +579,8 @@ class HomePanel:
             self._show_temps(self.ha.snapshot)
         if getattr(self, "cameras", None) is not None:
             self.cameras.set_palette(self.pal)
-        cam_icon = getattr(self, "_cam_row_icon", None)
-        if cam_icon is not None:
-            cam_icon.set_color(self.pal["on_fg"] if self.room == CAMERAS else self.pal["fg"])
+        for rid, (ic, _name) in getattr(self, "_room_icons", {}).items():
+            ic.set_color(self.pal["on_fg"] if rid == self.room else self.pal["fg"])
         if self.detail is not None:
             self.detail.set_palette(self.pal)
 
@@ -693,7 +693,7 @@ class HomePanel:
             self.cameras = home_cameras.CameraPage(self)
             self.body.append(self.cameras.root)
         if not on_cams and self.cameras is not None and self.cameras._active:
-            self.cameras.deactivate()
+            self.cameras.pause_page()
         for w, shown in (
             (self.scroll, on_tiles),
             (self.sum, on_tiles or on_cams),
@@ -856,6 +856,16 @@ class HomePanel:
         if d is not None:
             tile.paint(d, self.pal, self._live)
 
+    def _row_icon_name(self, rid, snap):
+        if rid == FAVORITES:
+            return "star"
+        if rid == CAMERAS:
+            return "ha_camera"
+        if rid == TEMPS:
+            return "ha_temp"
+        mdi = next((r.get("icon", "") for r in snap["rooms"] if r["id"] == rid), "")
+        return ha_text.room_icon(mdi)
+
     def _fill_rooms(self, snap):
         rooms = self._room_rows(snap)
         ids = [r[0] for r in rooms]
@@ -863,24 +873,29 @@ class HomePanel:
             self._rooms = ids
             pth_ds.clear_box(self.room_box)
             self._room_btns = {}
+            self._room_icons = {}
             self._cam_row_icon = None
             for rid in ids:
                 name, sub = pth_ds.label("", ("ds-hp-room-name",)), pth_ds.label("", ("ds-hp-room-sub",))
                 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, hexpand=True)
                 box.append(name)
                 box.append(sub)
-                if rid == CAMERAS:
-                    ic = self._cam_row_icon = pth_ds.Icon("ha_camera", size_dp=22)
-                    ic.set_color(self.pal["on_fg"] if rid == self.room else self.pal["fg"])
-                    row_content = Gtk.Box(spacing=pth_ds.dp(10), valign=Gtk.Align.CENTER)
-                    row_content.append(ic.widget)
-                    row_content.append(box)
-                    b = Gtk.Button(css_classes=["ds-hp-room"], child=row_content)
-                else:
-                    b = Gtk.Button(css_classes=["ds-hp-room"], child=box)
+                iname = self._row_icon_name(rid, snap)
+                ic = pth_ds.Icon(iname, size_dp=22)
+                ic.widget.set_size_request(pth_ds.dp(22), pth_ds.dp(22))
+                ic.widget.set_halign(Gtk.Align.CENTER)
+                ic.widget.set_valign(Gtk.Align.CENTER)
+                ic.set_color(self.pal["on_fg"] if rid == self.room else self.pal["fg"])
+                row_content = Gtk.Box(spacing=pth_ds.dp(10), valign=Gtk.Align.CENTER, hexpand=True)
+                row_content.append(ic.widget)
+                row_content.append(box)
+                b = Gtk.Button(css_classes=["ds-hp-room"], child=row_content)
                 b.connect("clicked", lambda _b, r=rid: self._pick_room(r))
                 self.room_box.append(b)
                 self._room_btns[rid] = (b, name, sub)
+                self._room_icons[rid] = (ic, iname)
+                if rid == CAMERAS:
+                    self._cam_row_icon = ic
             for rid in [r for r in self.pages if r not in ids]:
                 self._drop_page(rid)
         for rid, name, sub in rooms:
@@ -890,8 +905,12 @@ class HomePanel:
                 if lb.get_label() != text:
                     lb.set_label(text)
             sub_lb.set_visible(bool(sub))
-        if self._cam_row_icon is not None:
-            self._cam_row_icon.set_color(self.pal["on_fg"] if self.room == CAMERAS else self.pal["fg"])
+            ic, cur_name = self._room_icons[rid]
+            want_name = self._row_icon_name(rid, snap)
+            if want_name != cur_name:
+                ic.set_name(want_name)
+                self._room_icons[rid] = (ic, want_name)
+            ic.set_color(self.pal["on_fg"] if rid == self.room else self.pal["fg"])
 
     def _drop_page(self, rid):
         page = self.pages.pop(rid)
@@ -1180,7 +1199,22 @@ class HomePanel:
             if not pth_ds.layer_shell_supported(LS):
                 self.win.set_default_size(*self.size)
             self.win.set_visible(True)
+        GLib.idle_add(self._prefetch_cameras, priority=GLib.PRIORITY_LOW)
         pth_event_log.log_event("ui", "home_panel", "home_panel", open=True)
+
+    def _prefetch_cameras(self):
+        """Az Otthon ablak nyitása után háttérben, egymás után előre töltődnek a kameraképek."""
+        if not self.is_open:
+            return False
+        snap = self.ha.snapshot
+        if not (snap.get("cameras") or {}).get("page"):
+            return False
+        if self.cameras is None:
+            self.cameras = home_cameras.CameraPage(self)
+            self.cameras.root.set_visible(False)
+            self.body.append(self.cameras.root)
+        self.cameras.prefetch(snap)
+        return False
 
     def close(self, immediate=False):
         if not self.is_open:

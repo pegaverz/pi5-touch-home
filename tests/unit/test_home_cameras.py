@@ -366,5 +366,176 @@ class TestCameraFeedAndHA(unittest.TestCase):
                 cli.stop(2.0)
 
 
+class TestCameraQueueStaleAndIcons(unittest.TestCase):
+    def test_sequential_queue_order_single_concurrency_and_retry_once(self):
+        if Image is None:
+            self.skipTest("PIL nincs telepítve")
+        import threading
+        img_a = make_jpeg(320, 180, (20, 60, 90))
+        img_b = make_jpeg(320, 180, (90, 20, 60))
+        lock = threading.Lock()
+        in_flight = 0
+        max_parallel = 0
+        calls = []
+
+        def fetcher(_addr, eid, _tok, cancel_event=None, on_conn=None, timeout=10.0, max_bytes=1024):
+            nonlocal in_flight, max_parallel
+            with lock:
+                in_flight += 1
+                max_parallel = max(max_parallel, in_flight)
+                calls.append(eid)
+                n = calls.count(eid)
+            try:
+                time.sleep(0.03)
+                if eid == "camera.c2" and n == 1:
+                    return None, "http_err"
+                return (img_a if n % 2 else img_b), None
+            finally:
+                with lock:
+                    in_flight -= 1
+
+        hub = feed.CameraFeedHub(fetcher=fetcher, poll_interval=0.05, timeout=2.0)
+        hub.set_credentials("http://127.0.0.1:8123", "tok")
+        try:
+            for eid in ("camera.c1", "camera.c2", "camera.c3", "camera.c4"):
+                hub.subscribe(eid, "prefetch", 320, 180, mode="once", cb=lambda *_a: None, ha_state="idle")
+            self.assertTrue(wait_for(lambda: len(calls) == 5 and hub.fetching_id() is None, 3.0))
+            time.sleep(0.1)
+            # Egyszerre szigorúan 1 kérés, és a hibás c2 a sor végén próbált újra egyszer
+            self.assertEqual(max_parallel, 1)
+            self.assertEqual(calls, ["camera.c1", "camera.c2", "camera.c3", "camera.c4", "camera.c2"])
+            self.assertEqual(hub.cached_frames(), 4)
+
+            # Friss (<30 mp) előre töltött kép újrahasználása új kérés nélkül
+            got = []
+            hub.subscribe("camera.c1", "grid", 320, 180, mode="once",
+                          cb=lambda _e, ev, st: got.append((ev, st["seq"])), max_age_s=30.0)
+            hub.unsubscribe("camera.c1", "prefetch")
+            self.assertTrue(wait_for(lambda: bool(got), 1.0))
+            time.sleep(0.1)
+            self.assertEqual(len(calls), 5)
+
+            # Elavult kép újra sorba áll
+            hub.requeue_if_stale(["camera.c3"], max_age_s=0.0)
+            self.assertTrue(wait_for(lambda: calls.count("camera.c3") == 2, 2.0))
+        finally:
+            hub.clear_all()
+        self.assertEqual(hub.cached_frames(), 0)
+
+    def test_slow_camera_cancelled_immediately_and_live_priority(self):
+        if Image is None:
+            self.skipTest("PIL nincs telepítve")
+        import threading
+        img = make_jpeg(320, 180)
+        order = []
+        lock = threading.Lock()
+        release_c1 = threading.Event()
+
+        def fetcher(_addr, eid, _tok, cancel_event=None, on_conn=None, timeout=10.0, max_bytes=1024):
+            with lock:
+                order.append(eid)
+            if eid == "camera.c1":
+                while not release_c1.is_set():
+                    if cancel_event is not None and cancel_event.is_set():
+                        return None, "cancelled"
+                    time.sleep(0.01)
+            return img, None
+
+        hub = feed.CameraFeedHub(fetcher=fetcher, poll_interval=0.05, timeout=2.0)
+        hub.set_credentials("http://127.0.0.1:8123", "tok")
+        hub.subscribe("camera.c1", "prefetch", 320, 180, mode="once", ha_state="idle")
+        self.assertTrue(wait_for(lambda: "camera.c1" in order, 1.0))
+        hub.subscribe("camera.c2", "prefetch", 320, 180, mode="once", ha_state="idle")
+        hub.subscribe("camera.c3", "grid", 320, 180, mode="live", ha_state="idle")
+        release_c1.set()
+        self.assertTrue(wait_for(lambda: "camera.c3" in order, 2.0))
+        # A lejátszott c3 megelőzte a sorban váró c2-t
+        self.assertLess(order.index("camera.c3"), order.index("camera.c2"))
+        t0 = time.monotonic()
+        hub.clear_all()
+        self.assertLess(time.monotonic() - t0, 1.0)
+        self.assertTrue(wait_for(lambda: hub.running_threads() == 0, 2.0))
+
+    def test_powered_off_detection_recovery_and_available_stale(self):
+        if Image is None:
+            self.skipTest("PIL nincs telepítve")
+        img1 = make_jpeg(320, 180, (40, 40, 40), (200, 200, 200))
+        img2 = make_jpeg(320, 180, (20, 90, 180), (240, 210, 50))
+        payloads = {"camera.off": img1, "camera.unavail_live": img1, "camera.stuck": img1}
+        counts = {}
+
+        def fetcher(_addr, eid, _tok, cancel_event=None, on_conn=None, timeout=10.0, max_bytes=1024):
+            n = counts[eid] = counts.get(eid, 0) + 1
+            if eid == "camera.unavail_live":
+                return (img1 if n % 2 else img2), None
+            return payloads[eid], None
+
+        hub = feed.CameraFeedHub(fetcher=fetcher, poll_interval=0.05, timeout=2.0, stale_s=0.15)
+        hub.set_credentials("http://127.0.0.1:8123", "tok")
+        try:
+            # 1) HA unavailable + bájtra azonos 2 kép -> kikapcsolt (Nem elérhető, idő/Élő/Lejátszás nélkül)
+            hub.subscribe("camera.off", "grid", 320, 180, mode="once", ha_state="unavailable")
+            # 2) HA unavailable + eltérő képek -> NEM kikapcsolt
+            hub.subscribe("camera.unavail_live", "grid", 320, 180, mode="once", ha_state="unavailable")
+            self.assertTrue(wait_for(lambda: (
+                hub.state_of("camera.off")["powered_off"] is True
+                and counts.get("camera.unavail_live", 0) >= 2
+            ), 3.0))
+            st_off = hub.state_of("camera.off")
+            self.assertTrue(st_off["powered_off"])
+            self.assertEqual(cams.status_text(
+                False, True, st_off["last_ok_wall"], st_off["last_ok_mono"],
+                st_off["live_fresh"], st_off["error"], time.monotonic(),
+                powered_off=st_off["powered_off"], stale_same=st_off["stale_same"],
+            ), ("Nem elérhető", "error"))
+            st_live = hub.state_of("camera.unavail_live")
+            self.assertFalse(st_live["powered_off"])
+
+            # Visszatérés: új eltérő kép érkezik -> magától helyreáll
+            payloads["camera.off"] = img2
+            hub.requeue_if_stale(["camera.off"], max_age_s=0.0)
+            self.assertTrue(wait_for(lambda: not hub.state_of("camera.off")["powered_off"], 2.0))
+
+            # 3) HA elérhető, de lejátszás közben stale_s ideig azonos kép -> „Nincs friss kép”
+            hub.subscribe("camera.stuck", "grid", 320, 180, mode="live", ha_state="idle")
+            self.assertTrue(wait_for(lambda: hub.state_of("camera.stuck")["stale_same"] is True, 2.0))
+            st_stuck = hub.state_of("camera.stuck")
+            txt, kind = cams.status_text(
+                True, True, st_stuck["last_ok_wall"], st_stuck["last_ok_mono"],
+                st_stuck["live_fresh"], st_stuck["error"], time.monotonic(),
+                powered_off=False, stale_same=st_stuck["stale_same"],
+            )
+            self.assertEqual(kind, "stale")
+            self.assertTrue(txt.startswith("Nincs friss kép"))
+        finally:
+            hub.clear_all()
+
+    def test_room_icons_from_ha_without_name_guessing(self):
+        import ha_model
+        import ha_store
+        import ha_text
+        h = fake.House()
+        h.area("a1", "Nappali", icon="mdi:ab-testing")
+        h.area("a2", "Konyha", icon="")
+        h.area("a3", "Hálószoba", icon="mdi:unknown-room-xyz")
+        h.area("a4", "Valami", icon="mdi:sofa-outline")
+        for aid in ("a1", "a2", "a3", "a4"):
+            h.entity(f"light.{aid}", "off", h.device(f"Lámpa {aid}", aid), attrs={"supported_color_modes": ["onoff"]})
+        with tempfile.TemporaryDirectory() as d:
+            prefs = ha_store.Prefs(os.path.join(d, "ha-devices.json"))
+            lay = ha_model.build(h.areas, h.devices, h.entities, h.states, prefs)
+        self.assertEqual(lay.room_icons["a1"], "mdi:ab-testing")
+        self.assertEqual(ha_text.room_icon(lay.room_icons["a1"]), "room_lab")
+        # Üres vagy ismeretlen ikon -> egységes semleges ikon (névből nem találgat!)
+        self.assertEqual(ha_text.room_icon(lay.room_icons["a2"]), "room_default")
+        self.assertEqual(ha_text.room_icon(lay.room_icons["a3"]), "room_default")
+        self.assertEqual(ha_text.room_icon(lay.room_icons["a4"]), "room_sofa")
+        self.assertEqual(ha_text.room_icon(None), "room_default")
+        # Minden bejegyzett szobaikon létezik a src/icons/ mappában
+        icons_dir = os.path.join(os.path.dirname(_helpers.SRC), "src", "icons")
+        for icon_name in set(ha_text.ROOM_ICONS.values()) | {"room_default"}:
+            self.assertTrue(os.path.isfile(os.path.join(icons_dir, icon_name + ".svg")), icon_name)
+
+
 if __name__ == "__main__":
     unittest.main()

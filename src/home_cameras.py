@@ -25,9 +25,9 @@ import home_light  # noqa: E402
 from fs_transition import ease_out_cubic_bezier, lerp  # noqa: E402
 
 CROSSFADE_S = 0.22            # két képkocka közti finom áttűnés villanás nélkül
-FS_OPEN_S = 0.28              # teljes képernyő nyitás
-FS_CLOSE_S = 0.22             # teljes képernyő zárás
+CTRL_FADE_S = 0.20            # vezérlők és fejléc finom előtűnése / elhalványulása
 SWIPE_MIN_DP = 56             # vízszintes lapozás küszöbe a nagy ablakban
+PREFETCH_CONSUMER = "prefetch"
 GRID_CONSUMER = "grid"
 MODAL_CONSUMER = "modal"
 
@@ -45,6 +45,22 @@ def _rgba(color, alpha=1.0):
         c.red, c.green, c.blue = (v / 255.0 for v in color)
     c.alpha = alpha
     return c
+
+
+def _fit_rect(src_w, src_h, dst_w, dst_h, contain_mix):
+    """Két illesztési mód közti folyamatos átmenet (0=cover, 1=contain), ugrás nélkül."""
+    if contain_mix <= 0.0:
+        return cams.fit_cover_rect(src_w, src_h, dst_w, dst_h)
+    if contain_mix >= 1.0:
+        return cams.fit_contain_rect(src_w, src_h, dst_w, dst_h)
+    ax, ay, aw, ah = cams.fit_cover_rect(src_w, src_h, dst_w, dst_h)
+    bx, by, bw, bh = cams.fit_contain_rect(src_w, src_h, dst_w, dst_h)
+    return (
+        lerp(ax, bx, contain_mix),
+        lerp(ay, by, contain_mix),
+        lerp(aw, bw, contain_mix),
+        lerp(ah, bh, contain_mix),
+    )
 
 
 def _rect(x, y, w, h):
@@ -178,12 +194,12 @@ class FrameView(Gtk.Widget):
         self.queue_draw()
         return True
 
-    def draw_in(self, snap, x, y, w, h, radius=0.0, mode=None, bg=None):
+    def draw_in(self, snap, x, y, w, h, radius=0.0, mode=None, bg=None, contain_mix=None):
         """A mostani kép (és futó áttűnés) kirajzolása adott téglalapba."""
         if w <= 0 or h <= 0:
             return
         m = mode or self.mode
-        fit = cams.fit_cover_rect if m == "cover" else cams.fit_contain_rect
+        mix = (1.0 if m == "contain" else 0.0) if contain_mix is None else float(contain_mix)
         if radius > 0.0:
             snap.push_rounded_clip(home_light.rounded(x, y, w, h, radius))
         else:
@@ -191,11 +207,11 @@ class FrameView(Gtk.Widget):
         snap.append_color(bg if bg is not None else self.bg, _rect(x, y, w, h))
         if self._prev is not None and self._fade < 1.0:
             tex, sw, sh, _seq = self._prev
-            dx, dy, rw, rh = fit(sw, sh, w, h)
+            dx, dy, rw, rh = _fit_rect(sw, sh, w, h, mix)
             _draw_tex(snap, tex, x + dx, y + dy, rw, rh)
         if self._cur is not None:
             tex, sw, sh, _seq = self._cur
-            dx, dy, rw, rh = fit(sw, sh, w, h)
+            dx, dy, rw, rh = _fit_rect(sw, sh, w, h, mix)
             if self._prev is not None and self._fade < 1.0:
                 snap.push_opacity(self._fade)
                 _draw_tex(snap, tex, x + dx, y + dy, rw, rh)
@@ -257,9 +273,21 @@ class CameraTile:
         self.live_fresh = False
         self.started_mono = None
         self.error = None
+        self.powered_off = False
+        self.stale_same = False
+        self.fetching = False
 
         self.view = FrameView(mode="cover", radius_dp=pth_design.SIZE["hp_tile_radius"])
         self.info_bar = _InfoBar(self)
+
+        # Halk töltésjelzés a bal felső sarokban, csak amíg az adott kamera kérése fut
+        self.wait_lbl = pth_ds.label("Betöltés…", ("ds-cam-wait-lbl",), ellipsize=False)
+        self.wait_pill = Gtk.Box(
+            css_classes=["ds-cam-wait"], halign=Gtk.Align.START, valign=Gtk.Align.START,
+            can_target=False,
+        )
+        self.wait_pill.append(self.wait_lbl)
+        self.wait_pill.set_visible(False)
 
         # Lejátszás/megállítás gomb: a teljes csempére koppintva; a „Megnyitás” külön testvér felette
         self.play_icon = pth_ds.Icon("media_play", size_dp=24)
@@ -287,6 +315,7 @@ class CameraTile:
 
         self.widget = Gtk.Overlay(child=self.view, css_classes=["ds-cam-tile"])
         self.widget.add_overlay(self.info_bar)
+        self.widget.add_overlay(self.wait_pill)
         self.widget.add_overlay(self.play_btn)
         self.widget.add_overlay(self.open_btn)
         self.set_palette(page.owner.pal)
@@ -320,7 +349,9 @@ class CameraTile:
             self.play_badge.set_margin_top(dp(24))
         else:
             self.play_badge.set_margin_top(0)
-        self.play_badge.set_visible(not self.playing)
+        self.play_badge.set_visible(not self.playing and not self.powered_off)
+        self.play_btn.set_visible(not self.powered_off)
+        self.play_btn.set_can_target(not self.powered_off)
 
     def status_tuple(self):
         return cams.status_text(
@@ -332,6 +363,8 @@ class CameraTile:
             error=self.error,
             now_mono=time.monotonic(),
             started_mono=self.started_mono,
+            powered_off=self.powered_off,
+            stale_same=self.stale_same,
         )
 
     def apply_feed(self, event, state):
@@ -343,15 +376,31 @@ class CameraTile:
         self.live_fresh = bool(state.get("live_fresh"))
         self.started_mono = state.get("started_mono")
         self.error = state.get("error")
+        self.powered_off = bool(state.get("powered_off"))
+        self.stale_same = bool(state.get("stale_same"))
+        self.fetching = bool(state.get("fetching"))
+        if self.powered_off and self.playing:
+            self.playing = False
+            self.page._playing.discard(self.id)
+            self.page._sync_stale_timer()
+        self.view.set_opacity(0.42 if self.powered_off else 1.0)
+        self.play_btn.set_visible(not self.powered_off)
+        self.play_btn.set_can_target(not self.powered_off)
+        self.play_badge.set_visible(not self.playing and not self.powered_off)
         fr = state.get("frame")
         if fr is not None:
             self.has_frame = True
             if event == "frame" or not self.view.has_frame():
                 self.view.set_frame(fr)
+        show_wait = self.fetching and not self.powered_off
+        if show_wait:
+            self.wait_lbl.set_label("Frissítés…" if self.has_frame else "Betöltés…")
+        self.wait_pill.set_visible(show_wait)
         self.info_bar.queue_draw()
 
     def clear_media(self):
         self.view.clear()
+        self.view.set_opacity(1.0)
         self.playing = False
         self.has_frame = False
         self.last_ok_wall = None
@@ -359,6 +408,12 @@ class CameraTile:
         self.live_fresh = False
         self.started_mono = None
         self.error = None
+        self.powered_off = False
+        self.stale_same = False
+        self.fetching = False
+        self.wait_pill.set_visible(False)
+        self.play_btn.set_visible(True)
+        self.play_btn.set_can_target(True)
         self.play_badge.set_visible(True)
         self.info_bar.queue_draw()
 
@@ -465,6 +520,7 @@ class CameraPage:
         self.order = []               # entity_id lista a megjelenített sorrendben
         self._items = {}              # entity_id -> snapshot info
         self._active = False
+        self._prefetched = False
         self._playing = set()         # kicsiben épp lejátszott kamerák
         self._was_playing = set()     # a nagy ablak nyitásakor félretett lejátszások
         self._stale_src = 0
@@ -475,12 +531,17 @@ class CameraPage:
         addr, tok = self.owner.ha.camera_credentials()
         self.hub.set_credentials(addr, tok)
 
-    def _default_cell(self):
+    def _sync_states(self, snap):
+        items = (snap.get("cameras") or {}).get("items") or ()
+        self.hub.set_ha_states({it["id"]: it.get("state", "") for it in items})
+
+    def _default_cell(self, count=None):
         dp = pth_ds.dp
         pw, ph = self.owner.pan[2], self.owner.pan[3]
         vw = max(1, pw - dp(pth_design.SIZE["hp_rail"]))
         vh = max(1, ph - dp(62))
-        plan = cams.grid_plan(max(1, len(self.order)), vw, vh, dp(12), dp(16))
+        n = len(self.order) if count is None else count
+        plan = cams.grid_plan(max(1, n), vw, vh, dp(12), dp(16))
         return max(1, plan["cell_w"]), max(1, plan["cell_h"])
 
     def on_cell_size(self, cw, ch):
@@ -489,28 +550,70 @@ class CameraPage:
         self._cell = (cw, ch)
         if not self._active:
             return
-        # Nagyobb kijelzőre / méretváltásra élesebb kép érkezik
         modal_open = isinstance(self.owner.detail, CameraModal)
         for eid in self.order:
             mode = "live" if (eid in self._playing and not modal_open) else "once"
             self.hub.set_mode(eid, GRID_CONSUMER, mode, max_w=cw, max_h=ch, scale_mode="cover")
 
-    def activate(self, snap):
-        """A kamerák oldala megjelent: azonnal látszanak a keretek, mindegyik egy friss képet kér."""
+    def prefetch(self, snap):
+        """Az Otthon ablak nyitásakor egyszer, egymás után előre tölti a látható kamerák képét."""
+        data = snap.get("cameras") or {"on": True, "items": [], "page": []}
+        page_ids = list(data.get("page") or ())
+        if not page_ids:
+            return
         self.sync_credentials()
+        self._sync_states(snap)
+        self._items = {it["id"]: it for it in data.get("items") or ()}
+        self._prefetched = True
+        cw, ch = self._cell if self._cell[0] > 0 else self._default_cell(len(page_ids))
+        for eid in page_ids:
+            st = (self._items.get(eid) or {}).get("state", "")
+            self.hub.subscribe(
+                eid, PREFETCH_CONSUMER, cw, ch, mode="once", scale_mode="cover",
+                cb=None, max_age_s=cams.PREFETCH_MAX_AGE_S, ha_state=st,
+            )
+
+    def activate(self, snap):
+        """A kamerák oldala megjelent: a sor folytatódik, a 30 mp-nél régebbiek újra sorba kerülnek."""
+        self.sync_credentials()
+        self._sync_states(snap)
         self._active = True
         self._playing.clear()
         self._was_playing.clear()
         self.update(snap)
         cw, ch = self._cell if self._cell[0] > 0 else self._default_cell()
         for eid in self.order:
-            self.hub.subscribe(eid, GRID_CONSUMER, cw, ch, mode="once", scale_mode="cover", cb=self._on_feed)
+            st_name = (self._items.get(eid) or {}).get("state", "")
+            self.hub.subscribe(
+                eid, GRID_CONSUMER, cw, ch, mode="once", scale_mode="cover",
+                cb=self._on_feed, max_age_s=cams.PREFETCH_MAX_AGE_S, ha_state=st_name,
+            )
+            self.hub.unsubscribe(eid, PREFETCH_CONSUMER)
+            cur = self.hub.state_of(eid)
+            if cur is not None and eid in self.tiles:
+                self.tiles[eid].apply_feed("frame" if cur.get("frame") is not None else "status", cur)
+        self.hub.requeue_if_stale(self.order, cams.PREFETCH_MAX_AGE_S)
         self._sync_stale_timer()
 
+    def pause_page(self):
+        """Másik szobára váltás nyitott Otthon ablaknál: lejátszás és időzítő leáll."""
+        self._active = False
+        self._playing.clear()
+        self._was_playing.clear()
+        self._stop_stale_timer()
+        for eid, t in self.tiles.items():
+            t.playing = False
+            t.live_fresh = False
+            t.started_mono = None
+            t.info_bar.queue_draw()
+            if self.hub.state_of(eid) is not None:
+                self.hub.set_mode(eid, GRID_CONSUMER, "once")
+
     def deactivate(self):
-        """Elrejtés / másik szoba / zárás / takarás: nulla kérés, nulla időzítő, nulla kép."""
+        """Ablak bezárása / takarás: nulla kérés, nulla időzítő, nulla kép a memóriában."""
         was = self._active
         self._active = False
+        self._prefetched = False
         self._playing.clear()
         self._was_playing.clear()
         self._stop_stale_timer()
@@ -526,6 +629,7 @@ class CameraPage:
         info_map = {it["id"]: it for it in data.get("items") or ()}
         self._items = info_map
         self.sync_credentials()
+        self._sync_states(snap)
 
         # Eltűnt kamerák törlése
         for eid in [e for e in self.tiles if e not in page_ids]:
@@ -533,6 +637,7 @@ class CameraPage:
             self._playing.discard(eid)
             self._was_playing.discard(eid)
             self.hub.unsubscribe(eid, GRID_CONSUMER)
+            self.hub.unsubscribe(eid, PREFETCH_CONSUMER)
             t.drop()
 
         # Új kamerák felvétele és meglévők frissítése
@@ -545,7 +650,6 @@ class CameraPage:
 
         self.order = page_ids
         self.grid.set_items([self.tiles[e] for e in page_ids])
-        # Scrollbar csak akkor, ha több mint 4 kamera van
         scrollable = len(page_ids) > 4
         self.scroll.set_policy(
             Gtk.PolicyType.NEVER,
@@ -561,7 +665,16 @@ class CameraPage:
             for eid in page_ids:
                 if self.hub.state_of(eid) is None:
                     mode = "live" if (eid in self._playing and not modal_open) else "once"
-                    self.hub.subscribe(eid, GRID_CONSUMER, cw, ch, mode=mode, scale_mode="cover", cb=self._on_feed)
+                    st_name = (info_map.get(eid) or {}).get("state", "")
+                    self.hub.subscribe(eid, GRID_CONSUMER, cw, ch, mode=mode, scale_mode="cover",
+                                       cb=self._on_feed, max_age_s=cams.PREFETCH_MAX_AGE_S, ha_state=st_name)
+        elif self._prefetched and self.owner.is_open:
+            cw, ch = self._cell if self._cell[0] > 0 else self._default_cell(len(page_ids))
+            for eid in page_ids:
+                if self.hub.state_of(eid) is None:
+                    st_name = (info_map.get(eid) or {}).get("state", "")
+                    self.hub.subscribe(eid, PREFETCH_CONSUMER, cw, ch, mode="once", scale_mode="cover",
+                                       cb=None, max_age_s=cams.PREFETCH_MAX_AGE_S, ha_state=st_name)
         self._sync_stale_timer()
 
     def set_palette(self, pal):
@@ -578,6 +691,8 @@ class CameraPage:
         if isinstance(self.owner.detail, CameraModal):
             return
         t = self.tiles[eid]
+        if t.powered_off:
+            return
         cw, ch = self._cell if self._cell[0] > 0 else self._default_cell()
         if eid in self._playing:
             self._playing.discard(eid)
@@ -628,6 +743,8 @@ class CameraPage:
         self._was_playing.clear()
         for eid in restore:
             t = self.tiles[eid]
+            if t.powered_off:
+                continue
             self._playing.add(eid)
             t.playing = True
             t.live_fresh = False
@@ -700,10 +817,13 @@ class CameraModal(home_detail.Card):
         self.aspect = page.tiles[eid].aspect if eid in page.tiles else cams.ASPECT_DEFAULT
         self.fullscreen = False
         self.fs_e = 0.0
-        self._fs_from = 0.0
-        self._fs_to = 0.0
-        self._fs_t0 = None
         self._fs_controls_shown = True
+        self._fs_ctrl_alpha = 1.0
+        self._fs_ctrl_from = 1.0
+        self._fs_ctrl_to = 1.0
+        self._fs_ctrl_t0 = None
+        self._head_fade = 1.0
+        self._head_fade_t0 = None
         self._fs_hide_src = 0
         self._timer_src = 0
         self._drag_dx = 0.0
@@ -713,11 +833,103 @@ class CameraModal(home_detail.Card):
         modal_place = self._compute_modal_place(owner)
         super().__init__(owner, eid, rect, modal_place)
         self._modal_place = modal_place
+        self._vis = self._state_tile()
+        self._tw_from = self._vis
+        self._tw_to = self._vis
+        self._tw_t0 = None
+        self._tw_dur = home_detail.OPEN_S
+        self._tw_mode = None
+        self._tw_e_from = 0.0
+        self._tw_e_to = 0.0
         self._build()
         self._sync_from_grid(eid)
         self._subscribe(eid)
         self._update_header()
         self._sync_timer_chip()
+
+    def _bar_top(self):
+        return float(self.owner.size[1] - pth_ds.dp(pth_design.SIZE["wb_height"]))
+
+    def _state_tile(self):
+        tx, ty, tw, th = self.tile
+        return (
+            float(tx), float(ty), float(tw), float(th),
+            float(pth_ds.dp(self.corner)),
+            0.0, self._bar_top(),
+            0.0, 0.0, 1.0, 0.0,
+        )
+
+    def _state_modal(self):
+        mx, my, mw, mh = self._modal_place
+        return (
+            float(mx), float(my), float(mw), float(mh),
+            float(pth_ds.dp(pth_design.SIZE["hp_radius"])),
+            home_detail.DIM[3], self._bar_top(),
+            1.0, 0.0, 1.0, 1.0,
+        )
+
+    def _state_fs(self):
+        sw, sh = self.owner.size
+        return (
+            0.0, 0.0, float(sw), float(sh),
+            0.0,
+            1.0, float(sh),
+            0.0, 1.0 if self._fs_controls_shown else 0.0, 0.0, 1.0,
+        )
+
+    def _cur_visual(self):
+        return self._vis
+
+    def _start_tween(self, target, dur, mode, e_to):
+        self._tw_from = self._cur_visual()
+        self._tw_to = target
+        self._tw_t0 = None
+        self._tw_dur = max(0.01, float(dur))
+        self._tw_mode = mode
+        self._tw_e_from = self.e
+        self._tw_e_to = float(e_to)
+        if not self.owner._animated():
+            self._vis = target
+            self.e = float(e_to)
+            self.fs_e = 1.0 if self.fullscreen else 0.0
+            self._tw_mode = None
+            self._on_tween_done(mode)
+            self.owner.scene.queue_draw()
+            return
+        self.owner.start_tick()
+
+    def _on_tween_done(self, mode):
+        if mode == "fs_in":
+            self.header.set_visible(False)
+            self.fs_controls.set_visible(True)
+            self._fs_ctrl_from = 0.0 if self.owner._animated() else 1.0
+            self._fs_ctrl_to = 1.0 if self._fs_controls_shown else 0.0
+            self._fs_ctrl_alpha = self._fs_ctrl_from
+            self._fs_ctrl_t0 = None
+            self.fs_controls.set_opacity(self._fs_ctrl_alpha)
+            if self.owner._animated() and self._fs_ctrl_alpha != self._fs_ctrl_to:
+                self.owner.start_tick()
+        elif mode == "fs_out":
+            self.fs_controls.set_visible(False)
+            self.fs_timer.set_visible(False)
+            self.header.set_visible(True)
+            self._head_fade = 0.0 if self.owner._animated() else 1.0
+            self._head_fade_t0 = None
+            self.header.set_opacity(self._head_fade)
+            if self.owner._animated() and self._head_fade < 1.0:
+                self.owner.start_tick()
+        elif mode == "open":
+            self.header.set_visible(True)
+            self._head_fade = 1.0
+            self.header.set_opacity(1.0)
+            self.fs_controls.set_visible(False)
+
+    def go(self, to):
+        super().go(to)
+        if to > 0.5:
+            self._start_tween(self._state_modal(), home_detail.OPEN_S, "open", 1.0)
+        else:
+            self._start_tween(self._state_tile(), home_detail.CLOSE_S, "close", 0.0)
 
     def _compute_modal_place(self, owner):
         sw, sh = owner.size
@@ -856,6 +1068,8 @@ class CameraModal(home_detail.Card):
     def _update_header(self):
         self.title_lbl.set_label(self.info.get("name", ""))
         st = self._last_state or {}
+        powered_off = bool(st.get("powered_off"))
+        self.view.set_opacity(0.42 if powered_off else 1.0)
         text, kind = cams.status_text(
             playing=True,
             has_frame=st.get("frame") is not None,
@@ -865,6 +1079,8 @@ class CameraModal(home_detail.Card):
             error=st.get("error"),
             now_mono=time.monotonic(),
             started_mono=st.get("started_mono"),
+            powered_off=powered_off,
+            stale_same=bool(st.get("stale_same")),
         )
         sig = (text, kind)
         if sig == self._status_sig:
@@ -908,6 +1124,8 @@ class CameraModal(home_detail.Card):
         self._modal_place = self._compute_modal_place(self.owner)
         sw, sh = self.owner.size
         self.place = (0, 0, sw, sh) if self.fullscreen else self._modal_place
+        if self._tw_mode is None and not self.closing:
+            self._vis = self._state_fs() if self.fullscreen else self._state_modal()
         if not self.closing:
             mw, mh = (sw, sh) if self.fullscreen else (self._modal_place[2], max(1, self._modal_place[3] - pth_ds.dp(cams.MODAL_HEAD_DP)))
             self.page.hub.set_mode(self.eid, MODAL_CONSUMER, "live", max_w=mw, max_h=mh, scale_mode="contain")
@@ -967,8 +1185,8 @@ class CameraModal(home_detail.Card):
         if self.fullscreen or self.closing:
             return
         self.fullscreen = True
-        self._fs_from, self._fs_to, self._fs_t0 = self.fs_e, 1.0, None
         self.header.set_visible(False)
+        self.fs_controls.set_visible(False)
         self.view.set_bg("#000000")
         self.place = (0, 0, *self.owner.size)
         self.owner.scene.queue_allocate()
@@ -977,11 +1195,7 @@ class CameraModal(home_detail.Card):
         self._sync_timer_chip()
         sw, sh = self.owner.size
         self.page.hub.set_mode(self.eid, MODAL_CONSUMER, "live", max_w=sw, max_h=sh, scale_mode="contain")
-        if self.owner._animated():
-            self.owner.start_tick()
-        else:
-            self.fs_e = 1.0
-            self.owner.scene.queue_draw()
+        self._start_tween(self._state_fs(), home_detail.OPEN_S, "fs_in", 1.0)
 
     def exit_fullscreen(self):
         if not self.fullscreen or self.closing:
@@ -991,19 +1205,14 @@ class CameraModal(home_detail.Card):
         self.fs_controls.set_visible(False)
         self.fs_timer.set_visible(False)
         self._stop_timer_chip()
-        self._fs_from, self._fs_to, self._fs_t0 = self.fs_e, 0.0, None
-        self.header.set_visible(True)
+        self.header.set_visible(False)
         self.view.set_bg(self.pal["sheet"])
         self.place = self._modal_place
         self.owner.scene.queue_allocate()
         self.owner.sync_region()
         mw, mh = self._modal_place[2], max(1, self._modal_place[3] - pth_ds.dp(cams.MODAL_HEAD_DP))
         self.page.hub.set_mode(self.eid, MODAL_CONSUMER, "live", max_w=mw, max_h=mh, scale_mode="contain")
-        if self.owner._animated():
-            self.owner.start_tick()
-        else:
-            self.fs_e = 0.0
-            self.owner.scene.queue_draw()
+        self._start_tween(self._state_modal(), home_detail.CLOSE_S, "fs_out", 1.0)
 
     def handle_back(self):
         """Vissza teljes képernyőből → nagy ablak; nagy ablakból → rács."""
@@ -1016,17 +1225,32 @@ class CameraModal(home_detail.Card):
     def _show_fs_controls(self):
         self._cancel_fs_hide()
         self._fs_controls_shown = True
-        self.fs_controls.set_visible(True)
-        self.fs_controls.set_opacity(1.0)
+        self._fs_ctrl_to = 1.0
         self.fs_controls.set_can_target(True)
+        if self._tw_mode is None:
+            self.fs_controls.set_visible(True)
+            if self.owner._animated():
+                self._fs_ctrl_from = self._fs_ctrl_alpha
+                self._fs_ctrl_t0 = None
+                self.owner.start_tick()
+            else:
+                self._fs_ctrl_alpha = 1.0
+                self.fs_controls.set_opacity(1.0)
         self._fs_hide_src = GLib.timeout_add(int(cams.FS_HIDE_S * 1000), self._fade_fs_controls)
 
     def _fade_fs_controls(self):
         self._fs_hide_src = 0
         if self.fullscreen and not self.closing:
             self._fs_controls_shown = False
-            self.fs_controls.set_opacity(0.0)
+            self._fs_ctrl_to = 0.0
             self.fs_controls.set_can_target(False)
+            if self.owner._animated() and self._tw_mode is None:
+                self._fs_ctrl_from = self._fs_ctrl_alpha
+                self._fs_ctrl_t0 = None
+                self.owner.start_tick()
+            else:
+                self._fs_ctrl_alpha = 0.0
+                self.fs_controls.set_opacity(0.0)
         return False
 
     def _cancel_fs_hide(self):
@@ -1065,66 +1289,74 @@ class CameraModal(home_detail.Card):
 
     # ------------------------------------------------------------------ mozgás és rajz
     def step(self, now):
-        busy = super().step(now)
-        if self.fs_e != self._fs_to:
-            if self._fs_t0 is None:
-                self._fs_t0 = now
-            entering = self._fs_to > 0.5
-            p = (now - self._fs_t0) / (FS_OPEN_S if entering else FS_CLOSE_S)
-            self.fs_e = self._fs_to if p >= 1.0 else lerp(self._fs_from, self._fs_to, ease_out_cubic_bezier(p))
-            if self.fs_e != self._fs_to:
+        busy = False
+        if self._tw_mode is not None:
+            if self._tw_t0 is None:
+                self._tw_t0 = now
+            p = (now - self._tw_t0) / self._tw_dur
+            k = 1.0 if p >= 1.0 else ease_out_cubic_bezier(p)
+            self._vis = tuple(lerp(a, b, k) for a, b in zip(self._tw_from, self._tw_to, strict=True))
+            self.e = self._tw_e_to if p >= 1.0 else lerp(self._tw_e_from, self._tw_e_to, k)
+            self.fs_e = 1.0 - self._vis[9]
+            if p >= 1.0:
+                mode = self._tw_mode
+                self._vis = self._tw_to
+                self._tw_mode = None
+                self._on_tween_done(mode)
+            else:
                 busy = True
+        if self._tw_mode is None and not self.closing:
+            if self.fullscreen and self._fs_ctrl_alpha != self._fs_ctrl_to:
+                if self._fs_ctrl_t0 is None:
+                    self._fs_ctrl_t0 = now
+                p = (now - self._fs_ctrl_t0) / CTRL_FADE_S
+                self._fs_ctrl_alpha = self._fs_ctrl_to if p >= 1.0 else lerp(
+                    self._fs_ctrl_from, self._fs_ctrl_to, ease_out_cubic_bezier(p)
+                )
+                self.fs_controls.set_opacity(self._fs_ctrl_alpha)
+                if self._fs_ctrl_alpha != self._fs_ctrl_to:
+                    busy = True
+            elif not self.fullscreen and self._head_fade < 1.0:
+                if self._head_fade_t0 is None:
+                    self._head_fade_t0 = now
+                p = (now - self._head_fade_t0) / CTRL_FADE_S
+                self._head_fade = 1.0 if p >= 1.0 else ease_out_cubic_bezier(p)
+                self.header.set_opacity(self._head_fade)
+                if self._head_fade < 1.0:
+                    busy = True
         return busy
 
     def draw(self, snap, scene, width, bar_top, alpha):
-        e = self.e
-        fs = self.fs_e
+        x, y, w, h, r, scrim_a, scrim_h, head_a, _fs_ui_a, sheet_mix, contain_mix = self._vis
         if alpha < 1.0:
             snap.push_opacity(alpha)
-        full_h = self.owner.size[1] if hasattr(self.owner, "size") else bar_top
         # Sötétítés: nagy ablaknál csak a sáv fölött, teljes képernyőnél az egész kijelzőn
-        scrim_h = lerp(bar_top, full_h, fs)
-        scrim_a = lerp(home_detail.DIM[3] * e, 1.0, fs)
         snap.append_color(_rgba((0, 0, 0), scrim_a), _rect(0, 0, width, scrim_h))
 
-        # Téglalap: csempe -> nagy ablak -> teljes képernyő
-        tx, ty, tw, th = self.tile
-        mx, my, mw, mh = self._modal_place
-        bx, by, bw, bh = lerp(tx, mx, e), lerp(ty, my, e), lerp(tw, mw, e), lerp(th, mh, e)
-        x = lerp(bx, 0.0, fs)
-        y = lerp(by, 0.0, fs)
-        w = lerp(bw, float(width), fs)
-        h = lerp(bh, float(full_h), fs)
-
-        r = lerp(lerp(pth_ds.dp(self.corner), pth_ds.dp(pth_design.SIZE["hp_radius"]), e), 0.0, fs)
-        solid = min(1.0, e / home_detail.FADE) if e > 0 else 0.0
-
-        if fs < 1.0:
-            home_light.shadow(snap, "card", x, y, w, h, e * (1.0 - fs))
+        settled = (self._tw_mode is None and not self.closing)
+        if not settled and sheet_mix > 0.0:
+            home_light.shadow(snap, "card", x, y, w, h, min(1.0, self.e) * sheet_mix)
+        elif settled and not self.fullscreen:
+            home_light.shadow(snap, "card", x, y, w, h, 1.0)
 
         sheet_bg = _rgba(self.pal["sheet"])
         bg = Gdk.RGBA()
-        bg.red = lerp(sheet_bg.red, 0.0, fs)
-        bg.green = lerp(sheet_bg.green, 0.0, fs)
-        bg.blue = lerp(sheet_bg.blue, 0.0, fs)
-        bg.alpha = solid
+        bg.red = lerp(0.0, sheet_bg.red, sheet_mix)
+        bg.green = lerp(0.0, sheet_bg.green, sheet_mix)
+        bg.blue = lerp(0.0, sheet_bg.blue, sheet_mix)
+        bg.alpha = min(1.0, self.e / home_detail.FADE) if self.e > 0.0 else 0.0
 
-        # Kész állapotban a valódi widgetfa rajzolódik (teljes gombokkal, fejléccel, időzítővel)
-        settled_modal = (e >= 1.0 and fs <= 0.0 and not self.closing)
-        settled_fs = (e >= 1.0 and fs >= 1.0 and not self.closing)
-        if settled_modal or settled_fs:
+        if settled:
             snap.push_rounded_clip(home_light.rounded(x, y, w, h, r))
             scene.snapshot_child(self.card, snap)
             snap.pop()
         else:
             snap.push_rounded_clip(home_light.rounded(x, y, w, h, r))
             snap.append_color(bg, _rect(x, y, w, h))
-            head_h = pth_ds.dp(cams.MODAL_HEAD_DP) * e * (1.0 - fs)
-            mode = "cover" if (e < 0.35 and fs <= 0.0) else "contain"
+            head_h = pth_ds.dp(cams.MODAL_HEAD_DP) * head_a
             self.view.draw_in(
                 snap, x, y + head_h, w, max(1.0, h - head_h),
-                radius=0.0, mode=mode,
-                bg=_rgba((0, 0, 0), fs) if fs > 0.0 else _rgba(self.pal["sheet"]),
+                radius=0.0, bg=bg, contain_mix=contain_mix,
             )
             snap.pop()
 
@@ -1132,10 +1364,16 @@ class CameraModal(home_detail.Card):
             snap.pop()
 
     def close(self):
+        # Fontos: először a mostani (akár teljes képernyős / félúton lévő) képállás marad _vis-ben!
         self._cancel_fs_hide()
         self._stop_timer_chip()
+        was_fs = self.fullscreen
         self.fullscreen = False
+        self.fs_controls.set_visible(False)
+        self.fs_timer.set_visible(False)
         super().close()
+        if was_fs:
+            self.owner.sync_region()
 
     def drop(self):
         self._cancel_fs_hide()

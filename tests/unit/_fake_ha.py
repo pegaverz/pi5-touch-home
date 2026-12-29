@@ -47,9 +47,9 @@ class House:
         self.recorder = True         # False: ki van kapcsolva a naplózás
         self.extra = {}              # időjárás → ad-e hőérzetet és csapadékesélyt
 
-    def area(self, area_id, name, thermometer=None):
+    def area(self, area_id, name, thermometer=None, icon=None):
         self.areas.append({"area_id": area_id, "name": name, "temperature_entity_id": thermometer,
-                           "humidity_entity_id": None, "floor_id": None})
+                           "humidity_entity_id": None, "floor_id": None, "icon": icon})
 
     def device(self, name, area=None, **kw):
         d = {"id": f"dev{len(self.devices):03d}", "name": name, "name_by_user": None,
@@ -970,16 +970,23 @@ def _gen_camera_jpeg(w, h, bg, accent, label, seq):
 def cameras_house(n=4, scenario="normal"):
     """Kitalált kamerás ház: 0, 1, 2, 4, 7 kamerával, eltérő arányokkal és hibákkal."""
     h = House()
-    h.area("nappali", "Nappali")
-    h.area("konyha", "Konyha")
-    h.entity("light.nappali", "on", h.device("Állólámpa", "nappali"), attrs={**DIM, "brightness": 180})
+    h.area("nappali", "Nappali", icon="mdi:sofa")
+    h.area("konyha", "Konyha", icon="mdi:stove")
+    h.area("furdo", "Fürdőszoba", icon="mdi:bathtub")
+    h.area("haloszoba", "Hálószoba és vendégrészleg", icon="mdi:bed-king")
+    h.area("lab", "Műhely", icon="mdi:ab-testing")
+    h.area("egyeb_ikon", "Nincs ikon", icon="")
+    h.area("ismeretlen", "Ismeretlen ikon", icon="mdi:does-not-exist")
+    for aid in ("nappali", "konyha", "furdo", "haloszoba", "lab", "egyeb_ikon", "ismeretlen"):
+        h.entity(f"light.{aid}", "on" if aid == "nappali" else "off", h.device(f"{aid} lámpa", aid),
+                 attrs={**DIM, "brightness": 180})
     h.sensor("sensor.nappali_t", 21.5, "temperature", "°C", h.device("Hőmérő", "nappali"), "Hőmérséklet")
     names = [
         "Előszoba", "Terasz", "Garázs", "Kert", "Kapu", "Padlás", "Pince",
     ]
     for i in range(n):
         d = h.device(names[i % len(names)], "nappali" if i == 0 else None)
-        state = "unavailable" if scenario == "mixed" and i == 3 else "idle"
+        state = "unavailable" if (scenario == "mixed" and i in (1, 3)) else "idle"
         h.entity(f"camera.cam_{i + 1}", state, d, attrs={"supported_features": 2})
     return h
 
@@ -997,6 +1004,7 @@ def make_camera_handler(scenario="normal"):
     ]
     names = ["Előszoba", "Terasz", "Garázs", "Kert", "Kapu", "Padlás", "Pince"]
     cache = {}
+    frozen = {}
 
     def handler(eid, idx):
         try:
@@ -1004,8 +1012,16 @@ def make_camera_handler(scenario="normal"):
         except (ValueError, IndexError):
             num = 0
         if scenario == "mixed":
-            if num == 2 and idx >= 2:
-                return 200, "image/jpeg", _gen_camera_jpeg(640, 360, (40, 40, 40), (240, 180, 60), names[num], idx), 11.0
+            if num == 1:
+                # HA unavailable + bájtra azonos kép -> kikapcsoltnak számít
+                if "off" not in frozen:
+                    frozen["off"] = _gen_camera_jpeg(1280, 720, (55, 58, 62), (160, 170, 180), names[num], 1)
+                return 200, "image/jpeg", frozen["off"], 0.05
+            if num == 2:
+                # HA idle + azonos kép -> lejátszás közben 10 mp után „Nincs friss kép”
+                if "stale" not in frozen:
+                    frozen["stale"] = _gen_camera_jpeg(1680, 1080, (38, 72, 48), (240, 195, 65), names[num], 1)
+                return 200, "image/jpeg", frozen["stale"], 0.05
             if num == 3:
                 return 500, "text/plain", b"err", 0.1
         if scenario == "slow":
