@@ -497,18 +497,19 @@ class TestUnifiedStatusSource(unittest.TestCase):
         for name, fn in fns.items():
             setattr(app, name, types.MethodType(fn, app))
 
-        app._on_bar_status({
-            "nm_up": True, "wifi_ssid": "KonyhaNet", "wifi_signal": 80, "wifi_on": True, "wired": False,
-            "bt_up": True, "bt_on": True, "bt_names": ["Hangszoro"],
-        })
-        self.assertTrue(app._bar_status_live())
-        app.set_wifi_state.assert_called_once_with("KonyhaNet", 80, from_bus=True)
-        app.set_bt_state.assert_called_once_with(["Hangszoro"], from_bus=True)
-        qs._sync_ui.assert_called()
+        with mock.patch.dict(os.environ, {"PTH_TEST": ""}, clear=False):
+            app._on_bar_status({
+                "nm_up": True, "wifi_ssid": "KonyhaNet", "wifi_signal": 80, "wifi_on": True, "wired": False,
+                "bt_up": True, "bt_on": True, "bt_names": ["Hangszoro"],
+            })
+            self.assertTrue(app._bar_status_live())
+            app.set_wifi_state.assert_called_once_with("KonyhaNet", 80, from_bus=True)
+            app.set_bt_state.assert_called_once_with(["Hangszoro"], from_bus=True)
+            qs._sync_ui.assert_called()
 
-        # _poll_status nem indíthat nmcli-t és bluetoothctl-t!
-        app._poll_status(force=True)
-        self.assertEqual(spawned, [], f"nem lett volna szabad külső programot indítani: {spawned}")
+            # _poll_status nem indíthat nmcli-t és bluetoothctl-t!
+            app._poll_status(force=True)
+            self.assertEqual(spawned, [], f"nem lett volna szabad külső programot indítani: {spawned}")
 
     def test_status_source_reconnects_and_queries_once(self):
         """Ha a D-Bus vagy a sáv leáll és visszajön, újrakapcsolódik és egyszer lekérdezi az állapotot."""

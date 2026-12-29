@@ -5223,7 +5223,8 @@ class Launcher(Gtk.Application):
         for every, name, _last, _old in self.POLLS:
             # a kézi ventilátorfokozat hőfokőre (_poll_power) takarásban is kell
             if name == "_poll_status":
-                need = not covered and not self._status_event_driven()
+                ev = getattr(self, "_status_event_driven", None)
+                need = not covered and not (ev() if callable(ev) else False)
             else:
                 need = not covered or (name == "_poll_power" and (
                     fan_is_manual(self.cfg) or self._fan_busy or self._fan_queued is not None
@@ -5234,14 +5235,16 @@ class Launcher(Gtk.Application):
                 GLib.source_remove(polls.pop(name))
         self._polls = polls
         bar = getattr(self, "topbar", None)
-        hidden = covered or self.stack.get_visible_child_name() != "home"
+        st = getattr(self, "stack", None)
+        hidden = covered or (st is not None and st.get_visible_child_name() != "home")
         if len(polls) > before and not start:
             GLib.timeout_add(POLL_AFTER_MS, self._poll_late)       # az előkerülés mozgása után
         if not self._tick_src and self._tick_needed():
             self._tick_src = GLib.timeout_add_seconds(1, self._beat)
             self._tick()
         if bar is not None:
-            bar.set_cpu_driver(bool(self._tick_src), hidden=hidden)
+            if hasattr(bar, "set_cpu_driver"):
+                bar.set_cpu_driver(bool(self._tick_src), hidden=hidden)
             if not hidden:
                 bar.wake()
             elif bar.moving:

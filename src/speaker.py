@@ -1314,6 +1314,7 @@ class SpeakerHTTPServer(ThreadingHTTPServer):
         self._stopped.set()
 
     def serve_forever(self, poll_interval=None):
+        _ = poll_interval
         self._stop_req.clear()
         self._stopped.clear()
         try:
