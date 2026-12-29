@@ -351,6 +351,22 @@ class TestLauncherWatchdog(unittest.TestCase):
                 if os.path.exists(sock_p):
                     os.unlink(sock_p)
 
+    def test_camera_video_crash_skips_safe_mode_and_keeps_marker(self):
+        with tempfile.TemporaryDirectory() as d:
+            cam_marker = os.path.join(d, "camera-video-active")
+            self._write(cam_marker, "12345\n")
+            fake = self._write(os.path.join(d, "fake.py"), "import sys; sys.exit(139)\n")
+            env, _ = self._base_env(d, fake, {
+                "PTH_CAM_VIDEO_ACTIVE_FILE": cam_marker,
+                "PTH_WATCHDOG_MAX_FAILS": "1",
+            })
+            r = subprocess.run(["bash", WATCHDOG_SH, "--once"], env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(r.returncode, 1)
+            self.assertTrue(os.path.exists(cam_marker), "a videójelzőnek meg kell maradnia az újrainduláshoz")
+            self.assertFalse(os.path.exists(env["PTH_CRASH_FILE"]), "videós összeomlás nem növelheti a hibaszámlálót")
+            with open(env["PTH_ERROR_LOG"], encoding="utf-8") as f:
+                self.assertIn("kameravideó közben", f.read())
+
 
 if __name__ == "__main__":
     unittest.main()

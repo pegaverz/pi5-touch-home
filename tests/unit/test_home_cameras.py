@@ -563,11 +563,22 @@ class TestCameraVideoHelpersAndPackaging(unittest.TestCase):
             opener=lambda _u, timeout=8: gz,
         )
         self.assertEqual(sub, "http://127.0.0.1:8123/api/hls/tok123/playlist.m3u8")
-        # 2 hiba után HLS állókép-kinyerés csak ha van HLS és nem megy lejátszás
+        # 2 hiba után HLS állókép-kinyerés csak ha van HLS, nem unavailable és nem megy lejátszás
         self.assertFalse(cams.should_probe_hls_frame(1, 2, False))
         self.assertTrue(cams.should_probe_hls_frame(2, 2, False))
+        self.assertFalse(cams.should_probe_hls_frame(2, 2, False, ha_state="unavailable"))
         self.assertFalse(cams.should_probe_hls_frame(2, 1, False))
         self.assertFalse(cams.should_probe_hls_frame(2, 2, True))
+        # Sima memóriás BGRA videóméret és caps (soha nincs YUV/dmabuf, nincs nagyítás, páros méret)
+        self.assertEqual(cams.video_target_size(1920, 1080, 1280, 720, "contain"), (1280, 720))
+        self.assertEqual(cams.video_target_size(1680, 1080, 401, 225, "cover"), (400, 258))
+        self.assertEqual(cams.video_target_size(640, 360, 1920, 1080, "contain"), (640, 360))
+        c0 = cams.video_caps_string()
+        c1 = cams.video_caps_string(1023, 575)
+        self.assertIn("memory:SystemMemory", c0)
+        self.assertIn("format=BGRA", c0)
+        self.assertNotIn("DMABuf", c0)
+        self.assertEqual(c1, "video/x-raw(memory:SystemMemory),format=BGRA,width=1022,height=574")
         # H.264 legfeljebb FullHD
         self.assertTrue(cams.h264_allowed(1920, 1080))
         self.assertFalse(cams.h264_allowed(3840, 2160))
@@ -606,12 +617,16 @@ class TestCameraVideoHelpersAndPackaging(unittest.TestCase):
                 self.kind = kind
                 self.paintable = object()
                 self._cb = callbacks
+                self.sizes = [(_kw.get("max_w"), _kw.get("max_h"), _kw.get("scale_mode"))]
 
             def start(self, _uri, token=""):
                 started.append((self.eid, self.kind, bool(token)))
                 return True
 
-            def stop(self, notify=True):
+            def set_output_size(self, max_w, max_h, scale_mode=None):
+                self.sizes.append((max_w, max_h, scale_mode))
+
+            def stop(self):
                 stopped.append(self.eid)
 
             def is_live_fresh(self):
@@ -621,6 +636,7 @@ class TestCameraVideoHelpersAndPackaging(unittest.TestCase):
                 return {"width": 1280, "height": 720}
 
         with mock.patch.object(vid, "is_available", return_value=True), \
+             mock.patch.object(vid, "is_disabled_after_crash", return_value=False), \
              mock.patch.object(vid, "VideoSession", FakeSess):
             ctrl = vid.CameraVideoController(
                 dispatch=lambda fn: fn(),
@@ -628,18 +644,81 @@ class TestCameraVideoHelpersAndPackaging(unittest.TestCase):
                 credentials_fn=lambda: ("http://127.0.0.1:8123", "tok"),
                 resolve_fn=lambda _a, _r, timeout=8: "http://127.0.0.1:8123/api/hls/x/playlist.m3u8",
             )
-            evs = []
-            ctrl.start("camera.c1", 2, lambda ev, eid, *_a: evs.append((ev, eid)))
-            self.assertTrue(wait_for(lambda: any(e[0] == "camera.c1" for e in started), 2.0))
-            self.assertFalse(ctrl.probe_hls_frame("camera.c2", 320, 180, lambda *_a: None, lambda *_a: None))
-            # Második kamera indítása megállítja az elsőt
-            ctrl.start("camera.c2", 1, lambda ev, eid, *_a: evs.append((ev, eid)))
-            self.assertIn("camera.c1", stopped)
-            self.assertTrue(wait_for(lambda: any(e[0] == "camera.c2" for e in started), 2.0))
-            self.assertEqual(started[-1], ("camera.c2", "mjpeg", True))
-            ctrl.stop_all()
-            self.assertIn("camera.c2", stopped)
-            self.assertIsNone(ctrl.active_eid())
+            order_log = []
+            orig_stop = FakeSess.stop
+
+            def tracked_stop(self_s):
+                order_log.append(("sess_stop", self_s.eid))
+                orig_stop(self_s)
+
+            with mock.patch.object(FakeSess, "stop", tracked_stop):
+                ctrl.start("camera.c1", 2, lambda ev, eid, *_a: order_log.append((ev, eid)), max_w=400, max_h=224, scale_mode="cover")
+                self.assertTrue(wait_for(lambda: any(e[0] == "camera.c1" for e in started), 2.0))
+                sess1 = ctrl._session
+                # Méretváltás ugyanarra a kamerára nem indítja újra a folyamot
+                ctrl.set_output_size(1024, 576, scale_mode="contain")
+                ctrl.start("camera.c1", 2, lambda ev, eid, *_a: order_log.append((ev, eid)), max_w=1280, max_h=720, scale_mode="contain")
+                self.assertIs(ctrl._session, sess1)
+                self.assertEqual(sess1.sizes[-2:], [(1024, 576, "contain"), (1280, 720, "contain")])
+                self.assertFalse(ctrl.probe_hls_frame("camera.c2", 320, 180, lambda *_a: None, lambda *_a: None))
+                # Második kamera indítása megállítja az elsőt: before_stop MINDIG sess.stop ELŐTT
+                ctrl.start("camera.c2", 1, lambda ev, eid, *_a: order_log.append((ev, eid)))
+                self.assertIn("camera.c1", stopped)
+                self.assertLess(order_log.index(("before_stop", "camera.c1")), order_log.index(("sess_stop", "camera.c1")))
+                self.assertTrue(wait_for(lambda: any(e[0] == "camera.c2" for e in started), 2.0))
+                self.assertEqual(started[-1], ("camera.c2", "mjpeg", True))
+                # Hiba/fallback esetén is before_stop -> sess_stop -> fallback sorrend
+                ctrl._session._cb["on_fallback"]("camera.c2", "timeout")
+                bi = order_log.index(("before_stop", "camera.c2"))
+                si = order_log.index(("sess_stop", "camera.c2"))
+                fi = order_log.index(("fallback", "camera.c2"))
+                self.assertTrue(bi < si < fi, order_log)
+                ctrl.stop_all()
+                self.assertIsNone(ctrl.active_eid())
+
+    def test_video_crash_guard_disables_until_next_update(self):
+        from unittest import mock
+        import ha_camera_video as vid
+        with tempfile.TemporaryDirectory() as d:
+            active_p = os.path.join(d, "camera-video-active")
+            dis_p = os.path.join(d, "camera-video-disabled.json")
+            err_p = os.path.join(d, "errors.log")
+            env_patch = {
+                "PTH_CAM_VIDEO_ACTIVE_FILE": active_p,
+                "PTH_CAM_VIDEO_DISABLED_FILE": dis_p,
+                "PTH_ERROR_LOG": err_p,
+            }
+            with mock.patch.dict(os.environ, env_patch):
+                self.assertFalse(vid.is_disabled_after_crash())
+                self.assertTrue(vid.mark_video_active())
+                self.assertTrue(os.path.exists(active_p))
+                self.assertTrue(vid.clear_video_active())
+                self.assertFalse(os.path.exists(active_p))
+
+                # Összeomlás szimulálása: előző PID jelzője kint maradt
+                with open(active_p, "w", encoding="utf-8") as f:
+                    f.write("999999\n")
+                with mock.patch.object(vid, "video_version_tag", return_value="v0.7.1-a|libgst"):
+                    self.assertTrue(vid.check_crash_on_startup(err_log_path=err_p))
+                    self.assertFalse(os.path.exists(active_p))
+                    self.assertTrue(vid.is_disabled_after_crash())
+                    self.assertTrue(os.path.exists(err_p))
+                    with open(err_p, encoding="utf-8") as ef:
+                        self.assertIn("kameravideó kikapcsolva", ef.read())
+                    # Kikapcsolva azonnal visszavált állóképre GStreamer betöltés nélkül
+                    evs = []
+                    ctrl = vid.CameraVideoController(
+                        dispatch=lambda fn: fn(),
+                        request_stream=lambda *_a: None,
+                        credentials_fn=lambda: ("http://127.0.0.1:8123", "tok"),
+                    )
+                    self.assertFalse(ctrl.start("camera.c1", 2, lambda ev, eid, _p, r: evs.append((ev, eid, r))))
+                    self.assertEqual(evs, [("fallback", "camera.c1", "disabled_after_crash")])
+                    self.assertFalse(ctrl.probe_hls_frame("camera.c1", 320, 180, lambda *_a: None, lambda *_a: None))
+                # Következő frissítés (új VERSION) újra engedélyezi a videót
+                with mock.patch.object(vid, "video_version_tag", return_value="v0.7.2-b|libgst"):
+                    self.assertFalse(vid.is_disabled_after_crash())
+                    self.assertFalse(os.path.exists(dis_p))
 
     def test_optional_package_and_offline_update_resilience(self):
         root = os.path.dirname(_helpers.SRC)

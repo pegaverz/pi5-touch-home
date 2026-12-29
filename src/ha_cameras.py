@@ -24,6 +24,7 @@ STALE_S = 10.0                   # ennyi csend után lejátszás közben „Ninc
 VIDEO_TIMEOUT_S = 8.0            # ha ennyi idő alatt nem jön első kocka, visszavált képre
 VIDEO_LAG_SKIP_S = 10.0          # ennél nagyobb késésnél ugrás az élő végére
 VIDEO_RETRY_MAX = 1              # hiba/időtúllépés után egyszer újrapróbálja a videót
+VIDEO_MAX_FPS = 15               # legfeljebb ennyi kocka/mp (720p BGRA <= 60% egy magon)
 HLS_STREAM_FEATURE = 2           # Home Assistant CameraEntityFeature.STREAM
 MAX_H264_WIDTH = 1920
 MAX_H264_HEIGHT = 1080
@@ -311,9 +312,27 @@ def resolve_hls_subplaylist(address, master_url, timeout=VIDEO_TIMEOUT_S, opener
     return pick_hls_subplaylist(full, text, address)
 
 
-def should_probe_hls_frame(fail_count, features, is_playing):
+def should_probe_hls_frame(fail_count, features, is_playing, ha_state=""):
     """Állókép kinyerése a HLS-videó egy kockájából: 2 egymás utáni 500/időtúllépés után, ha nem megy lejátszás."""
+    if str(ha_state or "") == "unavailable":
+        return False
     return int(fail_count or 0) >= 2 and has_hls(features) and not bool(is_playing)
+
+
+def video_target_size(src_w, src_h, max_w, max_h, mode="contain"):
+    """Kimeneti videóméret: páros képpontok, aránytartó, nagyítás nélkül."""
+    tw, th = target_decode_size(src_w, src_h, max_w, max_h, mode=mode)
+    return max(2, tw & ~1), max(2, th & ~1)
+
+
+def video_caps_string(width=None, height=None, fmt="BGRA"):
+    """Sima memóriás BGRA/RGBA GStreamer caps (YUV és dmabuf kizárva)."""
+    base = f"video/x-raw(memory:SystemMemory),format={fmt}"
+    if width and height:
+        w = max(2, int(width) & ~1)
+        h = max(2, int(height) & ~1)
+        return f"{base},width={w},height={h}"
+    return base
 
 
 def sanitize_gst_err(text):

@@ -11,6 +11,7 @@ set -u
 APP="$(cd "$(dirname "$0")" && pwd)"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/pi5-touch-home"
 CRASH_FILE="${PTH_CRASH_FILE:-$CACHE/launcher-crashes}"
+CAM_VIDEO_ACTIVE_FILE="${PTH_CAM_VIDEO_ACTIVE_FILE:-$CACHE/camera-video-active}"
 PLANNED_RESTART_FILE="${PTH_PLANNED_RESTART_FILE:-$CACHE/launcher-planned-restart}"
 ERR_LOG="${PTH_ERROR_LOG:-$CACHE/errors.log}"
 LAUNCHER_PY="${PTH_LAUNCHER_SCRIPT:-$APP/launcher.py}"
@@ -244,6 +245,12 @@ run_once() {
         if wait_session_exit "$SESSION_WAIT_TENTHS"; then
             return 0
         fi
+    fi
+    # Kameravideó közbeni összeomlás: a biztonságos mód ne induljon el és a rajzoló se tiltson le;
+    # a jelzőfájl marad, hogy a következő indulás kikapcsolja a videót a következő frissítésig.
+    if [ -f "$CAM_VIDEO_ACTIVE_FILE" ] && [ "$rc" -ne 0 ]; then
+        log_err "launcher-watchdog: összeomlás kameravideó közben (rc=$rc), a videó a következő frissítésig kikapcsol"
+        return 1
     fi
     note_render_crash "$rc" "$wayland_lost"
     after="$(read_crashes)"

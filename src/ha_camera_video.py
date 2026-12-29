@@ -1,16 +1,25 @@
 #!/usr/bin/env python3
-"""Pi5 Touch Home – kamerák valódi videólejátszója és HLS állókép-kinyerője (GStreamer, lusta betöltés).
+"""Pi5 Touch Home – kamerák valódi videólejátszója és összeomlás-védelme (GStreamer, lusta betöltés).
 
 A GStreamer csak az első lejátszáskor (vagy állókép-kinyeréskor) töltődik be; induláskor semmit nem
-importál és semmit nem foglal. Ha a `gstreamer1.0-gtk4` (`gtk4paintablesink`) hiányzik vagy nem
-töltődik be, a felület hiba nélkül a frissülő állóképnél marad.
+importál és semmit nem foglal. Ha a `gstreamer1.0-gtk4` (`gtk4paintablesink`) hiányzik, vagy a
+videó egy korábbi összeomlás miatt a következő frissítésig ki van kapcsolva, a felület hiba nélkül
+a frissülő állóképnél marad.
 
 Kiemelt szabályok:
-- Egyszerre legfeljebb EGY videó megy, és legfeljebb EGY HLS állókép-kinyerés fut (lejátszáskor az sem).
-- Hang nincs: a `select-stream` kizárólag a videósávot engedi be, így más hangot nem állít meg.
+- A GTK-nak soha nem jut YUV vagy dmabuf puffer: a dekóder után sima memóriás BGRA készül, már
+  a megjelenítési méretre kicsinyítve, legfeljebb `VIDEO_MAX_FPS` (15) kocka/mp sebességgel.
+- Méretváltáskor (rács ↔ nagy ablak ↔ teljes képernyő) a folyam nem indul újra, csak a kimeneti
+  capsfilter mérete változik.
+- Leállítás mindig egyetlen helyen (`CameraVideoController._stop_session`) és a főszálon történik:
+  előbb az utolsó kocka mentése és a paintable leválasztása (`before_stop`), utána a csővezeték
+  lezárása (`NULL`).
+- Egyszerre legfeljebb EGY videó megy; hang nincs (`select-stream` csak videósávot enged be).
 - A videó címe (kulcsot tartalmazhat) és a kamera neve/azonosítója soha nem kerül naplóba vagy lemezre.
-- Megállításkor a teljes csővezeték leáll (`NULL`) és minden kapcsolat, szál és dekóder felszabadul.
 """
+import glob
+import json
+import os
 import threading
 import time
 
@@ -30,7 +39,136 @@ _last_err_log = {}
 LOG_THROTTLE_S = 60.0
 HLS_RETRY_DELAY_S = 2.0
 
+_LIB_GLOBS = (
+    "/usr/lib/*/gstreamer-1.0/libgstgtk4.so",
+    "/usr/lib/*/libgstreamer-1.0.so.*",
+)
 
+
+# ------------------------------------------------------------------ összeomlás-védelem (GTK nélkül)
+def _cache_dir():
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "pi5-touch-home")
+
+
+def active_marker_path():
+    return os.environ.get("PTH_CAM_VIDEO_ACTIVE_FILE") or os.path.join(_cache_dir(), "camera-video-active")
+
+
+def disabled_marker_path():
+    return os.environ.get("PTH_CAM_VIDEO_DISABLED_FILE") or os.path.join(_cache_dir(), "camera-video-disabled.json")
+
+
+def _guard_enabled():
+    if os.environ.get("PTH_TEST"):
+        return bool(os.environ.get("PTH_CAM_VIDEO_ACTIVE_FILE") or os.environ.get("PTH_CAM_VIDEO_DISABLED_FILE"))
+    return True
+
+
+def video_version_tag():
+    """A telepített változat és a GStreamer azonosítója; változásakor a videó új esélyt kap."""
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")
+    try:
+        with open(here, encoding="utf-8") as f:
+            ver = f.read().strip()
+    except OSError:
+        ver = ""
+    out = [ver]
+    for pat in _LIB_GLOBS:
+        out += sorted(os.path.basename(p) for p in glob.glob(pat))
+    return "|".join(out)
+
+
+def _atomic_write(path, text):
+    tmp = f"{path}.tmp.{os.getpid()}"
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
+
+
+def _safe_unlink(path):
+    try:
+        os.unlink(path)
+        return True
+    except OSError:
+        return False
+
+
+def mark_video_active():
+    """Jelzi, hogy élő kameravideó indult; szabályos leálláskor eltűnik."""
+    if not _guard_enabled():
+        return False
+    return _atomic_write(active_marker_path(), f"{os.getpid()}\n")
+
+
+def clear_video_active():
+    """Szabályos leálláskor törli az aktív videó jelzőjét."""
+    if not _guard_enabled():
+        return False
+    return _safe_unlink(active_marker_path())
+
+
+def check_crash_on_startup(err_log_path=None):
+    """Induláskori ellenőrzés: ha az előző folyamat videó közben omlott össze, kikapcsolja a videót
+    a következő frissítésig és egyetlen sort ír a naplóba. Igaz, ha összeomlást talált."""
+    if not _guard_enabled():
+        return False
+    marker = active_marker_path()
+    if not os.path.exists(marker):
+        return False
+    try:
+        with open(marker, encoding="utf-8") as f:
+            prev_pid = f.read().strip()
+    except OSError:
+        prev_pid = ""
+    if prev_pid == str(os.getpid()):
+        return False
+    _safe_unlink(marker)
+    rec = json.dumps({"version": video_version_tag(), "reason": "crash_recovery"})
+    _atomic_write(disabled_marker_path(), rec + "\n")
+    event_log.log_event("ha", "camera_video_disabled", "ha_camera_video", ok=False, reason="crash_recovery")
+    err_path = err_log_path or os.environ.get("PTH_ERROR_LOG") or os.path.join(_cache_dir(), "errors.log")
+    try:
+        os.makedirs(os.path.dirname(err_path), mode=0o700, exist_ok=True)
+        with open(err_path, "a", encoding="utf-8") as f:
+            f.write(
+                f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} (pid {os.getpid()})\n"
+                "kameravideó kikapcsolva a következő frissítésig (összeomlás után, frissülő kép aktív)\n"
+            )
+    except OSError:
+        pass
+    return True
+
+
+def is_disabled_after_crash():
+    """Igaz, ha a videó összeomlás miatt a következő frissítésig ki van kapcsolva."""
+    if not _guard_enabled():
+        return False
+    path = disabled_marker_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError, TypeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    if data.get("version") == video_version_tag():
+        return True
+    # Frissítés történt: a videó újra engedélyezett
+    _safe_unlink(path)
+    return False
+
+
+# ------------------------------------------------------------------ GStreamer segédek
 def _ensure_gst(require_gtk4=True):
     """Lusta GStreamer betöltés. Visszaad: (Gst, GLib) vagy None."""
     global _gst_state
@@ -53,7 +191,9 @@ def _ensure_gst(require_gtk4=True):
 
 
 def is_available():
-    """Igaz, ha a GStreamer és a gtk4paintablesink betölthető (csak első híváskor vizsgálja)."""
+    """Igaz, ha a GStreamer + gtk4paintablesink betölthető és nincs összeomlás miatt letiltva."""
+    if is_disabled_after_crash():
+        return False
     return _ensure_gst(require_gtk4=True) is not None
 
 
@@ -108,8 +248,20 @@ def _safe_disconnect(obj, handler_id):
             pass
 
 
-def _teardown_pipeline(Gst, pipe, bus, watch_id, sigs):
-    """Egy GStreamer csővezeték teljes, tiszta leállítása és erőforrás-felszabadítása."""
+def _safe_remove_probe(pad, probe_id):
+    if pad is not None and probe_id:
+        try:
+            pad.remove_probe(probe_id)
+        except Exception:
+            pass
+
+
+def _teardown_pipeline(Gst, pipe, bus, watch_id, sigs, probes=()):
+    """Egy GStreamer csővezeték teljes, tiszta leállítása és erőforrás-felszabadítása (főszálon)."""
+    for pad, pid in probes:
+        _safe_remove_probe(pad, pid)
+    if isinstance(probes, list):
+        probes.clear()
     for obj, hid in sigs:
         _safe_disconnect(obj, hid)
     sigs.clear()
@@ -127,36 +279,61 @@ def _teardown_pipeline(Gst, pipe, bus, watch_id, sigs):
 
 
 class VideoSession:
-    """Egyetlen élő videó-munkamenet (`gtk4paintablesink` paintable-lel)."""
+    """Egyetlen élő videó-munkamenet (`gtk4paintablesink`, kizárólag sima memóriás BGRA-val)."""
 
-    def __init__(self, eid, kind, callbacks, use_gl=False, timeout_s=cams.VIDEO_TIMEOUT_S):
+    def __init__(self, eid, kind, callbacks, dispatch=None,
+                 max_w=1280, max_h=720, scale_mode="contain",
+                 max_fps=cams.VIDEO_MAX_FPS, timeout_s=cams.VIDEO_TIMEOUT_S):
         self.eid = eid
         self.kind = kind              # "hls" | "mjpeg" | "uri"
-        self._cb = callbacks          # dict: on_first_frame, on_live, on_fallback, on_stop
-        self.use_gl = bool(use_gl)
+        self._cb = callbacks          # dict: on_first_frame, on_live, on_fallback
+        self._dispatch = dispatch
+        self._main_tid = threading.get_ident()
+        self._req_w = max(2, int(max_w or 1280))
+        self._req_h = max(2, int(max_h or 720))
+        self._scale_mode = scale_mode or "contain"
+        self.max_fps = max(1, int(max_fps or cams.VIDEO_MAX_FPS))
+        self._min_ns = int(1e9 / self.max_fps)
+        self._min_s = 1.0 / float(self.max_fps)
         self.timeout_s = float(timeout_s)
         self.paintable = None
         self.pipe = None
         self.bus = None
         self.sink = None
+        self._cf = None
         self._watch_id = 0
         self._sigs = []
+        self._probes = []
         self._timeout_src = 0
         self._watchdog_src = 0
         self._stopped = False
+        self._failing = False
         self._started_mono = time.monotonic()
         self._first_frame_s = None
         self._last_frame_mono = None
         self._frame_count = 0
         self._dropped_frames = 0
+        self._rate_dropped = 0
+        self._next_pts = None
+        self._last_pass_mono = 0.0
         self._decoder = ""
+        self._src_w = 0
+        self._src_h = 0
+        self._out_w = 0
+        self._out_h = 0
         self._width = 0
         self._height = 0
         self._gst = None
         self._glib = None
-        self._active_mode = "conv"
-        self._first_pts_ns = None
-        self._first_pts_wall = None
+        self._active_mode = "bgra_sysmem"
+
+    def _run_on_main(self, fn):
+        if threading.get_ident() == self._main_tid:
+            fn()
+        elif self._dispatch is not None:
+            self._dispatch(fn)
+        elif self._glib is not None:
+            self._glib.idle_add(lambda: (fn(), False)[1])
 
     def stats(self):
         """Titokmentes mérőszámok (kép és URL nélkül)."""
@@ -166,12 +343,17 @@ class VideoSession:
             "kind": self.kind,
             "mode": self._active_mode,
             "decoder": self._decoder,
-            "width": self._width,
-            "height": self._height,
+            "src_width": self._src_w,
+            "src_height": self._src_h,
+            "width": self._width or self._src_w,
+            "height": self._height or self._src_h,
+            "out_width": self._out_w,
+            "out_height": self._out_h,
             "first_frame_s": self._first_frame_s,
             "frames": self._frame_count,
             "fps": round(fps, 1),
             "dropped": self._dropped_frames,
+            "rate_dropped": self._rate_dropped,
             "live_fresh": self.is_live_fresh(),
         }
 
@@ -180,62 +362,125 @@ class VideoSession:
             return False
         return (time.monotonic() - self._last_frame_mono) < cams.VIDEO_LAG_SKIP_S
 
-    def start(self, uri, token="", headers=None):
-        """Elindítja a GStreamer csővezetéket a már feloldott címre."""
+    def set_output_size(self, max_w, max_h, scale_mode=None):
+        """Kimeneti méret váltása a folyam újraindítása nélkül (főszálon)."""
         if self._stopped:
+            return
+        nw = max(2, int(max_w or self._req_w))
+        nh = max(2, int(max_h or self._req_h))
+        nm = scale_mode or self._scale_mode
+        if (nw, nh, nm) == (self._req_w, self._req_h, self._scale_mode):
+            return
+        self._req_w, self._req_h, self._scale_mode = nw, nh, nm
+        self._apply_output_caps()
+
+    def _apply_output_caps(self):
+        if self._stopped or self._cf is None or self._gst is None:
+            return
+        if self._src_w <= 0 or self._src_h <= 0:
+            return
+        tw, th = cams.video_target_size(self._src_w, self._src_h, self._req_w, self._req_h, mode=self._scale_mode)
+        if (tw, th) == (self._out_w, self._out_h):
+            return
+        self._out_w, self._out_h = tw, th
+        self._cf.set_property("caps", self._gst.Caps.from_string(cams.video_caps_string(tw, th)))
+
+    def _build_convert_chain(self, Gst, pipe, gtksink):
+        """Sima memóriás BGRA átalakító és kicsinyítő lánc (soha nem enged át YUV-t vagy dmabuf-ot)."""
+        q = Gst.ElementFactory.make("queue", "q")
+        cf = Gst.ElementFactory.make("capsfilter", "cf")
+        if q is None or cf is None:
+            return None, None
+        q.set_property("max-size-buffers", 3)
+        cf.set_property("caps", Gst.Caps.from_string(cams.video_caps_string()))
+
+        vcs = Gst.ElementFactory.make("videoconvertscale", "vcs")
+        if vcs is not None:
+            for prop, val in (("n-threads", 2), ("method", 0), ("dither", 0), ("chroma-mode", 3)):
+                if vcs.find_property(prop) is not None:
+                    vcs.set_property(prop, val)
+            chain = [q, vcs, cf, gtksink]
+        else:
+            vc = Gst.ElementFactory.make("videoconvert", "vc")
+            vs = Gst.ElementFactory.make("videoscale", "vs")
+            if vc is None or vs is None:
+                return None, None
+            for prop, val in (("n-threads", 2), ("dither", 0), ("chroma-mode", 3)):
+                if vc.find_property(prop) is not None:
+                    vc.set_property(prop, val)
+            for prop, val in (("n-threads", 2), ("method", 0)):
+                if vs.find_property(prop) is not None:
+                    vs.set_property(prop, val)
+            chain = [q, vc, vs, cf, gtksink]
+
+        for el in chain:
+            pipe.add(el)
+        for a, b in zip(chain, chain[1:], strict=False):
+            if not a.link(b):
+                return None, None
+        self._cf = cf
+        return q, cf
+
+    def start(self, uri, token="", headers=None):
+        """Elindítja a GStreamer csővezetéket a már feloldott címre (főszálon)."""
+        if self._stopped:
+            return False
+        if is_disabled_after_crash():
+            self._fail("disabled_after_crash")
             return False
         mod = _ensure_gst(require_gtk4=True)
         if mod is None:
             self._fail("no_gtk4")
             return False
         Gst, GLib = self._gst, self._glib = mod
+        if self._dispatch is None:
+            self._dispatch = lambda fn: GLib.idle_add(lambda: (fn(), False)[1])
 
         try:
             pipe = Gst.Pipeline.new(f"cam-{id(self) & 0xFFFF:x}")
             gtksink = Gst.ElementFactory.make("gtk4paintablesink", "gtk")
-            vc = Gst.ElementFactory.make("videoconvert", "vc")
-            if pipe is None or gtksink is None or vc is None:
+            if pipe is None or gtksink is None:
                 self._fail("gst_elements")
                 return False
 
-            is_hls = (self.kind == "hls")
-            gtksink.set_property("sync", is_hls)
+            use_uri = self.kind in ("hls", "uri")
+            gtksink.set_property("sync", use_uri)
             gtksink.set_property("qos", True)
-            pipe.add(vc)
-            pipe.add(gtksink)
-            vc.link(gtksink)
+
+            q, _cf = self._build_convert_chain(Gst, pipe, gtksink)
+            if q is None:
+                self._fail("gst_elements")
+                return False
+
             self.pipe = pipe
             self.sink = gtksink
             self.paintable = gtksink.get_property("paintable")
-            self._active_mode = "conv"
 
-            if is_hls:
+            # Képszám-korlát (legfeljebb max_fps) + forrásméret-érzékelés a skálázás ELŐTT
+            q_src = q.get_static_pad("src")
+            if q_src is not None:
+                pid = q_src.add_probe(Gst.PadProbeType.BUFFER, self._on_rate_probe)
+                self._probes.append((q_src, pid))
+            q_sink = q.get_static_pad("sink")
+            if q_sink is not None:
+                pid_c = q_sink.add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, self._on_caps_event_probe)
+                self._probes.append((q_sink, pid_c))
+
+            if use_uri:
                 ud = Gst.ElementFactory.make("uridecodebin3", "ud")
                 if ud is None:
                     self._fail("gst_elements")
                     return False
                 ud.set_property("uri", uri)
-                ud.set_property("caps", Gst.Caps.from_string("video/x-raw(ANY)"))
-                if self.use_gl:
-                    glbin = Gst.ElementFactory.make("glsinkbin", "glb")
-                    if glbin is not None:
-                        pipe.remove(vc)
-                        glbin.set_property("sink", gtksink)
-                        pipe.add(glbin)
-                        sink_head = glbin
-                        self._active_mode = "gl"
-                    else:
-                        sink_head = vc
-                else:
-                    sink_head = vc
+                # Sima video/x-raw: soha nem kényszerít dmabuf/GLMemory-t a dekóder kimenetén
+                ud.set_property("caps", Gst.Caps.from_string("video/x-raw"))
                 pipe.add(ud)
-                self._sigs.append((ud, ud.connect("pad-added", lambda _u, pad: self._on_pad_added(pad, sink_head))))
+                self._sigs.append((ud, ud.connect("pad-added", lambda _u, pad: self._on_pad_added(pad, q))))
                 self._sigs.append((ud, ud.connect("select-stream", self._on_select_stream)))
                 extra = dict(headers or {})
                 if extra:
                     self._sigs.append((ud, ud.connect("source-setup", lambda _u, src: self._on_source_setup(src, extra))))
             else:
-                # MJPEG: közvetlen csővezeték (nincs hosszú pufferelés, nincs fölösleges typefind keresés)
                 src = Gst.ElementFactory.make("souphttpsrc", "src")
                 md = Gst.ElementFactory.make("multipartdemux", "md")
                 jd = Gst.ElementFactory.make("jpegdec", "jd")
@@ -251,7 +496,7 @@ class VideoSession:
                 pipe.add(md)
                 pipe.add(jd)
                 src.link(md)
-                jd.link(vc)
+                jd.link(q)
                 self._sigs.append((md, md.connect("pad-added", lambda _d, pad: self._on_pad_added(pad, jd))))
 
             self._sigs.append((self.paintable, self.paintable.connect("invalidate-contents", self._on_frame)))
@@ -265,6 +510,7 @@ class VideoSession:
 
             self._timeout_src = GLib.timeout_add(int(self.timeout_s * 1000), self._on_startup_timeout)
             self._watchdog_src = GLib.timeout_add(1000, self._on_watchdog)
+            mark_video_active()
             pipe.set_state(Gst.State.PLAYING)
             return True
         except Exception as e:
@@ -287,7 +533,7 @@ class VideoSession:
             src.set_property("extra-headers", st)
 
     def _on_select_stream(self, _ud, _collection, stream):
-        # Hang most nincs: a hangsáv ne is dekódolódjon, más hangot ne állítson meg
+        # Hang nincs: csak a videósáv dekódolódjon, más hangot ne állítson meg
         Gst = self._gst
         return stream.get_stream_type() == Gst.StreamType.VIDEO
 
@@ -299,7 +545,60 @@ class VideoSession:
         if "dec" in name and name != "decodebin3":
             self._decoder = name
 
+    def _on_caps_event_probe(self, _pad, info):
+        Gst = self._gst
+        if self._stopped or Gst is None:
+            return Gst.PadProbeReturn.OK if Gst is not None else 1
+        ev = info.get_event()
+        if ev is not None and ev.type == Gst.EventType.CAPS:
+            caps = ev.parse_caps()
+            if caps is not None and caps.get_size() > 0:
+                st = caps.get_structure(0)
+                ok_w, w = st.get_int("width")
+                ok_h, h = st.get_int("height")
+                if ok_w and ok_h and w > 0 and h > 0:
+                    if (int(w), int(h)) != (self._src_w, self._src_h):
+                        self._run_on_main(lambda sw=int(w), sh=int(h): self._on_source_size(sw, sh))
+        return Gst.PadProbeReturn.OK
+
+    def _on_source_size(self, w, h):
+        if self._stopped:
+            return
+        self._src_w, self._src_h = w, h
+        if self._decoder == "avdec_h264" and not cams.h264_allowed(w, h):
+            self._fail("h264_too_large")
+            return
+        self._apply_output_caps()
+
+    def _on_rate_probe(self, _pad, info):
+        Gst = self._gst
+        if self._stopped or Gst is None:
+            return Gst.PadProbeReturn.OK if Gst is not None else 1
+        buf = info.get_buffer()
+        if buf is None:
+            return Gst.PadProbeReturn.OK
+        pts = buf.pts
+        if pts != Gst.CLOCK_TIME_NONE:
+            nxt = self._next_pts
+            if nxt is None or pts + 2 * Gst.SECOND < nxt:
+                self._next_pts = pts + self._min_ns
+                return Gst.PadProbeReturn.OK
+            if pts < nxt:
+                self._rate_dropped += 1
+                return Gst.PadProbeReturn.DROP
+            while nxt <= pts:
+                nxt += self._min_ns
+            self._next_pts = nxt
+            return Gst.PadProbeReturn.OK
+        now = time.monotonic()
+        if now - self._last_pass_mono < self._min_s:
+            self._rate_dropped += 1
+            return Gst.PadProbeReturn.DROP
+        self._last_pass_mono = now
+        return Gst.PadProbeReturn.OK
+
     def _on_pad_added(self, pad, sink_head):
+        # GStreamer streaming szálon futhat: hibát csak a főszálra továbbítunk!
         if self._stopped or self._gst is None:
             return
         Gst = self._gst
@@ -307,14 +606,20 @@ class VideoSession:
         cs = caps.to_string() if caps else ""
         if not cs.startswith(("video/", "image/")):
             return
+        if caps is not None and caps.get_size() > 0:
+            st = caps.get_structure(0)
+            ok_w, w = st.get_int("width")
+            ok_h, h = st.get_int("height")
+            if ok_w and ok_h and w > 0 and h > 0:
+                self._run_on_main(lambda sw=int(w), sh=int(h): self._on_source_size(sw, sh))
         spad = sink_head.get_static_pad("sink")
         if spad is None or spad.is_linked():
             return
         if pad.link(spad) != Gst.PadLinkReturn.OK:
-            self._fail("link_err")
+            self._run_on_main(lambda: self._fail("link_err"))
 
     def _on_frame(self, _paintable):
-        if self._stopped:
+        if self._stopped or self._failing:
             return
         now = time.monotonic()
         self._frame_count += 1
@@ -323,8 +628,10 @@ class VideoSession:
             self._first_frame_s = now - self._started_mono
             self._cancel_timeout()
             self._read_sink_caps()
-            if self._decoder == "avdec_h264" and self._width > 0 and self._height > 0:
-                if not cams.h264_allowed(self._width, self._height):
+            src_w = self._src_w or self._width
+            src_h = self._src_h or self._height
+            if self._decoder == "avdec_h264" and src_w > 0 and src_h > 0:
+                if not cams.h264_allowed(src_w, src_h):
                     self._fail("h264_too_large")
                     return
             cb = self._cb.get("on_first_frame")
@@ -348,7 +655,7 @@ class VideoSession:
                 self._width, self._height = int(w), int(h)
 
     def _on_bus_message(self, _bus, msg):
-        if self._stopped or self._gst is None:
+        if self._stopped or self._failing or self._gst is None:
             return
         Gst = self._gst
         mtype = msg.type
@@ -364,13 +671,13 @@ class VideoSession:
 
     def _on_startup_timeout(self):
         self._timeout_src = 0
-        if not self._stopped and self._first_frame_s is None:
+        if not self._stopped and not self._failing and self._first_frame_s is None:
             _log_err("video_timeout")
             self._fail("timeout")
         return False
 
     def _on_watchdog(self):
-        if self._stopped:
+        if self._stopped or self._failing:
             self._watchdog_src = 0
             return False
         if self._last_frame_mono is not None:
@@ -392,33 +699,43 @@ class VideoSession:
             self._watchdog_src = 0
 
     def _fail(self, reason):
-        if self._stopped:
+        """Hiba jelzése a vezérlőnek (a csővezetéket a vezérlő zárja, az utolsó kocka mentése után)."""
+        if threading.get_ident() != self._main_tid:
+            self._run_on_main(lambda r=reason: self._fail(r))
             return
-        self.stop(notify=False)
+        if self._stopped or self._failing:
+            return
+        self._failing = True
+        self._cancel_timeout()
+        self._cancel_watchdog()
         cb = self._cb.get("on_fallback")
         if cb is not None:
             cb(self.eid, reason)
+        else:
+            self.stop()
 
-    def stop(self, notify=True):
+    def stop(self):
+        """A csővezeték tényleges lezárása (kizárólag főszálon, az utolsó kocka mentése után)."""
+        if threading.get_ident() != self._main_tid:
+            self._run_on_main(self.stop)
+            return
         if self._stopped:
             return
         self._stopped = True
+        self._failing = True
         self._cancel_timeout()
         self._cancel_watchdog()
         Gst = self._gst
         pipe, bus, watch_id = self.pipe, self.bus, self._watch_id
-        self.pipe = self.bus = self.sink = self.paintable = None
+        self.pipe = self.bus = self.sink = self.paintable = self._cf = None
         self._watch_id = 0
         if Gst is not None:
-            _teardown_pipeline(Gst, pipe, bus, watch_id, self._sigs)
-        if notify:
-            cb = self._cb.get("on_stop")
-            if cb is not None:
-                cb(self.eid)
+            _teardown_pipeline(Gst, pipe, bus, watch_id, self._sigs, self._probes)
+        clear_video_active()
 
 
 class HlsFrameProbe:
-    """Egyszeri, láthatatlan HLS állókép-kinyerő (1 kocka után azonnal leáll)."""
+    """Egyszeri, láthatatlan HLS állókép-kinyerő (1 kocka után azonnal leáll, sima memóriában)."""
 
     def __init__(self, eid, max_w, max_h, on_frame, on_done, timeout_s=cams.VIDEO_TIMEOUT_S):
         self.eid = eid
@@ -438,7 +755,8 @@ class HlsFrameProbe:
         self._timeout_src = 0
 
     def start(self, sub_url):
-        if self._stopped:
+        if self._stopped or is_disabled_after_crash():
+            self._finish(None)
             return False
         mod = _ensure_gst(require_gtk4=False)
         if mod is None:
@@ -455,8 +773,8 @@ class HlsFrameProbe:
                 self._finish(None)
                 return False
             ud.set_property("uri", sub_url)
-            ud.set_property("caps", Gst.Caps.from_string("video/x-raw(ANY)"))
-            cf.set_property("caps", Gst.Caps.from_string("video/x-raw,format=RGBA"))
+            ud.set_property("caps", Gst.Caps.from_string("video/x-raw"))
+            cf.set_property("caps", Gst.Caps.from_string(cams.video_caps_string(fmt="RGBA")))
             sink.set_property("emit-signals", True)
             sink.set_property("max-buffers", 1)
             sink.set_property("drop", True)
@@ -554,21 +872,26 @@ class HlsFrameProbe:
 
 
 class CameraVideoController:
-    """Egységes vezérlő: egyszerre legfeljebb 1 aktív videó és legfeljebb 1 HLS állókép-kinyerő."""
+    """Egységes vezérlő: egyszerre legfeljebb 1 aktív videó, egyetlen főszálas leállítási úttal."""
 
     def __init__(self, dispatch, request_stream, credentials_fn,
-                 resolve_fn=cams.resolve_hls_subplaylist, use_gl=False,
+                 resolve_fn=cams.resolve_hls_subplaylist,
+                 max_fps=cams.VIDEO_MAX_FPS,
                  timeout_s=cams.VIDEO_TIMEOUT_S):
         self._dispatch = dispatch
+        self._main_tid = threading.get_ident()
         self._request_stream = request_stream
         self._credentials_fn = credentials_fn
         self._resolve_fn = resolve_fn
-        self.use_gl = bool(use_gl)
+        self.max_fps = max(1, int(max_fps or cams.VIDEO_MAX_FPS))
         self.timeout_s = float(timeout_s)
         self._session = None
         self._active_eid = None
         self._active_features = 0
         self._active_cb = None
+        self._out_w = 1280
+        self._out_h = 720
+        self._scale_mode = "contain"
         self._gen = 0
         self._retries = {}            # eid -> hányszor próbáltuk újra ebben a körben
         self._retry_src = 0
@@ -590,15 +913,34 @@ class CameraVideoController:
     def has_active_probe(self):
         return self._probe is not None
 
-    def start(self, eid, features, cb, is_retry=False):
+    def set_output_size(self, max_w, max_h, scale_mode=None):
+        """Élő folyam kimeneti méretének váltása újraindítás nélkül."""
+        if max_w and max_h:
+            self._out_w = max(2, int(max_w))
+            self._out_h = max(2, int(max_h))
+        if scale_mode:
+            self._scale_mode = scale_mode
+        if self._session is not None:
+            self._session.set_output_size(self._out_w, self._out_h, self._scale_mode)
+
+    def start(self, eid, features, cb, is_retry=False, max_w=None, max_h=None, scale_mode=None):
         """Videó indítása egy kamerára; ha másik ment, az azonnal megáll. Igaz, ha elindult."""
         self.stop_probe()
+        if max_w and max_h:
+            self._out_w = max(2, int(max_w))
+            self._out_h = max(2, int(max_h))
+        if scale_mode:
+            self._scale_mode = scale_mode
         if self._active_eid == eid and self._session is not None and not is_retry:
             self._active_cb = cb
+            self._session.set_output_size(self._out_w, self._out_h, self._scale_mode)
             return True
         if not is_retry:
             self._retries[eid] = 0
-        self.stop(notify=False, clear_retries=not is_retry)
+        self._stop_session(notify_event=None, reason="switch", clear_retries=not is_retry)
+        if is_disabled_after_crash():
+            cb("fallback", eid, None, "disabled_after_crash")
+            return False
         if not is_available():
             cb("fallback", eid, None, "no_gtk4")
             return False
@@ -652,45 +994,78 @@ class CameraVideoController:
     def _launch_session(self, gen, eid, kind, uri, token=""):
         if gen != self._gen or self._active_eid != eid:
             return
-        cb = self._active_cb
         sess = VideoSession(
             eid, kind,
             callbacks={
-                "on_first_frame": lambda e, p, st, g=gen: (g == self._gen and cb and cb("first_frame", e, p, st)),
-                "on_live": lambda e, st, g=gen: (g == self._gen and cb and cb("live", e, None, st)),
+                "on_first_frame": lambda e, p, st, g=gen: (
+                    g == self._gen and self._active_cb and self._active_cb("first_frame", e, p, st)
+                ),
+                "on_live": lambda e, st, g=gen: (
+                    g == self._gen and self._active_cb and self._active_cb("live", e, None, st)
+                ),
                 "on_fallback": lambda e, reason, g=gen: self._handle_fallback(g, e, reason),
-                "on_stop": lambda _e: None,
             },
-            use_gl=self.use_gl,
+            dispatch=self._dispatch,
+            max_w=self._out_w,
+            max_h=self._out_h,
+            scale_mode=self._scale_mode,
+            max_fps=self.max_fps,
             timeout_s=self.timeout_s,
         )
         self._session = sess
         sess.start(uri, token=token)
 
+    def _stop_session(self, notify_event=None, reason=None, clear_retries=True):
+        """Az EGYETLEN leállítási pont (főszálon): előbb az utolsó kocka mentése, utána a lezárás."""
+        if threading.get_ident() != self._main_tid:
+            self._dispatch(lambda: self._stop_session(notify_event=notify_event, reason=reason, clear_retries=clear_retries))
+            return
+        self._gen += 1
+        self._cancel_retry()
+        eid = self._active_eid
+        cb = self._active_cb
+        sess = self._session
+        self._active_eid = None
+        self._active_cb = None
+        self._session = None
+        if clear_retries:
+            self._retries.clear()
+        # 1. Utolsó kocka mentése és paintable leválasztása a csővezeték lezárása ELŐTT
+        if eid is not None and cb is not None:
+            cb("before_stop", eid, sess.paintable if sess is not None else None, reason)
+        # 2. A csővezeték tényleges lezárása és jelző törlése
+        if sess is not None:
+            sess.stop()
+        else:
+            clear_video_active()
+        # 3. Végső állapotjelzés a felületnek
+        if notify_event and eid is not None and cb is not None:
+            cb(notify_event, eid, None, reason)
+
     def _handle_fallback(self, gen, eid, reason):
+        if threading.get_ident() != self._main_tid:
+            self._dispatch(lambda: self._handle_fallback(gen, eid, reason))
+            return
         if gen != self._gen or self._active_eid != eid:
             return
         cb = self._active_cb
         features = self._active_features
-        sess, self._session = self._session, None
-        if sess is not None:
-            sess.stop(notify=False)
-        self._active_eid = None
-        if cb is not None:
-            cb("fallback", eid, None, reason)
-        # Egyetlen háttérbeli újrapróbálás, ha még nem futott
+        out_w, out_h, scale_mode = self._out_w, self._out_h, self._scale_mode
+        self._stop_session(notify_event="fallback", reason=reason, clear_retries=False)
+        retry_gen = self._gen
         tries = self._retries.get(eid, 0)
-        if tries < cams.VIDEO_RETRY_MAX and reason not in ("no_gtk4", "offline", "h264_too_large"):
+        no_retry = ("no_gtk4", "offline", "h264_too_large", "disabled_after_crash")
+        if tries < cams.VIDEO_RETRY_MAX and reason not in no_retry:
             self._retries[eid] = tries + 1
             mod = _ensure_gst(require_gtk4=True)
             if mod is not None:
                 _Gst, GLib = mod
                 self._cancel_retry()
 
-                def retry_now(e=eid, f=features, c=cb, g=gen):
+                def retry_now(e=eid, f=features, c=cb, g=retry_gen, w=out_w, h=out_h, m=scale_mode):
                     self._retry_src = 0
                     if self._gen == g and self._active_eid is None and c is not None:
-                        self.start(e, f, c, is_retry=True)
+                        self.start(e, f, c, is_retry=True, max_w=w, max_h=h, scale_mode=m)
                     return False
 
                 self._retry_src = GLib.timeout_add(int(HLS_RETRY_DELAY_S * 1000), retry_now)
@@ -702,25 +1077,17 @@ class CameraVideoController:
                 mod[1].source_remove(self._retry_src)
             self._retry_src = 0
 
-    def stop(self, notify=True, clear_retries=True):
+    def stop(self, notify=True, clear_retries=True, reason="stop"):
         """Az aktív videó teljes leállítása (0 szál, 0 kapcsolat, 0 dekóder)."""
-        self._gen += 1
-        self._cancel_retry()
-        eid = self._active_eid
-        cb = self._active_cb
-        self._active_eid = None
-        self._active_cb = None
-        if clear_retries:
-            self._retries.clear()
-        sess, self._session = self._session, None
-        if sess is not None:
-            sess.stop(notify=False)
-        if notify and eid is not None and cb is not None:
-            cb("stopped", eid, None, None)
+        self._stop_session(
+            notify_event=("stopped" if notify else None),
+            reason=reason,
+            clear_retries=clear_retries,
+        )
 
     def probe_hls_frame(self, eid, max_w, max_h, on_frame, on_done):
         """Láthatatlan, egyszeri HLS állókép-kinyerés (egyszerre legfeljebb 1; lejátszásnál nem indul)."""
-        if self._active_eid is not None or self._probe is not None:
+        if self._active_eid is not None or self._probe is not None or is_disabled_after_crash():
             return False
         addr, tok = self._credentials_fn()
         if not addr or not tok:
@@ -776,6 +1143,6 @@ class CameraVideoController:
         if isinstance(p, HlsFrameProbe):
             p.stop()
 
-    def stop_all(self):
+    def stop_all(self, reason="stop_all"):
         self.stop_probe()
-        self.stop(notify=False, clear_retries=True)
+        self.stop(notify=False, clear_retries=True, reason=reason)

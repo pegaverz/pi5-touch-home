@@ -1683,6 +1683,16 @@ class Launcher(Gtk.Application):
     def _activate_inner(self, settings):
         pth_event_log.enable_async_writer()
         pth_event_log.log_event("sys", "start", "launcher", pid=os.getpid(), version=version_text())
+        _cam_marker = os.environ.get(
+            "PTH_CAM_VIDEO_ACTIVE_FILE",
+            os.path.expanduser("~/.cache/pi5-touch-home/camera-video-active"),
+        )
+        if os.path.exists(_cam_marker) and (not os.environ.get("PTH_TEST") or os.environ.get("PTH_CAM_VIDEO_ACTIVE_FILE")):
+            try:
+                import ha_camera_video as pth_cam_video
+                pth_cam_video.check_crash_on_startup()
+            except Exception:  # noqa: BLE001  # a launcher indulását ez soha ne akassza meg
+                pass
         settings.set_property("gtk-application-prefer-dark-theme", False)
         global UI_SCALE
         UI_SCALE = detect_scale()
