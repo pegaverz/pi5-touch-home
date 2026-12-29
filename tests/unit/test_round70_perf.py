@@ -16,6 +16,7 @@ if SRC_DIR not in sys.path:
 if os.path.join(TESTS_DIR, "unit") not in sys.path:
     sys.path.insert(0, os.path.join(TESTS_DIR, "unit"))
 
+import _helpers  # noqa: E402, F401
 from test_round6_resources import pth_keyclick as keyclick  # noqa: E402
 
 
