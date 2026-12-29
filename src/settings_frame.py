@@ -533,7 +533,7 @@ class SettingsFrame:
             "kijelzo": f"{mode}, méret: {pth_settings.size_name(ds_.get('scale_factor'))}",
             "hang": vol_txt + ", " + (
                 f"billentyűhang {aud.get('keyclick_volume', 10)}%"
-                if aud.get("keyclick_enabled", True) else "billentyűhang ki"),
+                if pth_settings.keyclick_mode(cfg) != "off" else "billentyűhang ki"),
             "megjelenes": f"{mode_name}, {self._wp_title()}",
             "kezdolap": f"{tiles} csempe",
             "hely_ido": self._place_summary(loc),

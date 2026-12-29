@@ -11,7 +11,7 @@ import threading
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib  # noqa: E402
+from gi.repository import GLib, Gtk  # noqa: E402
 
 import audio as pth_audio  # noqa: E402
 import ds  # noqa: E402
@@ -21,6 +21,7 @@ import volume_popover as pth_vp  # noqa: E402
 
 VOL_LO, VOL_HI, VOL_STEP = 0, 100, 5
 VOL_SEND_MS = 80     # húzás közben legfeljebb ennyi ms-enként megy wpctl hívás
+KEYCLICK_CHOICES = (("hdmi", "Kijelző"), ("follow", "Mint a többi hang"), ("off", "Ki"))
 
 
 class SoundCategory:
@@ -65,9 +66,14 @@ class SoundCategory:
                      .widget)
 
         plate = page.section("Billentyűhang")
-        self.kc_row = ds.SwitchRow("Billentyűhang", "Halk kattanás a képernyő-billentyűzet "
-                                   "gombjain", on_toggle=self._kc_set)
-        plate.append(self.kc_row.widget)
+        cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ds-cell"],
+                       spacing=ds.dp(10))
+        self.kc_choice = ds.Choice(KEYCLICK_CHOICES, pth_settings.DEFAULT_KEYCLICK_MODE,
+                                   self._kc_set, homogeneous=False)
+        self.kc_note = ds.text("", ("ds-row-sub",))
+        cell.append(self.kc_choice.widget)
+        cell.append(self.kc_note)
+        plate.append(cell)
         self.kc_cell = ds.SliderCell("Kattanás hangereje", 5, 100, 5, 10, sub="Alap: 10%", on_change=self._kc_vol,
                                      on_drag_state=lambda on: None if on else self._kc_save())
         plate.append(self.kc_cell.widget)
@@ -207,21 +213,30 @@ class SoundCategory:
     # ------------------------------------------------------------------ billentyűhang
     def _kc_ui(self):
         aud = self.m.SETTINGS.get("audio") or {}
-        en = bool(aud.get("keyclick_enabled", True))
+        mode = pth_settings.keyclick_mode(self.m.SETTINGS)
+        en = mode != "off"
         vol = int(aud.get("keyclick_volume", 10))
-        self.kc_row.set_active(en)
+        self.kc_choice.set_selected(mode)
+        note = ("Bluetooth-hangszórón a hang késhet." if mode == "follow"
+                else "A kijelző hangszóróján szól, Bluetooth mellett is." if mode == "hdmi"
+                else "")
+        self.kc_note.set_label(note)
+        self.kc_note.set_visible(bool(note))
         self.kc_cell.slider.set_value(vol)
         for w in (self.kc_cell.widget, self.kc_test_row.widget):
             w.set_sensitive(en)
 
-    def _kc_set(self, on):
+    def _kc_set(self, mode):
         aud = self.m.SETTINGS.setdefault("audio", {})
-        aud["keyclick_enabled"] = bool(on)
+        aud["keyclick_mode"] = mode
+        aud["keyclick_enabled"] = mode != "off"
         pth_settings.save(self.m.SETTINGS)
         self._kc_ui()
-        if on:
+        if mode != "off":
             pth_keyclick.play_click(aud.get("keyclick_volume", 10))
-        self.page.set_status("Billentyűhang bekapcsolva" if on else "Billentyűhang kikapcsolva")
+        labels = dict(KEYCLICK_CHOICES)
+        self.page.set_status("Billentyűhang kikapcsolva" if mode == "off"
+                             else f"Billentyűhang: {labels.get(mode, mode)}")
 
     def _kc_vol(self, pct):
         aud = self.m.SETTINGS.setdefault("audio", {})
