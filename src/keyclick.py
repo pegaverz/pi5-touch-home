@@ -14,6 +14,7 @@
 """
 import array
 import collections
+import json
 import math
 import os
 import signal
@@ -36,6 +37,28 @@ SILENCE_BYTES = b"\x00" * (FRAME_SAMPLES * 2)
 # megnyitáskor is azt adná vissza, és a kattanás néma maradna
 NO_SAVED_VOLUME = "--property=state.restore-props=false"
 LATENCY_KEEP = 256   # a késésmérésből legfeljebb ennyi utolsó érték marad (korlátos memória)
+KEEP_OPEN_HDMI_S = 1.5
+KEEP_OPEN_BT_S = 6.0
+
+
+def osk_state_path():
+    rt = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.join(rt, "pi5-touch-home", "osk-state.json")
+
+
+def read_osk_shown(path=None):
+    """Tényleges láthatóság az élő osk_proxy állapotfájljából (True/False), vagy None ha nem él."""
+    p = path or osk_state_path()
+    try:
+        with open(p, encoding="utf-8") as f:
+            data = json.load(f)
+        pid = int(data.get("pid") or 0)
+        if pid <= 0:
+            return None
+        os.kill(pid, 0)
+        return bool(data.get("shown", False))
+    except (OSError, ValueError, TypeError):
+        return None
 
 
 def _run(cmd, timeout=5):
@@ -151,7 +174,7 @@ class ClickMixer:
     célt állítja, a szál a következő keretnél vált át. Így nem írhat a szál egy más
     szálon közben bezárt csőbe, és a lassú folyamatzárás nem tartja a zárat."""
 
-    def __init__(self, keep_open_idle=3.0, forced_sink=None, track_latency=True):
+    def __init__(self, keep_open_idle=None, forced_sink=None, track_latency=True):
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
         self._active = []          # lista: [minta_index, gain, t0, counted, minták]
@@ -170,14 +193,30 @@ class ClickMixer:
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
+    def _idle_limit_locked(self):
+        limit = getattr(self, "_keep_open_idle", None)
+        if limit is not None:
+            return float(limit)
+        sink = getattr(self, "_forced_sink", None) or getattr(self, "_target_sink", None)
+        return KEEP_OPEN_BT_S if is_bt_sink(sink) else KEEP_OPEN_HDMI_S
+
+    def warm(self):
+        """Megnyitja a csatornát (pl. billentyűzet megjelenésekor), de tétlenül elpihen."""
+        with self._cond:
+            self._last_needed = time.monotonic()
+            self._cond.notify_all()
+
     def set_open(self, should_be_open, linger=None):
-        """`linger`: záráskor ennyi másodpercig még nyitva marad, hogy az utolsó hang kifusson (alapból `keep_open_idle`)."""
+        """`linger`: záráskor ennyi másodpercig még nyitva marad, hogy az utolsó hang kifusson (0 = azonnal zár)."""
         with self._cond:
             self._want_open = bool(should_be_open)
             if should_be_open:
                 self._last_needed = time.monotonic()
             elif linger is not None:
-                self._last_needed = time.monotonic() - self._keep_open_idle + linger
+                if linger <= 0.0:
+                    self._last_needed = 0.0
+                else:
+                    self._last_needed = time.monotonic() - ClickMixer._idle_limit_locked(self) + linger
             self._cond.notify_all()
 
     def set_target_sink(self, sink_name):
@@ -295,7 +334,7 @@ class ClickMixer:
         return (
             self._want_open
             or bool(self._active)
-            or (self._last_needed > 0.0 and (now_t - self._last_needed) < self._keep_open_idle)
+            or (self._last_needed > 0.0 and (now_t - self._last_needed) < ClickMixer._idle_limit_locked(self))
         )
 
     def _loop(self):
@@ -340,7 +379,17 @@ class ClickMixer:
             next_tick += FRAME_MS / 1000.0
             sleep_s = next_tick - time.monotonic()
             if sleep_s > 0:
-                time.sleep(sleep_s)
+                woke_for_sound = False
+                with self._cond:
+                    if not self._stop and not self._active and self._need_locked(time.monotonic()):
+                        self._cond.wait(timeout=sleep_s)
+                        woke_for_sound = bool(self._active)
+                if woke_for_sound:
+                    next_tick = time.monotonic()
+                elif sleep_s > 0:
+                    rem = next_tick - time.monotonic()
+                    if rem > 0 and self._active:
+                        time.sleep(rem)
             elif sleep_s < -0.1:
                 next_tick = time.monotonic()
 
@@ -580,67 +629,129 @@ class ClickServer:
                 s.close()
 
 
-def daemon():
-    stop_evt = threading.Event()
-    signal.signal(signal.SIGTERM, lambda *_a: stop_evt.set())
-    sc = SettingsCache()
-    mixer = ClickMixer(keep_open_idle=3.0, track_latency=False)
-    osk_vis = {"val": False}
+class KeyclickController:
+    """A billentyűhang démon GTK nélküli vezérlője: kikapcsolva minden figyelőt leállít,
+    láthatatlan billentyűzetnél azonnal zár, láthatónál csak bemelegít és gépelés szünetében elpihen."""
 
-    def sync_open(linger=None):
-        enabled, _vol = sc.reload()
-        mixer.set_open(enabled and (osk_vis["val"] or server.connected()), linger)
+    def __init__(self, settings_cache, mixer, server, make_watcher, make_monitor,
+                 get_sink=get_default_sink):
+        self._sc = settings_cache
+        self._mixer = mixer
+        self._server = server
+        self._make_watcher = make_watcher
+        self._make_monitor = make_monitor
+        self._get_sink = get_sink
+        self._lock = threading.Lock()
+        self._active = False
+        self._osk_vis = False
+        self.watcher = None
+        self.monitor = None
 
-    def follow_sink():
-        sink = get_default_sink()
+    def _follow_sink(self):
+        sink = self._get_sink()
         if sink:
-            mixer.set_target_sink(sink)
+            self._mixer.set_target_sink(sink)
 
-    def on_osk_visible(vis):
-        osk_vis["val"] = bool(vis)
-        sync_open()
+    def sync_settings(self):
+        enabled, _vol = self._sc.reload()
+        with self._lock:
+            was = self._active
+            self._active = bool(enabled)
+            if enabled and not was:
+                self._follow_sink()
+                self.watcher = self._make_watcher(self._mixer.set_target_sink)
+                self.monitor = self._make_monitor(self.on_keypress, self.on_osk_visible)
+                self.monitor.start()
+            elif not enabled and was:
+                self._osk_vis = False
+                mon, self.monitor = self.monitor, None
+                wat, self.watcher = self.watcher, None
+                self._mixer.set_open(False, linger=0.0)
+                if mon is not None:
+                    mon.stop()
+                if wat is not None:
+                    wat.stop()
+            elif not enabled:
+                self._mixer.set_open(False, linger=0.0)
+        return enabled
+
+    def on_osk_visible(self, vis):
+        vis = bool(vis)
+        self._osk_vis = vis
+        enabled, _vol = self._sc.reload()
+        if not enabled:
+            self._mixer.set_open(False, linger=0.0)
+            return
         if vis:
-            follow_sink()
+            self._follow_sink()
+            self._mixer.warm()
+        elif not self._server.connected():
+            self._mixer.set_open(False, linger=0.0)
 
-    def on_link():
-        sync_open(linger=0.3)
-        if server.connected():
-            follow_sink()
+    def on_link(self):
+        enabled, _vol = self._sc.reload()
+        if not enabled:
+            self._mixer.set_open(False, linger=0.0)
+            return
+        if self._server.connected():
+            self._follow_sink()
+            self._mixer.warm()
+        elif not self._osk_vis:
+            self._mixer.set_open(False, linger=0.3)
 
-    def on_voice(voice, gain, t0):
-        enabled, vol = sc.reload()
+    def on_voice(self, voice, gain, t0):
+        enabled, vol = self._sc.reload()
         if enabled:
-            mixer.trigger(vol * gain, t0=t0, samples=VOICES[voice])
+            self._mixer.trigger(vol * gain, t0=t0, samples=VOICES[voice])
 
-    def on_keypress(_app_id, _event):
-        enabled, vol = sc.reload()
+    def on_keypress(self, _app_id, _event):
+        enabled, vol = self._sc.reload()
         if enabled:
-            mixer.trigger(vol)
+            self._mixer.trigger(vol)
 
-    server = ClickServer(on_link, on_voice)
+    def stop(self):
+        with self._lock:
+            self._active = False
+            mon, self.monitor = self.monitor, None
+            wat, self.watcher = self.watcher, None
+        if mon is not None:
+            mon.stop()
+        if wat is not None:
+            wat.stop()
+        self._server.stop()
+        self._mixer.close()
+
+
+def daemon():
+    sc = SettingsCache()
+    mixer = ClickMixer(keep_open_idle=None, track_latency=False)
+    ctrl_box = [None]
+
+    server = ClickServer(
+        lambda: ctrl_box[0] and ctrl_box[0].on_link(),
+        lambda v, g, t0: ctrl_box[0] and ctrl_box[0].on_voice(v, g, t0),
+    )
+    ctrl = KeyclickController(
+        sc, mixer, server,
+        make_watcher=SinkWatcher,
+        make_monitor=pth_kcfb.FeedbackKeyMonitor,
+    )
+    ctrl_box[0] = ctrl
     server.start()
-    watcher = SinkWatcher(mixer.set_target_sink)
-    mon = pth_kcfb.FeedbackKeyMonitor(on_keypress, on_osk_visible)
-    mon.start()
+    ctrl.sync_settings()
 
-    last_sink_poll = time.monotonic()
     try:
-        while not stop_evt.wait(SETTINGS_POLL_S):
-            sync_open()
-            now_t = time.monotonic()
-            if (now_t - last_sink_poll) >= SINK_FALLBACK_POLL_S:
-                last_sink_poll = now_t
-                if not watcher.is_healthy():
-                    cur_sink = get_default_sink()
-                    if cur_sink:
-                        mixer.set_target_sink(cur_sink)
+        if hasattr(pth_kcfb, "run_settings_watch_loop"):
+            pth_kcfb.run_settings_watch_loop(pth_settings.settings_path(), ctrl.sync_settings)
+        else:
+            stop_evt = threading.Event()
+            signal.signal(signal.SIGTERM, lambda *_a: stop_evt.set())
+            while not stop_evt.wait(SINK_FALLBACK_POLL_S):
+                ctrl.sync_settings()
     except KeyboardInterrupt:
         pass
     finally:
-        mon.stop()
-        server.stop()
-        watcher.stop()
-        mixer.close()
+        ctrl.stop()
 
 
 def _read_keyclick_stream_latency():
