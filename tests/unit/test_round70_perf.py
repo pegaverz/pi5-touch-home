@@ -126,5 +126,67 @@ class TestKeyclickVisibilityAndIdle(unittest.TestCase):
         ctrl.stop()
 
 
+class TestSpeakerEventDrivenServer(unittest.TestCase):
+    """2. pont: a hangszóró HTTP-kiszolgálója eseményre vár (timeout=None), nem 0,5 mp-es poll-lal."""
+
+    def test_speaker_http_server_waits_without_polling_and_stops_fast(self):
+        import http.client
+        import selectors
+        import socket
+        import threading
+        import speaker
+
+        select_timeouts = []
+        orig_select = selectors.DefaultSelector.select
+
+        def spy_select(self_sel, timeout=None):
+            select_timeouts.append(timeout)
+            return orig_select(self_sel, timeout=timeout)
+
+        class DummyPlayer:
+            state = "SPEAKER_READY"
+
+        cfg = dict(speaker.DEFAULTS, port=0, token="")
+        with mock.patch.object(selectors.DefaultSelector, "select", spy_select):
+            srv = speaker.SpeakerHTTPServer(("127.0.0.1", 0), speaker.make_handler(cfg, DummyPlayer()))
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                # 1. Valódi kérés kiszolgálása
+                con = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+                con.request("GET", "/status")
+                resp = con.getresponse()
+                self.assertEqual(resp.status, 200)
+                resp.read()
+                con.close()
+
+                time.sleep(0.15)
+                # 2. A select() timeout=None-nal (eseményre) várjon, ne 0.5 mp-es pollinggal
+                self.assertTrue(select_timeouts, "nem hívódott meg selector.select()")
+                self.assertTrue(
+                    all(to is None for to in select_timeouts),
+                    f"eseményre várás helyett poll timeout volt: {select_timeouts}",
+                )
+
+                # 3. Gyors leállás külön ébresztő jelzéssel (< 0.25 mp)
+                t0 = time.monotonic()
+                srv.shutdown()
+                t.join(timeout=1.0)
+                dt = time.monotonic() - t0
+                self.assertFalse(t.is_alive())
+                self.assertLess(dt, 0.25)
+            finally:
+                srv.server_close()
+
+        # 4. A port azonnal felszabadult
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("127.0.0.1", port))
+        finally:
+            s.close()
+
+
 if __name__ == "__main__":
     unittest.main()
