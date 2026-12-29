@@ -117,6 +117,44 @@ def canonical_app_id(app_id):
     return CANON_ALIASES.get(low, low)
 
 
+def motion_id_for(cfg, key="", settings_cfg=None, item=None):
+    """Stabil azonosító egy sávbeli app-ikonhoz: kitűzéskor és levételkor is ugyanaz marad, így az ikon
+    átcsúszik az elválasztó másik oldalára, nem tűnik el és jelenik meg újra."""
+    c = cfg or {}
+    ttype = c.get("type")
+    if ttype == "android":
+        pkg = str(c.get("package") or (item or {}).get("package") or "").strip().lower()
+        if pkg:
+            return f"id:android:{pkg}"
+    elif ttype == "browser":
+        return "id:browser"
+    elif ttype == "app":
+        did = canonical_app_id(c.get("desktop_id") or (item or {}).get("app_id") or "")
+        if did:
+            return f"id:app:{did}"
+    elif ttype == "webapp":
+        url = str(pth_settings.resolve_tile_url(c, settings_cfg or {}) or "").strip().lower().rstrip("/")
+        if url:
+            return f"id:web:{url}"
+        did = canonical_app_id(c.get("desktop_id") or (item or {}).get("app_id") or "")
+        if did:
+            return f"id:web:{did}"
+    return str(key or "app")
+
+
+def motion_ids(tiles_list, settings_cfg=None):
+    """Egyedi stabil mozgásazonosítók a sáv ikonjainak sorrendjében."""
+    out, seen = [], set()
+    for t in tiles_list:
+        cand = motion_id_for(getattr(t, "cfg", None), getattr(t, "key", ""), settings_cfg=settings_cfg,
+                             item=getattr(t, "item", None))
+        while cand in seen:
+            cand += "+"
+        seen.add(cand)
+        out.append(cand)
+    return out
+
+
 def _is_bar_ignored(app_id, title=""):
     """Saját ablakok és rendszerfelületek nem jelenhetnek meg futó appként a sávon."""
     aid = str(app_id or "").strip().lower()
@@ -578,7 +616,12 @@ class Dock:
                 pth_event_log.log_event("ui", "dock_err", "bar_dock", ok=False, err=str(e.strerror))
                 return
             self._sig = sig
-        dock_msg = {"keys": [t.key for t in all_tiles], "px": px, "sig": sig}
+        dock_msg = {
+            "keys": [t.key for t in all_tiles],
+            "mids": motion_ids(all_tiles, self.m.SETTINGS),
+            "px": px,
+            "sig": sig,
+        }
         if self.extra or not self.tiles:
             dock_msg["pinned"] = len(self.tiles)
         self.app.bar.tell(dock=dock_msg, run=self._states(wins, front, pkg, open_pkgs), busy=self._busy())

@@ -152,6 +152,7 @@ REQ_FILES=(
     "$APP/nav_mode.py"
     "$APP/bar_link.py"
     "$APP/bar_dock.py"
+    "$APP/bar_dock_anim.py"
     "$APP/bar_status.py"
     "$APP/bar.py"
     "$APP/bar-run.sh"

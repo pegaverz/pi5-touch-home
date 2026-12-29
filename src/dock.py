@@ -16,8 +16,9 @@ from gi.repository import Gdk, GLib, Graphene, Gtk, PangoCairo  # noqa: E402
 import design as pth_design  # noqa: E402
 import dock_layout as pth_layout  # noqa: E402
 import ds as pth_ds  # noqa: E402
+from topbar import Tween, ease  # noqa: E402
 
-MARK_S = 0.3                            # a futó app jelének megjelenése és eltűnése
+MARK_OPEN_MS, MARK_CLOSE_MS = 200, 180  # a futó app jelének nyitása és zárása (ms, középről)
 MARK = (22, 4, 4)                       # a vonal szélessége, magassága, és a hely az ikon és a vonal közt (dp)
 _made = {}                              # (rajz, méret, szín) → (textúra, a helye az ikon bal fölső sarkához képest)
 
@@ -94,7 +95,7 @@ class Stand(Gtk.Box):
         self.icon, self.changed = icon, changed
         self.dim = False                    # halvány (nem telepített): az ikon átlátszik, az árnyéka folt lenne
         self._shadow, self._ink = shadow, None
-        self._share, self._goal, self._last, self._tick = 0.0, 0.0, None, 0
+        self._mark, self._tick = Tween(0.0), 0
         self.badge = badge
         self.append(badge)
 
@@ -108,38 +109,74 @@ class Stand(Gtk.Box):
         self.badge = badge
         self.append(badge)
 
+    def settle(self):
+        """Azonnal leállítja a futó jelanimációt (pl. amikor az Összes app panel bezárul)."""
+        if self._tick:
+            self.remove_tick_callback(self._tick)
+            self._tick = 0
+        if self._mark.busy:
+            self._mark.end()
+            self.queue_draw()
+
     def mark(self, on, animate=True):
-        """Megjelenik vagy eltűnik a futó app jele. Takarásban és kikapcsolt animációval rögtön."""
+        """Megjelenik vagy eltűnik a futó app jele középről. Takarásban és kikapcsolt animációval rögtön."""
         goal = 1.0 if on else 0.0
-        if goal == self._goal:
+        if goal == self._mark.b and not self._mark.busy:
             return
-        self._goal = goal
-        if animate and self.get_mapped() and self.get_root().is_active():
-            self._last = None
-            if not self._tick:
-                self._tick = self.add_tick_callback(self._on_tick)
+        root = self.get_root()
+        visible_root = (
+            root is not None
+            and (root.get_visible() if self._ink is not None else root.is_active())
+        )
+        if animate and self.get_mapped() and visible_root:
+            ms = MARK_OPEN_MS if on else MARK_CLOSE_MS
+            if self._mark.to(goal, ms, curve=ease):
+                self.queue_draw()
+                if not self._tick:
+                    self._tick = self.add_tick_callback(self._on_tick)
             return
-        self._share = goal
+        if self._tick:
+            self.remove_tick_callback(self._tick)
+            self._tick = 0
+        self._mark.to(goal, 0)
         self.queue_draw()
         self.changed()
 
     def _on_tick(self, _widget, clock):
         now = clock.get_frame_time() / 1e6
-        step, self._last = (now - self._last) / MARK_S if self._last is not None else 0.0, now
-        self._share = min(self._goal, self._share + step) if self._goal > self._share else max(self._goal, self._share - step)
+        self._mark.step(now)
         self.queue_draw()
-        if self._share != self._goal:
+        if self._mark.busy:
             return True
         self._tick = 0
         return False
 
     def do_snapshot(self, snap):
-        t = self._share * self._share * (3 - 2 * self._share)
-        for share, made in ((0.0 if self.dim or self._shadow is None else 1.0, self._shadow), (t, lambda icon: mark(icon, self._ink))):
-            if share > 0:
-                snap.push_opacity(share)
-                snap.append_texture(*made(self.icon))
+        if not self.dim and self._shadow is not None:
+            snap.append_texture(*self._shadow(self.icon))
+        t = max(0.0, min(1.0, self._mark.v))
+        if t > 0.0:
+            cx = self.icon / 2.0
+            if self._ink:
+                k = pth_design.dp_factor(pth_ds.current_ui_scale())
+                w, h, gap = (max(1, round(v * k)) for v in MARK)
+                mw = w * t
+                if mw >= 0.5:
+                    c = Gdk.RGBA()
+                    c.parse(self._ink)
+                    c.alpha = min(1.0, t * 1.4)
+                    snap.push_rounded_clip(pth_ds.rounded(cx - mw / 2.0, self.icon + gap, mw, h, min(mw, h) / 2.0))
+                    snap.append_color(c, _rect(cx - mw / 2.0, self.icon + gap, mw, h))
+                    snap.pop()
+            else:
+                snap.save()
+                snap.translate(Graphene.Point().init(cx, 0.0))
+                snap.scale(t, 1.0)
+                snap.translate(Graphene.Point().init(-cx, 0.0))
+                snap.push_opacity(min(1.0, t * 1.4))
+                snap.append_texture(*mark(self.icon, None))
                 snap.pop()
+                snap.restore()
         self.snapshot_child(self.badge, snap)
 
 

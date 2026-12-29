@@ -5364,7 +5364,7 @@ class Launcher(Gtk.Application):
             b._stand.mark(on, animate)
         if getattr(self, "apps_page", None) is not None:
             self.apps_page.update_running_states(
-                toplevels, android_active_pkg=apkg, demo_tokens=demo)
+                toplevels, android_active_pkg=apkg, demo_tokens=demo, animate=animate)
 
     def _poll_running_apps(self):
         if os.environ.get("PTH_TEST") and os.environ.get("PTH_DEMO_RUNNING"):

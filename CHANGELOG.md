@@ -9,6 +9,7 @@
 
 ### Alsó sáv
 - **Futó appok az alsó sávon:** ha az „Appok az alsó sávon” be van kapcsolva, a kitűzöttek után halvány függőleges elválasztóval a kitűzetlen futó appok is megjelennek (a kitűzöttek előnyben, a többi buborék nem mozdul, stabil sorrend, koppintásra előhozás/lerakás, hosszú nyomásra Kitűzés és Bezárás).
+- **Animáció az appsoron és az Összes appban:** a kitűzetlen app ikonja és az elválasztó ~200 ms alatt kinő és előtűnik, bezáráskor ~180 ms alatt összemegy és elhalványul, kitűzéskor és levételkor átcsúszik az elválasztó másik oldalára, a futásjel középről nyílik és záródik a sávon és az Összes appban is; mozgás közben a látható helyen koppintható, az eltűnő ikon nem koppintható, kikapcsolt animációnál minden azonnal vált.
 
 ### Hibajavítások és takarékosság
 - **Sáv, gyorspanel és Android megbízhatósága:** javult az állapotikonok és üres appsor frissítése, a kapcsolók és hangkimenetek hibakezelése, az Android háttérzene védelme, a félbehagyott appindítás és bezárás kezelése, valamint az Appváltó és az Összes app lista pontossága.

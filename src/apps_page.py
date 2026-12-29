@@ -571,6 +571,8 @@ class AppsPage:
 
     def on_gone(self):
         self._live = False
+        for it in self._items:
+            it["stand"].settle()
 
     def _sync_running(self):
         """A futó appok jele az ablakfigyelő mostani listájából, külön folyamat nélkül."""
@@ -743,14 +745,15 @@ class AppsPage:
         btn.connect("clicked", lambda *_: self._launch(it))
         return it
 
-    def update_running_states(self, toplevels, android_active_pkg=None, demo_tokens=None):
-        if not self._live:        # nyitáskor úgyis friss lesz
+    def update_running_states(self, toplevels, android_active_pkg=None, demo_tokens=None, animate=False):
+        if not self._live:        # nyitáskor úgyis friss lesz, csukva nem fut animáció
             return
         cfg = self.m.SETTINGS
         best = pth_running_apps.best_ranks([it["tile_cfg"] for it in self._items], cfg, toplevels, android_active_pkg)
         for it in self._items:
             it["stand"].mark(pth_running_apps.is_tile_running(
-                it["tile_cfg"], cfg, toplevels, android_active_pkg=android_active_pkg, demo_tokens=demo_tokens, best=best), animate=False)
+                it["tile_cfg"], cfg, toplevels, android_active_pkg=android_active_pkg, demo_tokens=demo_tokens, best=best),
+                animate=animate)
 
     def _apply_filter(self):
         for it in self._items:

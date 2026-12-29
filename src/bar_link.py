@@ -194,6 +194,8 @@ class BarHost:
         self.app, self.on_tap, self.on_layout, self.on_strip = app, on_tap, on_layout, on_strip
         self.answer = {}            # a próbák kérdéseire (tests/bar_probe.py)
         self.state, self.conns, self._srv, self._layout = {}, [], None, None
+        self._dock_pending = False
+        self._dock_shape = (0, 0)
         self.on_hold = self.on_swap = None      # egy app hosszú nyomása a sávon; és hogy a saját sáv vagy a tartalék került ki
         self.on_pull = None                     # egérrel húzzák a sávról: (jel, x, y)
         self._mode_mon = None
@@ -245,6 +247,14 @@ class BarHost:
         new = {k: v for k, v in data.items() if k not in self.state or self.state[k] != v}
         if not new:
             return
+        if "dock" in new:
+            d = new["dock"] or {}
+            ks = d.get("keys") or ()
+            pin = len(ks) if d.get("pinned") is None else max(0, min(len(ks), int(d["pinned"])))
+            shape = (pin, max(0, len(ks) - pin))
+            if shape != self._dock_shape:
+                self._dock_shape = shape
+                self._dock_pending = True
         self.state.update(new)
         for conn in list(self.conns):
             conn.send(json.dumps(new, ensure_ascii=False))
@@ -256,9 +266,11 @@ class BarHost:
             return
         if "layout" in msg:
             got = pth_layout.unpack(msg["layout"])
-            if got is not None and got != self._layout:
-                self._layout = got
-                self.on_layout()
+            if got is not None:
+                self._dock_pending = False
+                if got != self._layout:
+                    self._layout = got
+                    self.on_layout()
         if "tap" in msg:
             self.on_tap(msg["tap"])
         if "hold" in msg and self.on_hold is not None:
@@ -303,15 +315,20 @@ class BarHost:
         return not self.linked and mode() == "waybar"
 
     def layout(self):
-        """A saját sáv elrendezése képpontban; amíg a sáv nem küldte el, ugyanabból a számításból a várható."""
+        """A saját sáv végleges elrendezése képpontban; ha a sáv még nem válaszolt egy friss appsor-változásra,
+        ugyanabból a számításból azonnal a végleges helyeket adja (így az ablakmozgás célpontja nem késik)."""
         w = self.app._current_monitor_size()[0]
-        if self._layout is not None and self._layout.width == w:
+        if self._layout is not None and self._layout.width == w and not self._dock_pending:
             return self._layout
         import design as pth_design
         import ds as pth_ds
+        d = self.state.get("dock") or {}
+        ks = d.get("keys") or ()
+        pin = len(ks) if d.get("pinned") is None else max(0, min(len(ks), int(d["pinned"])))
+        extra = max(0, len(ks) - pin)
         return pth_layout.compute(w, pth_ds.dp(pth_design.SIZE["wb_height"]), pth_design.dp_factor(pth_ds.current_ui_scale()),
                                   pth_design.bar_layout_mode(self.app.settings_dict()), self.app.home_panel is not None,
-                                  nav=not self.app.nav_mode.on, apps=len((self.state.get("dock") or {}).get("keys", ())))
+                                  nav=not self.app.nav_mode.on, apps=pin, extra=extra)
 
     def button_at(self, x):
         if self.fallback():
