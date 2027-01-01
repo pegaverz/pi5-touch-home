@@ -129,6 +129,21 @@ SIZE = {
     "wm_pad_x": 4,            # a fejléc széle és az első / utolsó gomb között
     "wm_glyph": 22,           # vonalas ikon a gomb közepén
 }
+# Képre tett kameravezérlők közös családja (csempe és teljes képernyő: lejátszás/megállítás,
+# megnyitás, teljes képernyős gombok, betöltés és időzítő jelzése, nagy ablak fejlécgombjai).
+CAM_OVERLAY = {
+    "btn": 48,                # dp: érintési felület (≥ 48 dp), kör
+    "icon": 22,               # dp: közös ikonméret minden képre tett gombon
+    "margin": 10,             # dp: közös margó a sarkoktól
+    "gap": 8,                 # dp: szomszédos képre tett gombok köze
+    "head_btn": 48,           # dp: nagy ablak fejlécgombjainak mérete
+    "head_gap": 6,            # dp: nagy ablak fejlécgombjainak köze
+    "head_icon": 22,          # dp: nagy ablak fejlécgombjainak ikonmérete
+    "bg": "rgba(12, 13, 14, 0.78)",
+    "bg_press": "rgba(12, 13, 14, 0.94)",
+    "border": "1px solid rgba(255, 255, 255, 0.22)",
+    "fg": "#f2f4f5",
+}
 RADIUS = {
     "surface": 0,         # lap és sáv: a képernyő széléig érő felület
     "glass": 18,          # áttetsző kártya, párbeszédpanel
@@ -816,25 +831,13 @@ window.ds-hp-win.ds.ds-dark { background: transparent; background-image: none; b
 .ds .ds-line.is-cam-row.is-last .ds-row { border-bottom-left-radius: 10px; border-bottom-right-radius: 0; }
 .ds .ds-line.is-cam-row.is-first .ds-side { border-top-right-radius: 10px; }
 .ds .ds-line.is-cam-row.is-last .ds-side { border-bottom-right-radius: 10px; }
-.ds .ds-cam-hit { background: transparent; border: none; padding: 0; border-radius: 20px; }
-.ds .ds-cam-hit:active { background: rgba(255, 255, 255, 0.12); }
-.ds .ds-cam-play { min-width: 52px; min-height: 52px; border-radius: 999px; background: rgba(12, 13, 14, 0.78); border: 1px solid rgba(255, 255, 255, 0.24); }
-.ds .ds-cam-open { min-width: 48px; min-height: 48px; margin: 8px; padding: 0 12px; border-radius: 24px; background: rgba(12, 13, 14, 0.78); border: 1px solid rgba(255, 255, 255, 0.22); }
-.ds .ds-cam-open.is-icon-only { padding: 0; }
-.ds .ds-cam-open:active { background: rgba(12, 13, 14, 0.94); }
-.ds .ds-cam-open-lbl { font-size: 14px; font-weight: 600; color: #f2f4f5; }
-.ds .ds-cam-head { min-height: 56px; padding: 4px 8px 4px 18px; }
+.ds .ds-cam-head { min-height: 56px; padding: 4px 10px 4px 18px; }
 .ds .ds-cam-title { font-size: 20px; font-weight: 700; }
 .ds .ds-cam-dot { min-width: 9px; min-height: 9px; border-radius: 999px; }
 .ds .ds-cam-status { font-size: 14px; font-weight: 500; font-feature-settings: "tnum"; }
 .ds .ds-cam-status.is-live, .ds .ds-cam-status.is-stale { font-weight: 700; }
-.ds .ds-cam-fs-bar { margin: 12px; }
-.ds .ds-cam-fs-btn { min-width: 48px; min-height: 48px; border-radius: 24px; background: rgba(12, 13, 14, 0.78); border: 1px solid rgba(255, 255, 255, 0.24); }
-.ds .ds-cam-fs-btn:active { background: rgba(12, 13, 14, 0.94); }
-.ds .ds-cam-fs-timer { margin: 12px; padding: 8px 14px; border-radius: 20px; background: rgba(12, 13, 14, 0.78); border: 1px solid rgba(255, 255, 255, 0.22); }
-.ds .ds-cam-fs-timer-lbl { font-size: 18px; font-weight: 700; color: #f2f4f5; font-feature-settings: "tnum"; }
-.ds .ds-cam-wait { margin: 10px; padding: 5px 10px; border-radius: 999px; background: rgba(12, 13, 14, 0.72); border: 1px solid rgba(255, 255, 255, 0.18); }
-.ds .ds-cam-wait-lbl { font-size: 12px; font-weight: 600; color: #f2f4f5; }
+.ds .ds-cam-fs-timer-lbl { font-size: 18px; font-weight: 700; font-feature-settings: "tnum"; }
+.ds .ds-cam-wait-lbl { font-size: 12px; font-weight: 600; }
 
 window.ds-toast-win,
 window.ds-toast-win.ds.ds-light,
@@ -1152,11 +1155,13 @@ COLORS = """
 {T} .ds-hp-tile:active {{ background: alpha(currentColor, 0.10); }}
 {T} .ds-hp-num {{ color: {fg}; }}
 {T} .ds-cam-head {{ background: {sheet}; }}
+{T} .ds-cam-head-btn {{ background: transparent; color: {fg}; }}
+{T} .ds-cam-head-btn:active {{ background: {tint_press}; }}
 {T} .ds-cam-status {{ color: {dim}; }}
 {T} .ds-cam-status.is-live, {T} .ds-cam-status.is-stale {{ color: {fg}; }}
 {T} .ds-cam-dot {{ background: {danger}; }}
 {T} .ds-cam-dot.is-stale {{ background: {warn}; }}
-{T} .ds-cam-open-lbl, {T} .ds-cam-fs-timer-lbl, {T} .ds-cam-wait-lbl {{ color: #f2f4f5; }}
+{T} .ds-cam-fs-timer-lbl, {T} .ds-cam-wait-lbl {{ color: #f2f4f5; }}
 {T} .ds-hp-tile.is-warn .ds-hp-num {{ color: {warn_fg}; }}
 {T} .ds-hp-tile.is-warn {{ background: {warn}; box-shadow: {warn_ring}; color: {warn_fg}; }}
 {T} .ds-hp-tile.is-warn .ds-hp-name, {T} .ds-hp-tile.is-warn .ds-hp-state {{ color: {warn_fg}; }}
@@ -1311,6 +1316,13 @@ window.ds.ds-hp-win:not(.no-anim) .ds-hp-state {{
 }}
 window.ds.ds-hp-win:not(.no-anim) .ds-cam-fs-bar {{
     transition: opacity 180ms {eio};
+}}
+window.ds.ds-hp-win:not(.no-anim) .ds-cam-ov-btn {{
+    transition: background-color {m["press"]}ms {eio}, transform {m["press"]}ms {eio};
+}}
+window.ds.ds-hp-win:not(.no-anim) .ds-cam-ov-btn:active,
+window.ds.ds-hp-win:not(.no-anim) .ds-cam-ov-btn.is-pressed {{
+    transform: scale(0.94);
 }}
 window:not(.no-anim) .ds switch.ds-switch,
 window:not(.no-anim) .ds switch.ds-switch slider {{
@@ -1509,9 +1521,28 @@ CLIMATE_BUTTON = """
 """
 
 
+def _cam_overlay_css():
+    """A képre tett kameravezérlők és a nagy ablak fejlécgombjainak egységes CSS-e `CAM_OVERLAY`-ból."""
+    c = CAM_OVERLAY
+    return (
+        f".ds .ds-cam-ov-btn {{ min-width: {c['btn']}px; min-height: {c['btn']}px; padding: 0; border-radius: 999px; "
+        f"background: {c['bg']}; border: {c['border']}; color: {c['fg']}; }}\n"
+        f".ds .ds-cam-ov-btn:active, .ds .ds-cam-ov-btn.is-pressed {{ background: {c['bg_press']}; }}\n"
+        f".ds .ds-cam-open {{ margin: {c['margin']}px; }}\n"
+        f".ds .ds-cam-fs-bar {{ margin: {c['margin']}px; }}\n"
+        f".ds .ds-cam-ov-pill {{ margin: {c['margin']}px; border-radius: 999px; "
+        f"background: {c['bg']}; border: {c['border']}; color: {c['fg']}; }}\n"
+        f".ds .ds-cam-fs-timer {{ padding: 8px 14px; }}\n"
+        f".ds .ds-cam-wait {{ padding: 5px 12px; }}\n"
+        f".ds .ds-cam-head-btn {{ min-width: {c['head_btn']}px; min-height: {c['head_btn']}px; "
+        f"padding: 0; border-radius: 999px; }}\n"
+    )
+
+
 def build_css(ui_scale):
     """A teljes dizájnrendszer-CSS mindkét témára (téma = osztály a gyökéren, csere újratöltés nélkül)."""
-    out = [scale_css(STATIC, dp_factor(ui_scale)), build_motion_css()]
+    f = dp_factor(ui_scale)
+    out = [scale_css(STATIC + "\n" + _cam_overlay_css(), f), build_motion_css()]
     mark = dict(danger_icon=_danger_icon(dp(18, ui_scale)), danger_px=dp(14, ui_scale), danger_text=dp(40, ui_scale))
     for name in ("light", "dark"):
         p = palette(name)

@@ -375,7 +375,7 @@ class _InfoBar(Gtk.Widget):
 
 
 class CameraTile:
-    """Egy kamera csempéje: külön gomb a lejátszáshoz és külön a megnyitáshoz (nincs beágyazott gomb)."""
+    """Egy kamera csempéje: külön gomb a lejátszáshoz, megállításhoz és megnyitáshoz (nincs beágyazott gomb)."""
 
     def __init__(self, page, info):
         self.page = page
@@ -397,6 +397,16 @@ class CameraTile:
         self.video_loading = False
         self.features = int(info.get("features") or 0)
         self.stream_type = str(info.get("stream_type") or "")
+        self._stop_shown = False
+        self._stop_alpha = 0.0
+        self._stop_from = 0.0
+        self._stop_to = 0.0
+        self._stop_t0 = None
+        self._stop_hide_src = 0
+        self._stop_tick = 0
+
+        ov = pth_design.CAM_OVERLAY
+        ov_icon = ov["icon"]
 
         self.view = FrameView(mode="cover", radius_dp=pth_design.SIZE["hp_tile_radius"])
         self.info_bar = _InfoBar(self)
@@ -404,44 +414,161 @@ class CameraTile:
         # Halk töltésjelzés a bal felső sarokban, csak amíg az adott kamera kérése fut
         self.wait_lbl = pth_ds.label("Betöltés…", ("ds-cam-wait-lbl",), ellipsize=False)
         self.wait_pill = Gtk.Box(
-            css_classes=["ds-cam-wait"], halign=Gtk.Align.START, valign=Gtk.Align.START,
+            css_classes=["ds-cam-ov-pill", "ds-cam-wait"], halign=Gtk.Align.START, valign=Gtk.Align.START,
             can_target=False,
         )
         self.wait_pill.append(self.wait_lbl)
         self.wait_pill.set_visible(False)
 
-        # Lejátszás/megállítás gomb: a teljes csempére koppintva; a „Megnyitás” külön testvér felette
-        self.play_icon = pth_ds.Icon("media_play", size_dp=24)
+        # Koppintási felület a képhez: megállítva indít (csak a gomb jelez), lejátszás közben megmutatja a megállítást
+        self.tap_area = Gtk.Box(hexpand=True, vexpand=True)
+        tap_g = Gtk.GestureClick()
+        tap_g.connect("pressed", self._on_area_pressed)
+        tap_g.connect("released", self._on_area_released)
+        tap_g.connect("stopped", self._on_area_cancel)
+        tap_g.connect("cancel", self._on_area_cancel)
+        self.tap_area.add_controller(tap_g)
+
+        # Lejátszás gomb: pontosan a látható kép közepén (alsó névsáv nélkül számolva)
+        self.play_icon = pth_ds.Icon("media_play", size_dp=ov_icon)
         self.play_icon.widget.set_halign(Gtk.Align.CENTER)
         self.play_icon.widget.set_valign(Gtk.Align.CENTER)
-        self.play_icon.widget.set_hexpand(True)
-        self.play_icon.widget.set_vexpand(True)
         self.play_icon.widget.set_margin_start(pth_ds.dp(2))
-        self.play_badge = Gtk.Box(css_classes=["ds-cam-play"], halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
-        self.play_badge.append(self.play_icon.widget)
-        self.play_btn = Gtk.Button(css_classes=["ds-cam-hit"], child=self.play_badge, hexpand=True, vexpand=True)
-        self.play_btn.connect("clicked", lambda *_: self.page.toggle_play(self.id))
+        self.play_btn = Gtk.Button(
+            css_classes=["ds-cam-ov-btn", "ds-cam-play"], child=self.play_icon.widget,
+            halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
+        )
+        self.play_btn.update_property([Gtk.AccessibleProperty.LABEL], ["Lejátszás"])
+        self.play_btn.connect("clicked", lambda *_: self.page.start_play(self.id))
 
-        # Megnyitás gomb (jobb felül): testvér a Gtk.Overlay-ben, nincs gombon belül
-        self.open_icon = pth_ds.Icon("ha_expand", size_dp=18)
-        self.open_lbl = pth_ds.label("Megnyitás", ("ds-cam-open-lbl",), ellipsize=False)
-        open_box = Gtk.Box(spacing=pth_ds.dp(6), halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
-        open_box.append(self.open_lbl)
-        open_box.append(self.open_icon.widget)
+        # Megállítás gomb: lejátszás közben koppintásra jelenik meg, majd magától elhalványul
+        self.stop_icon = pth_ds.Icon("media_stop", size_dp=ov_icon)
+        self.stop_icon.widget.set_halign(Gtk.Align.CENTER)
+        self.stop_icon.widget.set_valign(Gtk.Align.CENTER)
+        self.stop_btn = Gtk.Button(
+            css_classes=["ds-cam-ov-btn", "ds-cam-stop"], child=self.stop_icon.widget,
+            halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
+        )
+        self.stop_btn.update_property([Gtk.AccessibleProperty.LABEL], ["Megállítás"])
+        self.stop_btn.connect("clicked", lambda *_: self.page.stop_play(self.id))
+        self.stop_btn.set_visible(False)
+        self.stop_btn.set_can_target(False)
+        self.stop_btn.set_opacity(0.0)
+
+        # Megnyitás gomb (jobb felül): csak ikon, minden méretben egységes, akadálymentes névvel
+        self.open_icon = pth_ds.Icon("ha_expand", size_dp=ov_icon)
+        self.open_icon.widget.set_halign(Gtk.Align.CENTER)
+        self.open_icon.widget.set_valign(Gtk.Align.CENTER)
         self.open_btn = Gtk.Button(
-            css_classes=["ds-cam-open"], child=open_box,
+            css_classes=["ds-cam-ov-btn", "ds-cam-open"], child=self.open_icon.widget,
             halign=Gtk.Align.END, valign=Gtk.Align.START,
         )
+        self.open_btn.update_property([Gtk.AccessibleProperty.LABEL], ["Megnyitás"])
         self.open_btn.connect("clicked", lambda *_: self.page.open_modal(self.id))
 
         self.widget = Gtk.Overlay(child=self.view, css_classes=["ds-cam-tile"])
         self.widget.add_overlay(self.info_bar)
         self.widget.add_overlay(self.wait_pill)
+        self.widget.add_overlay(self.tap_area)
         self.widget.add_overlay(self.play_btn)
+        self.widget.add_overlay(self.stop_btn)
         self.widget.add_overlay(self.open_btn)
         self.set_palette(page.owner.pal)
         self.set_animated(page.owner._animated())
         self.update_controls(0)
+
+    def _on_area_pressed(self, _g, _n, _x, _y):
+        if not self.playing and not self.powered_off:
+            self.play_btn.add_css_class("is-pressed")
+
+    def _on_area_cancel(self, *_):
+        self.play_btn.remove_css_class("is-pressed")
+
+    def _on_area_released(self, _g, _n, _x, _y):
+        self.play_btn.remove_css_class("is-pressed")
+        if self.powered_off:
+            return
+        if self.playing:
+            self.show_stop_control()
+        else:
+            self.page.start_play(self.id)
+
+    def show_stop_control(self):
+        """Lejátszás közbeni koppintásra megmutatja a megállítás jelet, majd magától elhalványítja."""
+        if not self.playing or self.powered_off:
+            return
+        self._cancel_stop_hide()
+        self._stop_shown = True
+        self._stop_to = 1.0
+        self.stop_btn.set_visible(True)
+        self.stop_btn.set_can_target(True)
+        if self.page.owner._animated() and self.stop_btn.get_mapped():
+            self._stop_from = self._stop_alpha
+            self._stop_t0 = None
+            self._start_stop_tick()
+        else:
+            self._stop_alpha = 1.0
+            self.stop_btn.set_opacity(1.0)
+        self._stop_hide_src = GLib.timeout_add(int(cams.FS_HIDE_S * 1000), self._fade_stop_control)
+
+    def _fade_stop_control(self):
+        self._stop_hide_src = 0
+        if not self.playing:
+            self.hide_stop_control(immediate=True)
+            return False
+        self._stop_shown = False
+        self._stop_to = 0.0
+        self.stop_btn.set_can_target(False)
+        if self.page.owner._animated() and self.stop_btn.get_mapped():
+            self._stop_from = self._stop_alpha
+            self._stop_t0 = None
+            self._start_stop_tick()
+        else:
+            self._stop_alpha = 0.0
+            self.stop_btn.set_opacity(0.0)
+            self.stop_btn.set_visible(False)
+        return False
+
+    def hide_stop_control(self, immediate=True):
+        self._cancel_stop_hide()
+        self._stop_shown = False
+        self._stop_to = 0.0
+        self.stop_btn.set_can_target(False)
+        if immediate:
+            self._stop_stop_tick()
+            self._stop_alpha = 0.0
+            self.stop_btn.set_opacity(0.0)
+            self.stop_btn.set_visible(False)
+
+    def _cancel_stop_hide(self):
+        if self._stop_hide_src:
+            GLib.source_remove(self._stop_hide_src)
+            self._stop_hide_src = 0
+
+    def _start_stop_tick(self):
+        if not self._stop_tick:
+            self._stop_tick = self.stop_btn.add_tick_callback(self._on_stop_tick)
+
+    def _stop_stop_tick(self):
+        if self._stop_tick:
+            self.stop_btn.remove_tick_callback(self._stop_tick)
+            self._stop_tick = 0
+
+    def _on_stop_tick(self, _w, clock):
+        now = clock.get_frame_time() / 1e6
+        if self._stop_t0 is None:
+            self._stop_t0 = now
+        p = (now - self._stop_t0) / CTRL_FADE_S
+        if p >= 1.0:
+            self._stop_alpha = self._stop_to
+            self.stop_btn.set_opacity(self._stop_alpha)
+            if self._stop_alpha <= 0.0:
+                self.stop_btn.set_visible(False)
+            self._stop_tick = 0
+            return False
+        self._stop_alpha = lerp(self._stop_from, self._stop_to, ease_out_cubic_bezier(p))
+        self.stop_btn.set_opacity(self._stop_alpha)
+        return True
 
     def set_info(self, info):
         self.key = info["key"]
@@ -452,9 +579,11 @@ class CameraTile:
             self.info_bar.queue_draw()
 
     def set_palette(self, pal):
+        fg = pth_design.CAM_OVERLAY["fg"]
         self.view.set_bg(pal["plate"])
-        self.play_icon.set_color("#ffffff")
-        self.open_icon.set_color(SCRIM_INK)
+        self.play_icon.set_color(fg)
+        self.stop_icon.set_color(fg)
+        self.open_icon.set_color(fg)
         self.info_bar.queue_draw()
 
     def set_animated(self, on):
@@ -462,19 +591,16 @@ class CameraTile:
 
     def update_controls(self, tile_w, tile_h=0):
         dp = pth_ds.dp
-        show_lbl = cams.show_open_label(tile_w, pth_design.dp_factor(pth_ds.current_ui_scale())) if tile_w else True
-        self.open_lbl.set_visible(show_lbl)
-        pth_ds.set_class(self.open_btn, "is-icon-only", not show_lbl)
         bar_h = dp(34 if tile_h and tile_h < dp(155) else 38)
-        self.play_badge.set_margin_bottom(bar_h // 2)
-        if tile_h and tile_h < dp(150):
-            # Kis magasságnál a lejátszás jel a felső gombsor alatt marad, ne takarják egymást
-            self.play_badge.set_margin_top(dp(24))
-        else:
-            self.play_badge.set_margin_top(0)
-        self.play_badge.set_visible(not self.playing and not self.powered_off)
-        self.play_btn.set_visible(not self.powered_off)
-        self.play_btn.set_can_target(not self.powered_off)
+        for btn in (self.play_btn, self.stop_btn):
+            btn.set_margin_top(0)
+            btn.set_margin_bottom(bar_h)
+        can_play = not self.powered_off
+        self.play_btn.set_visible(not self.playing and can_play)
+        self.play_btn.set_can_target(not self.playing and can_play)
+        self.tap_area.set_can_target(can_play)
+        if not self.playing or not can_play:
+            self.hide_stop_control(immediate=True)
 
     def status_tuple(self):
         live = self.video_active and self.page.video.is_live_fresh(self.id)
@@ -532,9 +658,11 @@ class CameraTile:
         retrying_video = self.playing and self.page.video.is_managing(self.id)
         dim_off = self.powered_off and not retrying_video
         self.view.set_opacity(0.42 if dim_off else 1.0)
-        self.play_btn.set_visible(not dim_off)
-        self.play_btn.set_can_target(not dim_off)
-        self.play_badge.set_visible(not self.playing and not dim_off)
+        self.play_btn.set_visible(not self.playing and not dim_off)
+        self.play_btn.set_can_target(not self.playing and not dim_off)
+        self.tap_area.set_can_target(not dim_off)
+        if not self.playing or dim_off:
+            self.hide_stop_control(immediate=True)
         fr = state.get("frame")
         if fr is not None and not self.video_active:
             self.has_frame = True
@@ -547,6 +675,7 @@ class CameraTile:
         self.info_bar.queue_draw()
 
     def clear_media(self):
+        self.hide_stop_control(immediate=True)
         self.view.clear()
         self.view.set_opacity(1.0)
         self.playing = False
@@ -562,13 +691,15 @@ class CameraTile:
         self.video_active = False
         self.video_loading = False
         self.wait_pill.set_visible(False)
+        self.play_btn.remove_css_class("is-pressed")
         self.play_btn.set_visible(True)
         self.play_btn.set_can_target(True)
-        self.play_badge.set_visible(True)
+        self.tap_area.set_can_target(True)
         self.info_bar.queue_draw()
 
     def drop(self):
         self.clear_media()
+        pth_ds.free_gestures(self.tap_area)
         self.widget.set_child(None)
 
 
@@ -762,6 +893,7 @@ class CameraPage:
         self._stop_stale_timer()
         self.video.stop_all(reason="pause")
         for eid, t in self.tiles.items():
+            t.hide_stop_control(immediate=True)
             t.playing = False
             t.live_fresh = False
             t.started_mono = None
@@ -854,6 +986,7 @@ class CameraPage:
         t = self.tiles.get(eid)
         if t is None:
             return
+        t.hide_stop_control(immediate=True)
         if self.video.is_managing(eid):
             self.video.stop(notify=False, reason="stop_tile")
         t.set_video_state(False, False, keep_last=True)
@@ -865,19 +998,13 @@ class CameraPage:
         if self.hub.state_of(eid) is not None:
             self.hub.set_mode(eid, GRID_CONSUMER, "once", max_w=cw, max_h=ch, scale_mode="cover")
 
-    def toggle_play(self, eid):
-        if not self._active or eid not in self.tiles:
-            return
-        if isinstance(self.owner.detail, CameraModal):
+    def start_play(self, eid):
+        if not self._active or eid not in self.tiles or isinstance(self.owner.detail, CameraModal):
             return
         t = self.tiles[eid]
-        if t.powered_off:
+        if t.powered_off or eid in self._playing:
             return
         cw, ch = self._cell if self._cell[0] > 0 else self._default_cell()
-        if eid in self._playing:
-            self._stop_tile_play(eid, cw, ch)
-            self._sync_stale_timer()
-            return
         # Egyszerre csak egy videó megy: ha másik ment, az előző megáll (utolsó kocka marad)
         for other in list(self._playing):
             self._stop_tile_play(other, cw, ch)
@@ -892,6 +1019,23 @@ class CameraPage:
             max_w=cw, max_h=ch, scale_mode="cover", stream_type=t.stream_type,
         )
         self._sync_stale_timer()
+
+    def stop_play(self, eid):
+        if not self._active or eid not in self.tiles or isinstance(self.owner.detail, CameraModal):
+            return
+        if eid not in self._playing:
+            return
+        cw, ch = self._cell if self._cell[0] > 0 else self._default_cell()
+        self._stop_tile_play(eid, cw, ch)
+        self._sync_stale_timer()
+
+    def toggle_play(self, eid):
+        if not self._active or eid not in self.tiles or isinstance(self.owner.detail, CameraModal):
+            return
+        if eid in self._playing:
+            self.stop_play(eid)
+        else:
+            self.start_play(eid)
 
     def _on_video_event(self, ev, eid, paintable, info):
         """A közös videóvezérlő eseményei (rács vagy nyitott nagy ablak)."""
@@ -1260,30 +1404,36 @@ class CameraModal(home_detail.Card):
         self.view = FrameView(mode="contain", radius_dp=0)
         self.view.animated = self.owner._animated()
 
-        # Fejléc: név, Élő / idő, elrejtés, teljes képernyő, bezárás
-        self.title_lbl = pth_ds.label(self.info.get("name", ""), ("ds-cam-title",), ellipsize=False)
+        # Fejléc: név és állapot egy alapvonalon; jobb oldalon három azonos méretű és közű gomb
+        ov = pth_design.CAM_OVERLAY
+        self.title_lbl = pth_ds.label(self.info.get("name", ""), ("ds-cam-title",), ellipsize=False,
+                                      valign=Gtk.Align.BASELINE)
         self.title_lbl.set_ellipsize(Pango.EllipsizeMode.END)  # csak ha valóban szűk (pl. álló ablak)
         self.title_lbl.set_max_width_chars(32)
         self.status_dot = Gtk.Box(css_classes=["ds-cam-dot"], valign=Gtk.Align.CENTER)
-        self.status_lbl = pth_ds.label("", ("ds-cam-status",), ellipsize=False, valign=Gtk.Align.CENTER)
-        status_box = Gtk.Box(spacing=dp(6), valign=Gtk.Align.CENTER)
+        self.status_lbl = pth_ds.label("", ("ds-cam-status",), ellipsize=False, valign=Gtk.Align.BASELINE)
+        status_box = Gtk.Box(spacing=dp(6), valign=Gtk.Align.BASELINE)
+        status_box.set_baseline_position(Gtk.BaselinePosition.CENTER)
         status_box.append(self.status_dot)
         status_box.append(self.status_lbl)
 
         left = Gtk.Box(spacing=dp(12), hexpand=True, valign=Gtk.Align.CENTER)
+        left.set_baseline_position(Gtk.BaselinePosition.CENTER)
         left.append(self.title_lbl)
         left.append(status_box)
 
         self.icons = {}
-        tools = Gtk.Box(spacing=dp(4), valign=Gtk.Align.CENTER)
-        for name, icon, fn in (
-            ("hide", "ha_hide", self._hide),
-            ("fs", "win_fullscreen", self.enter_fullscreen),
-            ("x", "nav_close", self.owner.close_detail),
+        tools = Gtk.Box(spacing=dp(ov["head_gap"]), valign=Gtk.Align.CENTER)
+        for name, icon, a11y, fn in (
+            ("hide", "ha_hide", "Elrejtés", self._hide),
+            ("fs", "win_fullscreen", "Teljes képernyő", self.enter_fullscreen),
+            ("x", "nav_close", "Bezárás", self.owner.close_detail),
         ):
-            ic = self.icons[name] = pth_ds.Icon(icon, size_dp=24)
+            ic = self.icons[name] = pth_ds.Icon(icon, size_dp=ov["head_icon"])
             ic.widget.set_halign(Gtk.Align.CENTER)
-            b = Gtk.Button(css_classes=["ds-hp-x"], child=ic.widget)
+            ic.widget.set_valign(Gtk.Align.CENTER)
+            b = Gtk.Button(css_classes=["ds-cam-head-btn"], child=ic.widget, valign=Gtk.Align.CENTER)
+            b.update_property([Gtk.AccessibleProperty.LABEL], [a11y])
             b.connect("clicked", lambda _b, fn=fn: self.closing or fn())
             tools.append(b)
 
@@ -1297,15 +1447,25 @@ class CameraModal(home_detail.Card):
         body.append(self.view)
 
         # Teljes képernyős vezérlők (koppintásra megjelennek, 3 mp után elhalványulnak)
-        self.fs_exit_icon = pth_ds.Icon("win_restore", size_dp=24)
-        self.fs_exit_btn = Gtk.Button(css_classes=["ds-cam-fs-btn"], child=self.fs_exit_icon.widget)
+        self.fs_exit_icon = pth_ds.Icon("win_restore", size_dp=ov["icon"])
+        self.fs_exit_icon.widget.set_halign(Gtk.Align.CENTER)
+        self.fs_exit_icon.widget.set_valign(Gtk.Align.CENTER)
+        self.fs_exit_btn = Gtk.Button(
+            css_classes=["ds-cam-ov-btn", "ds-cam-fs-btn"], child=self.fs_exit_icon.widget,
+        )
+        self.fs_exit_btn.update_property([Gtk.AccessibleProperty.LABEL], ["Kilépés a teljes képernyőből"])
         self.fs_exit_btn.connect("clicked", lambda *_: self.closing or self.exit_fullscreen())
-        self.fs_x_icon = pth_ds.Icon("nav_close", size_dp=24)
-        self.fs_x_btn = Gtk.Button(css_classes=["ds-cam-fs-btn"], child=self.fs_x_icon.widget)
+        self.fs_x_icon = pth_ds.Icon("nav_close", size_dp=ov["icon"])
+        self.fs_x_icon.widget.set_halign(Gtk.Align.CENTER)
+        self.fs_x_icon.widget.set_valign(Gtk.Align.CENTER)
+        self.fs_x_btn = Gtk.Button(
+            css_classes=["ds-cam-ov-btn", "ds-cam-fs-btn"], child=self.fs_x_icon.widget,
+        )
+        self.fs_x_btn.update_property([Gtk.AccessibleProperty.LABEL], ["Bezárás"])
         self.fs_x_btn.connect("clicked", lambda *_: self.closing or self.owner.close_detail())
 
         self.fs_controls = Gtk.Box(
-            spacing=dp(8), halign=Gtk.Align.END, valign=Gtk.Align.START,
+            spacing=dp(ov["gap"]), halign=Gtk.Align.END, valign=Gtk.Align.START,
             css_classes=["ds-cam-fs-bar"],
         )
         self.fs_controls.append(self.fs_exit_btn)
@@ -1315,7 +1475,7 @@ class CameraModal(home_detail.Card):
         # Futó időzítő jelzése teljes képernyőn (csak ha valóban jár időzítő)
         self.fs_timer_lbl = pth_ds.label("", ("ds-cam-fs-timer-lbl",), ellipsize=False)
         self.fs_timer = Gtk.Box(
-            css_classes=["ds-cam-fs-timer"], halign=Gtk.Align.START, valign=Gtk.Align.START,
+            css_classes=["ds-cam-ov-pill", "ds-cam-fs-timer"], halign=Gtk.Align.START, valign=Gtk.Align.START,
         )
         self.fs_timer.append(self.fs_timer_lbl)
         self.fs_timer.set_visible(False)
@@ -1502,8 +1662,9 @@ class CameraModal(home_detail.Card):
         self.view.set_bg("#000000" if self.fullscreen else pal["sheet"])
         for ic in self.icons.values():
             ic.set_color(pal["fg"])
-        self.fs_exit_icon.set_color(SCRIM_INK)
-        self.fs_x_icon.set_color(SCRIM_INK)
+        ov_fg = pth_design.CAM_OVERLAY["fg"]
+        self.fs_exit_icon.set_color(ov_fg)
+        self.fs_x_icon.set_color(ov_fg)
 
     def refresh(self, snap):
         """Új pillanatkép; hamis, ha a kamera eltűnt."""

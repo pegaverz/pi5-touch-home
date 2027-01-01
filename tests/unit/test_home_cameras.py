@@ -1098,5 +1098,66 @@ class TestCameraUniversalAndFlaky(unittest.TestCase):
             hub.clear_all()
 
 
+class TestCameraOverlayStyleAndNoOverlap(unittest.TestCase):
+    @staticmethod
+    def _overlaps(a, b):
+        ax, ay, aw, ah = a
+        bx, by, bw, bh = b
+        return ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
+
+    def test_single_overlay_style_in_design_and_icon_only_open(self):
+        import design
+        ov = design.CAM_OVERLAY
+        self.assertGreaterEqual(ov["btn"], 48)
+        self.assertGreaterEqual(ov["head_btn"], 48)
+        self.assertGreater(ov["icon"], 0)
+        css = design.build_css(2 / 3)
+        self.assertIn(".ds-cam-ov-btn", css)
+        self.assertIn(".ds-cam-ov-pill", css)
+        self.assertIn(".ds-cam-head-btn", css)
+        self.assertNotIn(".ds-cam-hit:active", css)
+        self.assertNotIn(".ds-cam-open-lbl", css)
+        # Megnyitás minden méretben csak ikon
+        for w in (200, 320, 480, 900):
+            self.assertFalse(cams.show_open_label(w, 1.0))
+
+    def test_no_overlap_across_counts_scales_and_resolutions(self):
+        import design
+        import display
+        ov = design.CAM_OVERLAY
+        for sw, sh in ((1280, 720), (1920, 1080)):
+            for scale_f in (0.9, 1.0, 1.1, 1.2):
+                ui_s = display.ui_scale(sw, scale_f)
+                f = design.dp_factor(ui_s)
+                pan_w = min(round(design.SIZE["hp_w"] * f), sw - 2 * round(design.SIZE["hp_gap"] * f))
+                pan_h = min(round(design.SIZE["hp_h"] * f), sh - round(design.SIZE["wb_height"] * f) - 2 * round(design.SIZE["hp_gap"] * f))
+                avail_w = pan_w - round(design.SIZE["hp_rail"] * f)
+                avail_h = pan_h - round(62 * f)
+                for n in (1, 2, 4, 6):
+                    plan = cams.grid_plan(n, avail_w, avail_h, round(12 * f), round(16 * f))
+                    cw, ch = plan["cell_w"], plan["cell_h"]
+                    rects = cams.tile_overlay_rects(cw, ch, f, btn_dp=ov["btn"], margin_dp=ov["margin"])
+                    # A lejátszás/megállítás jel pontosan a látható kép közepén áll (alsó névsáv nélkül)
+                    bar_h = rects["info_bar"][3]
+                    cx_btn = rects["center_btn"][0] + rects["center_btn"][2] / 2.0
+                    cy_btn = rects["center_btn"][1] + rects["center_btn"][3] / 2.0
+                    self.assertAlmostEqual(cx_btn, cw / 2.0, delta=1.0, msg=(sw, scale_f, n))
+                    self.assertAlmostEqual(cy_btn, (ch - bar_h) / 2.0, delta=1.0, msg=(sw, scale_f, n))
+                    # Semmi nem takarja egymást
+                    pairs = (
+                        ("center_btn", "info_bar"),
+                        ("center_btn", "open_btn"),
+                        ("center_btn", "wait_pill"),
+                        ("open_btn", "wait_pill"),
+                        ("open_btn", "info_bar"),
+                        ("wait_pill", "info_bar"),
+                    )
+                    for a, b in pairs:
+                        self.assertFalse(
+                            self._overlaps(rects[a], rects[b]),
+                            f"átfedés {a} vs {b} ({sw}x{sh}, {scale_f}x, {n} cam): {rects}",
+                        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -516,8 +516,29 @@ def modal_rect(screen_w, screen_h, bar_h, margin, header_h, aspect=ASPECT_DEFAUL
 
 
 def show_open_label(tile_w, factor):
-    """Igaz, ha a „Megnyitás” gomb felirata kifér a csempére (különben csak nyíl ikon)."""
-    return float(tile_w) >= OPEN_LABEL_MIN_W_DP * float(factor)
+    """Igaz, ha a „Megnyitás” gomb felirata kifér a csempére (71a óta mindig csak ikon)."""
+    return False
+
+
+def tile_overlay_rects(tile_w, tile_h, factor, btn_dp=48, margin_dp=10, wait_w_dp=84, wait_h_dp=28):
+    """A csempére tett elemek elhelyezése képpontban (átfedés-ellenőrzéshez, GTK nélkül).
+
+    A lejátszás/megállítás gomb pontosan a látható kép (az alsó névsáv nélküli rész) közepén áll.
+    """
+    f = max(0.5, float(factor))
+    tw, th = float(max(1, tile_w)), float(max(1, tile_h))
+    bar_h = min(th, round((34 if th < 155 * f else 38) * f))
+    btn = round(btn_dp * f)
+    m = round(margin_dp * f)
+    ww = round(wait_w_dp * f)
+    wh = round(wait_h_dp * f)
+    vis_h = max(1.0, th - bar_h)
+    return {
+        "info_bar": (0.0, th - bar_h, tw, float(bar_h)),
+        "open_btn": (tw - m - btn, float(m), float(btn), float(btn)),
+        "wait_pill": (float(m), float(m), float(ww), float(wh)),
+        "center_btn": ((tw - btn) / 2.0, (vis_h - btn) / 2.0, float(btn), float(btn)),
+    }
 
 
 def moved_order(order, key, delta):

@@ -266,6 +266,7 @@ REQ_FILES=(
     "$APP/icons/media_prev.svg"
     "$APP/icons/media_play.svg"
     "$APP/icons/media_pause.svg"
+    "$APP/icons/media_stop.svg"
     "$APP/icons/media_next.svg"
     "$APP/display_brightness.py"
     "$APP/mpris.py"
