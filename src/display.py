@@ -372,10 +372,12 @@ def osk_keybinds_xml(s, w, h, dock_h, bar_h):
     )
 
 
-def osk_region_percent(osk_xml, h, dock_h, bar_h):
-    """A `pth-osk*` régiók magassága: ha a labwc újraszámolja a régiókat, az ablak ekkor se nyúljon a billentyűzet alá."""
-    client = min((int(v) for v in re.findall(r'name="ResizeTo" width="\d+" height="(\d+)"', osk_xml)), default=0)
-    return max(1, min(100, (client + int(bar_h)) * 100 // max(1, int(h) - int(dock_h)))) if client else 50
+def osk_region_percent(osk_xml, h, dock_h):
+    """A `pth-osk*` régiók magassága: ha a labwc újraszámolja a régiókat, az ablak a helyén maradjon (a `kb_height` ehhez
+    igazodik), és semmiképp se nyúljon a billentyűzet alá."""
+    outer = max((int(v) for v in re.findall(r'name="ResizeTo" width="\d+" height="(\d+)"', osk_xml)), default=0)
+    usable = max(1, int(h) - int(dock_h))
+    return max((pct for pct in range(1, 101) if usable * pct // 100 <= outer), default=1) if outer else 50
 
 
 def android_window_rules_xml(w=None, h=None, dock_h=None, bar_h=54, border_px=1, settings_path=None):
@@ -746,7 +748,7 @@ def generate(s, factor, width=None, height=None):
         if osk_kb:
             android_kb = android_kb + "\n" + osk_kb
         rc_xml = re.sub(r'(<region name="pth-osk[^"]*"[^>]* height=")\d+%',
-                        rf"\g<1>{osk_region_percent(osk_kb, h, dock_h, bar_h)}%", rc_xml)
+                        rf"\g<1>{osk_region_percent(osk_kb, h, dock_h)}%", rc_xml)
         if "<!--ANDROID-KEYBINDS-->" in rc_xml:
             rc_xml = rc_xml.replace("<!--ANDROID-KEYBINDS-->", android_kb)
         android_rules = android_window_rules_xml(w, h, dock_h, bar_h=bar_h, border_px=border_px)

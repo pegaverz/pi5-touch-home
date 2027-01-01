@@ -44,8 +44,8 @@ class HeightTest(unittest.TestCase):
         self.assertEqual(squeekboard_height(1920, 1080, 0.50, 1.0), 540)
 
     def test_real_height_at_every_size_and_resolution(self):
-        want = {(720, 0.9): 240, (720, 1.0): 266, (720, 1.1): 293, (720, 1.2): 302,
-                (1080, 0.9): 360, (1080, 1.0): 400, (1080, 1.1): 440, (1080, 1.2): 453}
+        want = {(720, 0.9): 242, (720, 1.0): 266, (720, 1.1): 290, (720, 1.2): 301,
+                (1080, 0.9): 362, (1080, 1.0): 399, (1080, 1.1): 445, (1080, 1.2): 451}
         for w, h in SCREENS:
             for f in FACTORS:
                 kb = osk_layout.kb_height(h, f)
@@ -62,11 +62,11 @@ class HeightTest(unittest.TestCase):
                 mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": d}):
             self.assertEqual(osk_layout.current_height(720), 266, "adat nélkül a hívó magasságából")
             osk_layout.generate(1920, 1080, 1.1)
-            self.assertEqual(osk_layout.current_height(720), 440, "a generált kijelzőméretből")
+            self.assertEqual(osk_layout.current_height(720), 445, "a generált kijelzőméretből")
             self.assertTrue(osk_proxy.write_osk_state(True, 351))
             self.assertEqual(osk_layout.current_height(720), 351, "nyitva a mért érték")
             osk_proxy.write_osk_state(False, 0)
-            self.assertEqual(osk_layout.current_height(720), 440)
+            self.assertEqual(osk_layout.current_height(720), 445)
 
 
 class LayoutTest(unittest.TestCase):
@@ -200,7 +200,7 @@ class VariantSwitchTest(unittest.TestCase):
             self.assertEqual(osk_layout.variant(), "center")
             center = open(hu, encoding="utf-8").read()
             self.assertNotEqual(wide, center)
-            self.assertEqual(osk_layout.expected_height(), 440, "a magasság váltáskor nem változik")
+            self.assertEqual(osk_layout.expected_height(), 445, "a magasság váltáskor nem változik")
             for sub in ("url", "email", "terminal"):
                 with open(os.path.join(osk_layout.keyboards_dir(), sub, "hu_wide.yaml"), encoding="utf-8") as f:
                     self.assertEqual(f.read(), center)

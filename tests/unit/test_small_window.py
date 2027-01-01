@@ -11,6 +11,7 @@ sys.path.insert(0, _helpers.SRC)
 import android_header  # noqa: E402
 import design  # noqa: E402
 import display  # noqa: E402
+import osk_layout  # noqa: E402
 import small_window as sw  # noqa: E402
 from test_templates import template  # noqa: E402
 
@@ -137,10 +138,15 @@ class RegionTest(unittest.TestCase):
         self.assertEqual(used, set(self.regions))
 
     def test_keyboard_region_height(self):
-        xml = display.osk_keybinds_xml(2 / 3, 1280, 720, 56, 44)
-        pct = display.osk_region_percent(xml, 720, 56, 44)
-        client = min(int(a.get("height")) for a in ET.fromstring(f"<x>{xml}</x>").iter("action") if a.get("name") == "ResizeTo")
-        self.assertTrue(0 <= client + 44 - 664 * pct / 100 < 664 / 100)
+        """A labwc újratöltése a régióhoz igazítja az ablakot: ennek minden méretben a mostani helye legyen, képpontra."""
+        for w, h in ((1280, 720), (1920, 1080), (3840, 2160)):
+            for factor in (0.9, 1.0, 1.1, 1.2):
+                with self.subTest(h=h, factor=factor):
+                    s = display.ui_scale(w, factor)
+                    dock, bar = design.dp(design.SIZE["wb_height"], s), design.wm_metrics(s)["bar"]
+                    xml = display.osk_keybinds_xml(s, w, h, dock, bar)
+                    pct = display.osk_region_percent(xml, h, dock)
+                    self.assertEqual((h - dock) * pct // 100, h - dock - osk_layout.kb_height(h, factor))
 
     def test_android_header_has_no_frame(self):
         self.assertNotRegex(android_header.build_header_css(2 / 3, "light"), r"border-(top|left|right|bottom)")

@@ -125,9 +125,16 @@ def _geometry_path():
 
 # ------------------------------------------------------------------ magasság
 def kb_height(screen_h, factor=1.0):
-    """A billentyűzet magassága képpontban (37% × felületméret, legfeljebb 42%)."""
-    cap = int(screen_h) * MAX_HEIGHT_PCT // 100
-    return max(120, min(cap, round(int(screen_h) * HEIGHT_SHARE * float(factor))))
+    """A billentyűzet magassága képpontban (37% × felületméret, legfeljebb 42%).
+
+    Pár képponttal igazítva, hogy a fölötte maradó hely a sáv fölötti terület egész százaléka legyen: a labwc régiója csak
+    ilyet ismer, és az újratöltésekor az ablakot a régióhoz igazítja. Így az ablak akkor sem mozdul (16:9-es kijelzőn)."""
+    h = int(screen_h)
+    cap = h * MAX_HEIGHT_PCT // 100
+    want = max(120, min(cap, round(h * HEIGHT_SHARE * float(factor))))
+    usable = h - pth_design.dp(pth_design.SIZE["wb_height"], round(h / 1080 * float(factor), 4))
+    fits = [kb for kb in (usable - usable * pct // 100 for pct in range(1, 100)) if 120 <= kb <= cap]
+    return min(fits, key=lambda kb: abs(kb - want), default=want)
 
 
 def gsettings_values(screen_h, factor=1.0):

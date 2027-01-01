@@ -28,6 +28,11 @@
 - **Egységes WiFi-, Bluetooth- és hangerő-állapot mindenhol:** újracsatlakozáskor a köztes állapotok nem törlik a hálózat nevét, kapcsolódás közben „Kapcsolódás…” látszik, 2 mp-nél rövidebb kiesésnél sehol nem villan fel a „Nincs kapcsolat”, állapotváltás elcsendesedése után egyszer lekérdezi a valódi D-Bus állapotot (állandó lekérdezés nélkül), és a Bluetooth- meg hangerő-változások a gyorspanelt is azonnal frissítik.
 - **Alsó sáv Android-kezelés és visszatartott billentyűzet:** két futó Android-appnál csak a ténylegesen elöl lévő (saját ablak vagy közös Waydroid ablak aktív csomagja) számít elöl lévőnek, így a másikra koppintva vált, nem lerak; a nyitott Android beállítások saját ikonnal és névvel megjelenik a sávon; a visszatartott billentyűzet koppintás után rövid, együtemű fókusz-ellenőrzéssel kiszűri az üres területre, linkre vagy lapváltásra tett koppintást, a lassan fókuszáló mezőnél (nehéz oldal, hideg indulás) pedig már az első koppintásra feljön.
 
+### Apró javítások
+- **„Alacsony táp” jelzés:** 4,80 V helyett 4,70 V alatt szól, így rendes terhelésnél nincs kint.
+- **Bezárt Android-app ablaka:** akkor sem marad rejtve a háttérben, ha közben más Android-app is nyitva van.
+- **Nyitott billentyűzet téma- és színváltáskor:** a fölötte lévő ablak egy képpontot sem mozdul; ehhez a billentyűzet magassága egyes méretekben pár képponttal igazodott.
+
 ### Telepítés
 - **Kevesebb csomag:** a `bindfs`, a `dmz-cursor-theme` és a `gir1.2-gtk-3.0` már nem kerül fel. A frissítő a már telepített gépekről is leveszi őket, de csak azt, amit igazolhatóan a telepítő tett fel, és amit más csomag nem használ (a `packages-retired.txt` alapján).
 
