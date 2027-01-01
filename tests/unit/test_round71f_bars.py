@@ -157,10 +157,10 @@ class TwoStatesTest(unittest.TestCase):
         self.assertFalse(ab.reflows_on_exit(state(auto=True, android_fs=False)))
 
     def test_back_steps_twice(self):
-        """Videó a gazda teljes képernyőjén belül: az első Vissza az appé, a második lép ki."""
+        """Videó vagy nyitott billentyűzet a gazda teljes képernyőjén: az első Vissza az appé, a következő lép ki."""
         seen = []
         env = {k: v for k, v in os.environ.items() if k != "PTH_TEST"}
-        for android_fs, want in ((True, ["waydroid-back"]), (False, ["fs_exit"])):
+        for android_fs, ime, want in ((True, 0, ["waydroid-back"]), (False, 428, ["waydroid-back"]), (False, 0, ["fs_exit"])):
             seen.clear()
             with mock.patch.dict(os.environ, env, clear=True), \
                     mock.patch.object(nav, "close_own_osk", return_value=False), \
@@ -168,7 +168,7 @@ class TwoStatesTest(unittest.TestCase):
                     mock.patch.object(nav, "_bar_tapped", return_value=True), \
                     mock.patch.object(nav, "active_toplevel_ex", return_value=("ok", WIN["app_id"], "")), \
                     mock.patch.object(nav, "active_fullscreen_window", return_value=WIN), \
-                    mock.patch.object(nav.pth_fs, "read_state", return_value=state(manual=True, android_fs=android_fs)), \
+                    mock.patch.object(nav.pth_fs, "read_state", return_value=state(manual=True, android_fs=android_fs, ime_top=ime)), \
                     mock.patch.object(nav, "_run_cmd", side_effect=lambda c, **k: seen.append(c[-1]) or 0), \
                     mock.patch.object(nav, "exit_fullscreen", side_effect=lambda *a, **k: seen.append("fs_exit") or 0):
                 nav.go_back()
@@ -301,6 +301,8 @@ class RedrawTest(unittest.TestCase):
             return as_frame(rows, 80)
         calm = fs_transition.edge_rows(pic(bytes((10, 10, 10)) * 40 + bytes((90, 90, 90)) * 40))[0]
         self.assertEqual((set(calm[:160]), set(calm[160:])), ({10, 0}, {90, 0}), "két hasáb: a saját színükkel folytatódnak")
+        one = bytes((20, 20, 20)) * 20 + bytes((250, 200, 200)) * 20 + bytes((20, 20, 20)) * 40
+        self.assertEqual(set(fs_transition.edge_rows(pic(one))[0]), {20, 0}, "egy kártya alja nem nyúlik tömbbé")
         cards = b"".join(bytes((250, 250, 250)) if x % 12 < 8 else bytes((20, 20, 20)) for x in range(80))
         self.assertEqual(set(fs_transition.edge_rows(pic(cards))[0]), {20, 0}, "nem a kártyák fehérje, hanem a háttér")
 

@@ -72,7 +72,7 @@ SETTLE_MAX_FRAMES = 8     # ha nem nyugszik meg, akkor is elindul (~130 ms)
 MAX_ASPECT_RATIO_DIFF = 1.28
 GRIM_TIMEOUT_S = 0.6
 REFLOW_SETTLE_MS = 20     # az app ablaka már az új képet adta, a képernyőre a következő képkockán kerül
-EDGE_CALM = 6             # ennyi színváltásnál több az alsó sorban: csíkos lenne, egy színnel folytatjuk
+EDGE_CALM = 1             # ennyi színváltásnál (két hasáb) több az alsó sorban: csík vagy tömb lenne, egy színnel folytatjuk
 
 
 def ease_out_cubic_bezier(t, x1=0.22, y1=1.0, x2=0.36, y2=1.0):

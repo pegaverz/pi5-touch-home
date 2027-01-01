@@ -1,5 +1,10 @@
 # Változásnapló
 
+## Következő kiadás – tervezett
+
+### Android
+- **Valódi teljes képernyő:** a fejléc teljes képernyő gombjával az Android saját felső és alsó sávja is eltűnik, az app az egész kijelzőt kitölti, az átmenet közben az app átrendeződése sem látszik. Az Android értesítési panelje és gyorsbeállítása többé nem húzható le.
+
 ## v0.8.0 – 2027-01-01
 
 ### Otthon ablak (Home Assistant)
