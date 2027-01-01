@@ -4,6 +4,7 @@ import re
 import socket
 import struct
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 
 import _helpers  # noqa: F401
@@ -436,23 +437,93 @@ class TestOskTapGate(unittest.TestCase):
         self.assertIsNone(g.pending_reveal_timeout(now=11.0))
         self.assertTrue(g.suppressed_pending)
         self.assertFalse(g.was_open_in_this_window)
-        # Ez a koppintás nem hagyhat éles last_tap_at-et egy későbbi auto-fókusznak
-        self.assertEqual(g.decide_open(now=11.2, has_field=True), (False, "auto_focus_blocked"))
+        # A lejárt koppintás nem szólhat egy későbbi auto-fókusznak
+        self.assertFalse(g.on_late_field(now=12.3))
+        self.assertEqual(g.decide_open(now=12.3, has_field=True), (False, "auto_focus_blocked"))
 
         # 2. Fókuszvesztés a felengedés után (pl. webapp üres rész/link up+2..18 ms, Reload up+25 ms) -> nem jelenik meg!
         g.on_touch_down()
-        self.assertEqual(g.on_tap(now=12.0, has_field=True), "pending_suppressed")
-        self.assertEqual(g.resolve_pending_reveal(has_field=False, now=12.07), "focus_lost")
+        self.assertEqual(g.on_tap(now=14.0, has_field=True), "pending_suppressed")
+        self.assertEqual(g.resolve_pending_reveal(has_field=False, now=14.07), "focus_lost")
         self.assertTrue(g.suppressed_pending)
         self.assertFalse(g.was_open_in_this_window)
-        self.assertEqual(g.decide_open(now=12.2, has_field=True), (False, "auto_focus_blocked"))
+        self.assertEqual(g.decide_open(now=15.3, has_field=True), (False, "auto_focus_blocked"))
 
         # 3. Ezután egy valódi mezőre koppintva (pl. squeekboard még nem csukta le a felületet) -> elsőre nyit!
         g.on_touch_down()
-        self.assertEqual(g.on_tap(now=12.25, has_field=True), "pending_suppressed")
-        self.assertEqual(g.resolve_pending_reveal(has_field=True, now=12.32), "reveal_suppressed")
+        self.assertEqual(g.on_tap(now=15.4, has_field=True), "pending_suppressed")
+        self.assertEqual(g.resolve_pending_reveal(has_field=True, now=15.47), "reveal_suppressed")
         self.assertFalse(g.suppressed_pending)
         self.assertTrue(g.was_open_in_this_window)
+
+    def test_late_field_keeps_the_tap_valid(self):
+        # Hideg indulás, nehéz oldal: a megkoppintott mező csak 150 vagy 500 ms múlva kap fókuszt
+        for lost_while_down in (True, False):
+            for late in (0.15, 0.5):
+                with self.subTest(lost_while_down=lost_while_down, late=late):
+                    g = osk_proxy.OskTapGate(gate_enabled=True, allow_window_s=1.2, suppressed_settle_s=0.06)
+                    g.on_window_changed("chromium:ext-1", now=10.0)
+                    self.assertEqual(g.decide_open(now=10.6), (False, "auto_focus_blocked"))
+                    g.on_touch_down()
+                    g.on_tap(now=11.0, has_field=not lost_while_down)
+                    if not lost_while_down:
+                        self.assertEqual(g.resolve_pending_reveal(has_field=False, now=11.06), "focus_lost")
+                    self.assertTrue(g.on_late_field(now=11.0 + late))
+                    self.assertFalse(g.suppressed_pending)
+                    self.assertFalse(g.on_late_field(now=11.0 + late), "egy koppintás egyszer nyit")
+
+    def test_late_field_after_squeekboard_reopens(self):
+        # A squeekboard közben bezárt, és a késő mezőre új megjelenítést kezd: az is ennek a koppintásnak szól
+        g = osk_proxy.OskTapGate(gate_enabled=True, allow_window_s=1.2, suppressed_settle_s=0.06)
+        g.on_window_changed("chromium:ext-1", now=10.0)
+        g.decide_open(now=10.6)
+        g.on_touch_down()
+        g.on_tap(now=11.0, has_field=True)
+        g.resolve_pending_reveal(has_field=False, now=11.06)
+        g.on_osk_closed(by_focus_loss=True)
+        self.assertEqual(g.decide_open(now=11.5), (True, "user_tap"))
+
+    def test_late_field_is_not_for_someone_else(self):
+        def _tapped():
+            g = osk_proxy.OskTapGate(gate_enabled=True, allow_window_s=1.2, suppressed_settle_s=0.06)
+            g.on_window_changed("chromium:ext-1", now=10.0)
+            g.decide_open(now=10.6)
+            g.on_touch_down()
+            g.on_tap(now=11.0, has_field=True)
+            g.resolve_pending_reveal(has_field=False, now=11.06)
+            return g
+        for name, step in (("új érintés", lambda g: g.on_touch_down()),
+                           ("ablakváltás", lambda g: g.on_window_changed("firefox:ext-2", now=11.1)),
+                           ("kézi bezárás", lambda g: g.on_manual_close(now=11.1)),
+                           ("panel", lambda g: g.on_panel_open())):
+            with self.subTest(name):
+                g = _tapped()
+                step(g)
+                self.assertFalse(g.on_late_field(now=11.2))
+
+    def test_session_reveals_on_late_field(self):
+        s1, s2 = socket.socketpair()
+        try:
+            for late, shown in ((0.15, True), (0.5, True), (1.5, False)):
+                with self.subTest(late=late):
+                    gate = osk_proxy.OskTapGate(gate_enabled=True, suppressed_settle_s=0.06)
+                    sess = osk_proxy.SqueekboardProxySession(s1, s2, anim=None, tap_gate=gate)
+                    sess._begin_open_anim = mock.Mock()
+                    sess.state = "SUPPRESSED"
+                    gate.on_window_changed("chromium:ext-1", now=1.0)
+                    gate.decide_open(now=1.5)
+                    gate.on_touch_down()
+                    gate.on_tap(now=2.0, has_field=True)
+                    sess._on_input_method_event(osk_proxy.IM_EV_DEACTIVATE, now=2.01)
+                    sess._on_input_method_event(osk_proxy.IM_EV_DONE, now=2.01)
+                    self.assertEqual(gate.resolve_pending_reveal(has_field=sess.has_field, now=2.06), "focus_lost")
+                    sess._begin_open_anim.assert_not_called()       # üres hely, link: nem villan fel
+                    sess._on_input_method_event(osk_proxy.IM_EV_ACTIVATE, now=2.0 + late)
+                    sess._on_input_method_event(osk_proxy.IM_EV_DONE, now=2.0 + late)
+                    self.assertEqual(sess._begin_open_anim.called, shown)
+        finally:
+            s1.close()
+            s2.close()
 
     def test_suppressed_tap_im_field_update_reveals_immediately(self):
         # GTK4 fókuszált Entry: az érintés alatt friss surrounding_text/content_type+done érkezik -> 0 ms késés!

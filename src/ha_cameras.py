@@ -541,6 +541,13 @@ def tile_overlay_rects(tile_w, tile_h, factor, btn_dp=48, margin_dp=10, wait_w_d
     }
 
 
+def is_tap(start, now, size, slop):
+    """Koppintás-e az érintés: a kezdetétől legfeljebb `slop` távolságra, a `size` méretű elemen belül van (és volt végig:
+    az elhúzott érintésnek nincs `start`-ja)."""
+    return (start is not None and (now[0] - start[0]) ** 2 + (now[1] - start[1]) ** 2 <= slop ** 2
+            and 0 <= now[0] < size[0] and 0 <= now[1] < size[1])
+
+
 def moved_order(order, key, delta):
     """`key` elmozdítása egy sorral fel (`delta=-1`) vagy le (`delta=+1`)."""
     lst = list(order)

@@ -1098,6 +1098,17 @@ class TestCameraUniversalAndFlaky(unittest.TestCase):
             hub.clear_all()
 
 
+class TestCameraTap(unittest.TestCase):
+    def test_only_a_real_tap_counts(self):
+        size, slop = (400, 300), 16
+        for name, now, want in (("helyben", (100, 100), True), ("remegő ujj", (110, 108), True), ("elhúzva a képen", (180, 140), False),
+                                ("sarkosan", (114, 114), False)):
+            with self.subTest(name):
+                self.assertIs(cams.is_tap((100, 100), now, size, slop), want)
+        self.assertFalse(cams.is_tap((395, 295), (402, 296), size, slop), "a csempén kívül felengedve")
+        self.assertFalse(cams.is_tap(None, (100, 100), size, slop), "a már elhúzott ujj visszatérve sem koppint")
+
+
 class TestCameraOverlayStyleAndNoOverlap(unittest.TestCase):
     @staticmethod
     def _overlaps(a, b):

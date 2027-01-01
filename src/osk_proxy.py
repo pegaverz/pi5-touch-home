@@ -633,6 +633,7 @@ class OskTapGate:
         self._allow_active_touch = False
         self._touch_field_confirmed = False
         self.pending_reveal_at = 0.0
+        self.late_field_until = 0.0   # mező nélküli koppintás: ha eddig mező kap fókuszt, annak szólt
         self.user_tapped_this_window = False
         self.was_open_in_this_window = False
         self.manual_open = False
@@ -646,7 +647,7 @@ class OskTapGate:
         self.for_panel = False        # a kint lévő billentyűzet a panel mezőjéé
 
     def _clear_pending_reveal(self):
-        self.pending_reveal_at = 0.0
+        self.pending_reveal_at = self.late_field_until = 0.0
 
     def on_im_commit(self, has_field, field_update=False):
         """Input-method `done` esemény: ha érintés közben az app frissítette az aktív mezőt, nem kell várni."""
@@ -659,6 +660,18 @@ class OskTapGate:
             return None
         t = time.monotonic() if now is None else float(now)
         return max(0.0, self.pending_reveal_at - t)
+
+    def on_late_field(self, now=None):
+        """Mező kapott fókuszt, miközben a billentyűzet vissza van tartva. Igaz, ha az előző, még érvényes koppintás
+        nyitotta meg (lassú oldal, hideg indulás): a squeekboard ilyenkor nem feltétlenül kezd új megjelenítést."""
+        t = time.monotonic() if now is None else float(now)
+        until, self.late_field_until = self.late_field_until, 0.0
+        if t > until or not self.suppressed_pending or self.manual_closed or self.overlay_touch:
+            return False
+        self.user_tapped_this_window = True
+        self.was_open_in_this_window = True
+        self.suppressed_pending = False
+        return True
 
     def on_panel_field(self):
         """A gyorspanel mezője kéri: a panel nem ablak, ezért az aktív app szabályai itt nem számítanak."""
@@ -788,10 +801,11 @@ class OskTapGate:
             self._last_tap_bypassed_grace = bypass_grace
             return "ignored_manual_closed"
         if self.suppressed_pending:
-            if not has_field:
-                return "ignored_focus_lost"
             self.last_tap_at = t
             self._last_tap_bypassed_grace = bypass_grace
+            if not has_field:
+                self.late_field_until = t + self.allow_window_s
+                return "ignored_focus_lost"
             if confirmed or self.suppressed_settle_s <= 0.0:
                 self.user_tapped_this_window = True
                 self.was_open_in_this_window = True
@@ -804,7 +818,8 @@ class OskTapGate:
         return "armed"
 
     def resolve_pending_reveal(self, has_field, now=None):
-        """A visszatartott koppintás határidejének lejáratakor dönt: felfedés vagy fókuszvesztés miatti tiltás."""
+        """A visszatartott koppintás határidejének lejáratakor dönt: felfedés, vagy ha nincs mező, várakozás a későn
+        fókuszáló mezőre (`on_late_field`)."""
         if not self.pending_reveal_at:
             return None
         t = time.monotonic() if now is None else float(now)
@@ -814,8 +829,7 @@ class OskTapGate:
         if not self.suppressed_pending or self.manual_closed or self.overlay_touch:
             return None
         if not has_field:
-            self.last_tap_at = -10.0
-            self._last_tap_bypassed_grace = False
+            self.late_field_until = self.last_tap_at + self.allow_window_s
             return "focus_lost"
         self.user_tapped_this_window = True
         self.was_open_in_this_window = True
@@ -2172,6 +2186,8 @@ class SqueekboardProxySession:
                 self._focus_lost_at = 0.0
                 # Késve mégis új mező kapott fókuszt: a billentyűzet marad, az ablak újra fölé kerül
                 self._undo_pre_restore()
+                if self.state == "SUPPRESSED" and gate is not None and gate.on_late_field(now=now):
+                    self.reveal_suppressed(reason="user_tap")
             elif field_upd and self.has_field and gate is not None:
                 gate.on_im_commit(True, field_update=True)
 

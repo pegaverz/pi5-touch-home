@@ -26,6 +26,7 @@ import home_light  # noqa: E402
 from fs_transition import ease_out_cubic_bezier, lerp  # noqa: E402
 
 CROSSFADE_S = 0.22            # két képkocka közti finom áttűnés villanás nélkül
+TAP_SLOP_DP = 24               # ennyit mozdulhat az ujj, hogy a képre tett érintés még koppintás legyen
 CTRL_FADE_S = 0.20            # vezérlők és fejléc finom előtűnése / elhalványulása
 SWIPE_MIN_DP = 56             # vízszintes lapozás küszöbe a nagy ablakban
 PREFETCH_CONSUMER = "prefetch"
@@ -422,10 +423,11 @@ class CameraTile:
 
         # Koppintási felület a képhez: megállítva indít (csak a gomb jelez), lejátszás közben megmutatja a megállítást
         self.tap_area = Gtk.Box(hexpand=True, vexpand=True)
+        self._press_at = None       # a még koppintásnak számító érintés kezdete
         tap_g = Gtk.GestureClick()
         tap_g.connect("pressed", self._on_area_pressed)
+        tap_g.connect("update", self._on_area_moved)
         tap_g.connect("released", self._on_area_released)
-        tap_g.connect("stopped", self._on_area_cancel)
         tap_g.connect("cancel", self._on_area_cancel)
         self.tap_area.add_controller(tap_g)
 
@@ -477,16 +479,28 @@ class CameraTile:
         self.set_animated(page.owner._animated())
         self.update_controls(0)
 
-    def _on_area_pressed(self, _g, _n, _x, _y):
+    def _on_area_pressed(self, _g, _n, x, y):
+        self._press_at = (x, y)
         if not self.playing and not self.powered_off:
             self.play_btn.add_css_class("is-pressed")
 
     def _on_area_cancel(self, *_):
+        self._press_at = None
         self.play_btn.remove_css_class("is-pressed")
 
-    def _on_area_released(self, _g, _n, _x, _y):
-        self.play_btn.remove_css_class("is-pressed")
-        if self.powered_off:
+    def _still_tap(self, x, y):
+        return cams.is_tap(self._press_at, (x, y), (self.tap_area.get_width(), self.tap_area.get_height()), pth_ds.dp(TAP_SLOP_DP))
+
+    def _on_area_moved(self, gesture, sequence):
+        """A GTK az elhúzott érintésre is ad `released` jelet (a `stopped` után), ezért a mozgást itt követjük."""
+        ok, x, y = gesture.get_point(sequence)
+        if ok and not self._still_tap(x, y):
+            self._on_area_cancel()
+
+    def _on_area_released(self, _g, _n, x, y):
+        tap = self._still_tap(x, y)
+        self._on_area_cancel()
+        if self.powered_off or not tap:
             return
         if self.playing:
             self.show_stop_control()
