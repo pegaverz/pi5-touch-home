@@ -662,7 +662,7 @@ class OskTapGate:
         self._touch_active = False
         self._allow_active_touch = False
         self._touch_field_confirmed = False
-        self._focus_return = False    # az érintés ablakot váltott: a következő mezőjelzés csak a visszatérő fókusz
+        self._focus_return = False    # az érintés ablakot váltott: a mező jelzése csak a visszatérő fókusz, nem válasz
         self.titlebar_touch = False   # az utolsó érintés az ablakfejlécre vagy az ablakmenüre ment, nem az appba
         self._menu_open = False       # a fejléc ikonjának menüje nyitva: a következő érintés is a labwc-é
         self.pending_reveal_at = 0.0
@@ -696,13 +696,17 @@ class OskTapGate:
         Visszaadja: `reveal_suppressed` | `focus_lost` | None."""
         if not has_field:
             self._touch_field_confirmed = False
+            returned = self._focus_return and not self._touch_active    # a koppintás elvette a visszatért fókuszt
+            if returned:
+                self._focus_return = False
             if not self.pending_reveal_at:
+                if returned:
+                    self.late_field_until = self.last_tap_at + self.allow_window_s
                 return None
             self.pending_reveal_at = 0.0
             self.late_field_until = self.last_tap_at + self.allow_window_s
             return "focus_lost"
-        if not field_update and self._focus_return:
-            self._focus_return = False
+        if self._focus_return:
             return None
         if self._touch_active:
             self._touch_field_confirmed = True
@@ -737,6 +741,9 @@ class OskTapGate:
         t = time.monotonic() if now is None else float(now)
         until, self.late_field_until = self.late_field_until, 0.0
         if t > until or not self.suppressed_pending or self.manual_closed or self.overlay_touch:
+            return False
+        if self._focus_return and t < self.last_tap_at + self.suppressed_settle_s:
+            self.pending_reveal_at = self.last_tap_at + self.suppressed_settle_s
             return False
         self.user_tapped_this_window = True
         self.was_open_in_this_window = True
@@ -958,6 +965,11 @@ class OskTapGate:
             self.last_tap_at > (self.win_changed_at + self.switch_grace_s)
             or (self._last_tap_bypassed_grace and self.last_tap_at >= self.win_changed_at)
         )
+        if tap_after_switch and self._focus_return and t < self.last_tap_at + self.suppressed_settle_s:
+            # A koppintás ablakot váltott, és annak a régi mezője kapta vissza a fókuszt: még kiderül, elveszti-e
+            self.pending_reveal_at = self.last_tap_at + self.suppressed_settle_s
+            self.suppressed_pending = True
+            return False, "focus_return"
         if tap_after_switch and (t - self.last_tap_at) <= self.allow_window_s:
             self.user_tapped_this_window = True
             self.was_open_in_this_window = True

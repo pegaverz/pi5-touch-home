@@ -122,7 +122,7 @@ class TapAnswerTest(unittest.TestCase):
         for window_first in (True, False):
             h = Held()
             h.down()
-            steps = [lambda g=h.gate: g.on_window_changed("app:2", now=UP - 0.05), lambda x=h: x.focused(UP - 0.05)]
+            steps = [lambda g=h.gate: g.on_window_changed("app:2", now=UP - 0.05), lambda x=h: (x.focused(UP - 0.05), x.updated(UP - 0.05))]
             for step in steps if window_first else reversed(steps):
                 step()
             h.gate.suppressed_pending = True
@@ -130,6 +130,47 @@ class TapAnswerTest(unittest.TestCase):
             h.lost(UP + 0.03)           # az ablak üres helyére ment
             h.wait(UP + 1.0)
             self.assertFalse(h.shown)
+
+    def _switched(self):
+        h = Held()
+        h.down()
+        h.gate.on_window_changed("app:2", now=UP - 0.05)
+        return h
+
+    def test_keyboard_ready_after_a_window_switching_tap_waits(self):
+        # A squeekboard csak a felengedés után kész; a visszatért fókuszt a koppintás 4–10 ms múlva veszi el
+        for loss, late, shown in ((0.008, None, False), (0.2, None, False), (0.008, 0.01, True), (None, None, True)):
+            with self.subTest(loss=loss, late=late):
+                h = self._switched()
+                h.focused(UP - 0.04)
+                self.assertEqual(h.up(), "armed")
+                self.assertEqual(h.gate.decide_open(now=UP + 0.003), (False, "focus_return"))
+                if loss:
+                    h.lost(UP + loss)
+                if late:
+                    h.focused(UP + late)
+                h.wait(UP + 0.3)
+                self.assertEqual(h.shown, shown)
+
+    def test_focus_lost_before_the_keyboard_is_ready(self):
+        h = self._switched()
+        h.focused(UP - 0.04)
+        h.up()
+        h.lost(UP + 0.005)
+        self.assertEqual(h.gate.decide_open(now=UP + 0.006, has_field=False), (False, "no_field"))
+        h.focused(UP + 0.01)
+        self.assertTrue(h.shown, "a másik ablak mezője elsőre nyit")
+
+    def test_focus_returning_after_lifting_waits_too(self):
+        h = self._switched()
+        h.gate.suppressed_pending = True
+        h.s.has_field = False
+        h.up()
+        h.focused(UP + 0.02)
+        self.assertFalse(h.shown)
+        h.lost(UP + 0.03)
+        h.wait(UP + 1.0)
+        self.assertFalse(h.shown)
 
     def test_manual_close_and_drag_ignore_the_answer(self):
         h = Held()
