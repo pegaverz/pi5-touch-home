@@ -234,7 +234,7 @@ r = app.dock.rect(t.index); app.dock._last = ('', 0); (r[0] + r[2] / 2, r[1] + r
 
     def field_y(self):
         """A próbaoldal mezője a tartalom tetejétől, a Chromium saját sávja alatt."""
-        return 162 * stage.H / 720
+        return 162 * stage.H / 720 * self.a.size
 
 
 def main():

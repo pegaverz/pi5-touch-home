@@ -779,6 +779,7 @@ a meglévő `android.py toggle-window` / `close-active` útvonallal), a Launcher
   Kezdőlap gomb és a felhúzás mindent lerak. A billentyűzet fölé húzódott teljes méretű ablak teljes méretűnek számít (`lifted`).
 - **Amit a labwc (0.20.2) nem tud:** nem jelzi, hogy egy ablak félre került; a parancsok a `tiled` lekérdezést, a felület az ablak
   mért helyét használja (`window_motion.is_tiled`). Az alsó szélt nem lehet külön kikapcsolni: oda húzva az alsó felet adja.
+  A saját fejlécű (GNOME) appokat csak egérrel mozgatja, ujjal nem.
 - **Android:** mindig teljes méretű, nem húzható és nem tehető félre.
 - **Próba:** `tests/snap_probe.py` (kijelölés képei, a teljes menet, gépelés félre tett ablakban).
 

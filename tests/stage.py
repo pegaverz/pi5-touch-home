@@ -196,7 +196,8 @@ class Stage:
     def touch(self, x, y, hold=0.05):
         """Koppintás: a közvetítőnek nyers érintés, a labwc-nek virtuális mutató."""
         ev = lambda t, c, v: struct.pack("qqHHi", 0, 0, t, c, v)  # noqa: E731
-        ask(self.osk, (ev(3, 0x39, 1) + ev(3, 0x35, x) + ev(3, 0x36, y) + ev(1, 0x14A, 1) + ev(0, 0, 0)).hex())
+        rx, ry = round(x * 1280 / W), round(y * 720 / H)        # a próba érintőképernyőjének felbontása (stage_run.py)
+        ask(self.osk, (ev(3, 0x39, 1) + ev(3, 0x35, rx) + ev(3, 0x36, ry) + ev(1, 0x14A, 1) + ev(0, 0, 0)).hex())
         time.sleep(hold)
         ask(self.osk, (ev(3, 0x39, -1) + ev(1, 0x14A, 0) + ev(0, 0, 0)).hex())
         self.sh("wlrctl", "pointer", "move", str(-4 * W), str(-4 * H))
