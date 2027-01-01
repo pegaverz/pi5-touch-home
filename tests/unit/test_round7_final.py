@@ -1,6 +1,5 @@
 """7. kör unit tesztek: M5, M13, KO8, KO9, KO10, KO14, KO17, KO21, KO22, KO23,
 U2, A1, A6, A8, A9, A10, A11 (GTK / PIL nélkül futtatható)."""
-import ast
 import importlib.util
 import os
 import shutil
@@ -194,20 +193,6 @@ class TestKO10DisplayTrialMonotonic(unittest.TestCase):
 
         launcher_src = _read("src/launcher.py")
         self.assertIn("mono_deadline", launcher_src)
-
-
-class TestKO14SplitterSafety(unittest.TestCase):
-    def test_stale_pid_rejected_via_proc_cmdline(self):
-        src = _read("src/splitter.py")
-        self.assertIn("b\"splitter.py\" in raw", src)
-        self.assertIn("mon_obj = disp.get_monitor(0) if disp is not None else None", src)
-        # Futtassuk közvetlenül a _pid_is_splitter logikát a saját (unittest) PID-ünkre
-        mod = ast.parse(src)
-        fn_node = next(n for n in mod.body if isinstance(n, ast.FunctionDef) and n.name == "_pid_is_splitter")
-        ns = {"os": os}
-        exec(compile(ast.Module(body=[fn_node], type_ignores=[]), "splitter.py", "exec"), ns)  # noqa: S102  # AST-ből kiemelt függvény tesztelése
-        if os.path.exists("/proc"):
-            self.assertFalse(ns["_pid_is_splitter"](os.getpid()))
 
 
 class TestKO8KO21KO22KO23(unittest.TestCase):

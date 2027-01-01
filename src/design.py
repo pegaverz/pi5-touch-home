@@ -124,7 +124,7 @@ SIZE = {
     # Ablakfejléc (labwc): egyetlen magasság minden állapotban (a labwc témája nem tud
     # külön magasságot a teljes méretű ablaknak), ezért az érintési minimumhoz igazodik
     "wm_bar": 44,             # fejléc magassága = gombmagasság (≥ 44 dp érintési cél)
-    "wm_btn_w": 48,           # fejlécgomb szélessége (≥ 44 dp; így álló Android-ablakon is kifér mind a 6 gomb)
+    "wm_btn_w": 48,           # fejlécgomb szélessége (≥ 44 dp; így álló Android-ablakon is kifér mind az 5 gomb)
     "wm_btn_gap": 2,          # gombok közti rés (a „lapos blokkok, kis réssel” motívum)
     "wm_pad_x": 4,            # a fejléc széle és az első / utolsó gomb között
     "wm_glyph": 22,           # vonalas ikon a gomb közepén
@@ -715,7 +715,6 @@ window.ds-bar-menu .ds-modal-panel { min-width: 300px; }
 .ds .ds-card-x { min-width: 38px; min-height: 38px; border-radius: 999px; padding: 0; border: none;
     box-shadow: none; }
 .ds .ds-card-preview { border-radius: 12px; border: 1px solid transparent; }
-.ds .ds-pair-div { min-width: 6px; border-radius: 3px; }
 .ds .ds-card-body { border-radius: 12px; padding: 0; }
 .ds .ds-card-fallback { border-radius: 12px; }
 .ds .ds-btn.is-secondary { min-height: 38px; padding: 6px 16px; border-radius: 999px;
@@ -1090,7 +1089,6 @@ COLORS = """
 {T} .ds-card-x {{ background: {fill}; color: {dim}; }}
 {T} .ds-card-x:active {{ background: {fill_press}; color: {fg}; }}
 {T} .ds-card-preview {{ background: {sheet}; }}
-{T} .ds-pair-div {{ background: {bar}; }}
 {T} .ds-card-fallback {{ background: {fill}; }}
 {T} .ds-card-body.is-ask {{ background: {sheet}; }}
 {T} progressbar.ds-ram-bar trough {{ background: {fill}; }}
@@ -1861,19 +1859,17 @@ def build_waybar_css(ui_scale, theme_name="dark", icon_dir="icons", nav_align="l
 # ---------------------------------------------------------------- ablakfejléc (labwc téma)
 # A labwc 0.20 fejlécében hét elem lehet (icon, menu, iconify, max, close, shade, desk), egy
 # közös gombkészlettel minden ablakra. A kiosztás (rc.xml <layout>):
-#   icon : shade, desk, max, iconify, menu, close
-# shade = Teljes képernyő, desk = Félképernyő (bal ↔ jobb), max = Teljes méret,
-# iconify = Kicsinyítés, menu = szándékosan üres, nem reagáló rés a Bezárás előtt (a
-# véletlen bezárás ellen), close = Bezárás a jobb szélen. A gombok funkcióit az rc.xml
-# egérkötései adják (Shade → ToggleFullscreen, AllDesktops → félképernyő, WindowMenu → semmi).
+#   icon : shade, max, iconify, menu, close
+# shade = Teljes képernyő, max = Teljes méret, iconify = Kicsinyítés, menu = szándékosan üres,
+# nem reagáló rés a Bezárás előtt (a véletlen bezárás ellen), close = Bezárás a jobb szélen.
+# A gombok funkcióit az rc.xml egérkötései adják (Shade → ToggleFullscreen, WindowMenu → semmi).
 WM_THEME_NAME = "pi5-touch-home"
-WM_LAYOUT = "icon:shade,desk,max,iconify,menu,close"
+WM_LAYOUT = "icon:shade,max,iconify,menu,close"
+SNAP_FILL = "4d"         # a szélre húzás kijelölésének átlátszósága (30%)
 WM_BUTTONS = (
     # (labwc gombnév, forrás ikon) – a *_toggled változat a gomb másik állapota
     ("shade", "win_fullscreen"),
     ("shade_toggled", "win_fullscreen"),
-    ("desk", "win_half"),
-    ("desk_toggled", "win_half"),
     ("max", "win_max"),
     ("max_toggled", "win_restore"),
     ("iconify", "win_min"),
@@ -1965,6 +1961,12 @@ def build_labwc_themerc(ui_scale, theme_name="dark"):
         ("window.inactive.label.text.color", pal["dim"]),
         ("window.active.button.unpressed.image.color", pal["fg"]),
         ("window.inactive.button.unpressed.image.color", pal["dim"]),
+        # Szélre húzáskor a leendő hely kijelölése; a kettős keret sötét és világos háttéren is látszik
+        ("snapping.overlay.edge.bg.enabled", "yes"),
+        ("snapping.overlay.edge.bg.color", pal["on"] + SNAP_FILL),
+        ("snapping.overlay.edge.border.enabled", "yes"),
+        ("snapping.overlay.edge.border.width", dp(2, ui_scale)),
+        ("snapping.overlay.edge.border.color", f'{pal["on"]},{pal["on_fg"]}'),
         # Ablakmenü (az app ikonjára koppintva): érintésre méretezett sorok
         ("menu.width.min", dp(240, ui_scale)),
         ("menu.width.max", dp(360, ui_scale)),

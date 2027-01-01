@@ -25,7 +25,6 @@ import ha_client  # noqa: E402
 import mpris  # noqa: E402
 import osk_proxy  # noqa: E402
 import test_settings_back  # noqa: E402
-import window_pairs  # noqa: E402
 from test_round5_threading import _load_class_methods  # noqa: E402
 
 try:
@@ -437,25 +436,6 @@ class HaListeners(unittest.TestCase):
 
 
 # ------------------------------------------------------------------ 10. takarékosság
-class Pairs(unittest.TestCase):
-    def test_the_file_is_read_only_when_it_changed(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "window-pairs.json")
-            self.assertEqual(window_pairs.load_pairs(path), [])
-            with mock.patch.object(window_pairs.json, "load", side_effect=json.load) as read:
-                window_pairs.save_pairs([{"id": "a", "left": {"app_id": "x"}}], path)
-                for _ in range(5):
-                    got = window_pairs.load_pairs(path)
-                self.assertEqual(read.call_count, 1)
-                got[0]["left"]["app_id"] = "elrontva"
-                self.assertEqual(window_pairs.load_pairs(path)[0]["left"]["app_id"], "x", "mindenki saját példányt kap")
-                window_pairs.save_pairs([{"id": "b"}], path)
-                self.assertEqual([p["id"] for p in window_pairs.load_pairs(path)], ["b"])
-                self.assertEqual(read.call_count, 2)
-            os.remove(path)
-            self.assertEqual(window_pairs.load_pairs(path), [])
-
-
 class IconStores(unittest.TestCase):
     def test_textures_have_a_limit(self):
         with _fake_gtk.loaded("ds") as (_loop, mods):

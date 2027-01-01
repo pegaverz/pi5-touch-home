@@ -82,7 +82,7 @@ class GeometryTest(unittest.TestCase):
         whole, card = (1280.0, 664.0), (200.0, 60.0, 870.0, 451.3)
         src = (0.0, 0.0, *whole)
         show = sf.content(src, head=44)
-        part = sf.Part(src, sf.placed(src, whole, card), (40.0, 250.0, 464.0, 261.0), show)
+        part = sf.Part(src, card, (40.0, 250.0, 464.0, 261.0), show)
         rect, region = part.at(0.0)
         for a, b in ((rect, card), (region, src)):
             for u, v in zip(a, b, strict=True):
@@ -91,12 +91,6 @@ class GeometryTest(unittest.TestCase):
         self.assertEqual(rect, part.goal)
         self.assertAlmostEqual(region[2] / region[3], 464 / 261, places=3)
         self.assertGreaterEqual(region[1], 44.0, "a fejléc a kártyán már nem látszik")
-
-    def test_halves_cover_the_picture(self):
-        whole, card = (1280.0, 664.0), (100.0, 50.0, 640.0, 332.0)
-        left, right = (sf.placed(r, whole, card) for r in ((0, 0, 632, 664), (648, 0, 632, 664)))
-        self.assertEqual(left[0], 100.0)
-        self.assertEqual(right[0] + right[2], 740.0)
 
     def test_keyboard_is_left_out(self):
         self.assertEqual(sf.content((0, 0, 1280, 664), 44, 0, 300), (0, 44, 1280, 320))

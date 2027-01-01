@@ -379,12 +379,9 @@ pth_widget_board = _optional_import("widget_board")
 pth_widget_tray = _optional_import("widget_tray")
 import apps_swipe as pth_apps_swipe  # noqa: E402
 import ask_layer as pth_ask_layer  # noqa: E402
-import splitter as pth_splitter  # noqa: E402
-import window_pairs as pth_window_pairs  # noqa: E402
 import window_thumbs as pth_window_thumbs  # noqa: E402
 if not os.environ.get("PTH_TEST"):
     pth_window_thumbs.clear_all()
-    pth_window_pairs.cleanup_on_launcher_start()
 _PERF_T_MOD_MS = (time.perf_counter() - _PERF_T_MOD0) * 1000.0
 pth_perf.install_subprocess_hook()
 pth_perf.mark("import_gi", _PERF_T_GI_MS)
@@ -2282,7 +2279,6 @@ class Launcher(Gtk.Application):
                 pth_display.sync_waybar_theme(
                     ds_theme, nav_align=align, reload_bar=True, ha=ha,
                     on_labwc=lambda: GLib.idle_add(self._labwc_theme_changed))
-                pth_splitter.recolor()
                 GLib.idle_add(lambda: (self._schedule_layout_check("waybar_sync", 350), False)[1])
 
             threading.Thread(target=_sync_wb, daemon=True).start()
@@ -3221,16 +3217,6 @@ class Launcher(Gtk.Application):
         if not is_restart:
             existing = pth_android_splash.find_existing_desktop_window(wins_now, spec)
             if existing is not None:
-                # Ha a futó/lerakott ablak egy ablakpár tagja, az EGÉSZ párt hozzuk vissza indítókép nélkül!
-                epair, _eside = pth_window_pairs.find_pair_for_window(pth_window_pairs.load_pairs(), existing)
-                if epair is not None:
-                    if hasattr(self, "nav") and self.nav is not None and source != "switcher":
-                        self.nav.restore_pair_with_cover(epair["id"], source=source)
-                    elif hasattr(self, "nav") and self.nav is not None:
-                        self.nav.commit_home_underneath(reason="pair_focus_existing")
-                    if callable(on_done):
-                        on_done(True, "")
-                    return
                 # Már futó Linux/böngésző/webapp ablak: azonnali előhozás indítókép nélkül!
                 if hasattr(self, "nav") and self.nav is not None and source != "switcher":
                     self.nav.cancel_reopening()
@@ -3241,7 +3227,8 @@ class Launcher(Gtk.Application):
                         self.nav.wait_left()
                     pth_toplevels.activate_window(existing)
                 live = getattr(self, "live_home", None)
-                grown = bool(live is not None and (origin is not None or source in ("home", "bar") and btn is not None)
+                # Ami egy kis vagy félre tett ablak mellett már látszik, az csak előre jön, kinyíló mozgás nélkül
+                grown = bool(live is not None and not pth_toplevels.is_seen(wins_now, existing) and (origin is not None or source in ("home", "bar") and btn is not None)
                              and live.open(existing, "", lambda: threading.Thread(target=_raise, daemon=True).start(), origin=origin))
                 if not grown and not os.environ.get("PTH_TEST"):
                     pth_toplevels.activate_window(existing)
@@ -3952,32 +3939,6 @@ class Launcher(Gtk.Application):
         self._pace()
         if getattr(self, "announce", None) is not None:
             self.announce.sync_position()          # teljes képernyőn a felirat a kijelző aljáig ér
-        if not initial and not os.environ.get("PTH_TEST"):
-            try:
-                rec = pth_window_pairs.reconcile_with_windows(wins)
-                live = self.live_home
-                if live is not None and len(rec["survivors"]) == 1 and not rec["dissolved"][0].get("minimized"):
-                    live.scenes.alone(rec["survivors"][0], rec["dissolved"][0])
-                elif rec["dissolved"] or rec["survivors"]:
-                    dissolved_ids = tuple(str(p.get("id") or "") for p in rec["dissolved"] if p.get("id"))
-                    dissolved_fg = any(not p.get("minimized") for p in rec["dissolved"])
-                    def _handle_survivors(survs=tuple(rec["survivors"]), d_ids=dissolved_ids, focus_surv=dissolved_fg):
-                        for did in d_ids:
-                            pth_window_pairs.request_splitter_detach(wait_s=0.3, pair_id=did)
-                        for sref in survs:
-                            pth_toplevels.set_window_maximized(sref, on=True)
-                            if focus_surv:
-                                pth_toplevels.activate_window(sref)
-                    threading.Thread(target=_handle_survivors, daemon=True).start()
-                if rec["restore_from_fs"]:
-                    for pr in rec["restore_from_fs"]:
-                        pid = pr["id"]
-                        threading.Thread(
-                            target=lambda p_id=pid: pth_window_pairs.restore_pair(p_id, wait_ready=False),
-                            daemon=True,
-                        ).start()
-            except Exception as e:
-                pth_event_log.log_event("win", "pair_reconcile_err", "launcher", ok=False, err=str(e))
         if getattr(self, "nav", None) is not None:
             self.nav.on_windows_changed(wins)
         if getattr(self, "android_header", None) is not None:

@@ -18,7 +18,6 @@ import app_switcher
 import ask_layer
 import design
 import event_log
-import osk_proxy
 
 needs_bash = unittest.skipUnless(_helpers.find_bash(), "nincs használható bash")
 
@@ -256,32 +255,6 @@ class TestAskLayer(unittest.TestCase):
         self.supported = False
         self.assertFalse(self.layer.show("x"))
         self.assertFalse(self.layer.keep_on_top())
-
-
-class TestOskNoAnimation(unittest.TestCase):
-    """6. pont: kikapcsolt animációnál is visszakapja az ablak a teljes méretét."""
-
-    def test_window_restored_without_animations(self):
-        sent = []
-        top = mock.Mock()
-        top.list_windows.return_value = [{"app_id": "chromium", "active": True, "minimized": False,
-                                          "fullscreen": False, "maximized": False}]
-        top.query_toplevel_size.return_value = (1280, 280)
-        s = osk_proxy.SqueekboardProxySession(mock.Mock(), mock.Mock(), mock.Mock())
-        s.state, s.last_frame, s.kb_h, s.active_ls_id = "OPEN", (1280, 304, 5120, 0, b""), 304, 40
-        top.set_window_maximized.side_effect = lambda w: sent.append(w["app_id"])
-        s.avoider.shrunk_app_id, s.avoider.orig_w, s.avoider.orig_h = "chromium", 1280, 620
-        pkt = osk_proxy.wl_msg(40, osk_proxy.LAYER_SURFACE_DESTROY)
-        with mock.patch.object(osk_proxy, "pth_toplevels", top), \
-             mock.patch.object(osk_proxy, "splitter_running", return_value=False), \
-             mock.patch.object(osk_proxy, "animations_enabled", return_value=False), \
-             mock.patch.object(osk_proxy, "_recv_wl", return_value=(pkt, [])), \
-             mock.patch.object(osk_proxy, "_send_wl"):
-            s.handle_client()
-            self.assertEqual(s.state, "IDLE")
-            self.assertTrue(s.avoider.restore_done_ev.wait(2.0))
-        self.assertIn("chromium", sent)
-        self.assertIsNone(s.avoider.shrunk_app_id)
 
 
 class TestSwitcherMemory(unittest.TestCase):

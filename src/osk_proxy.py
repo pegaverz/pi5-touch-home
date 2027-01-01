@@ -11,6 +11,7 @@ Feladatai:
   3. Normál Linux / Chromium / PWA ablakoknál (amelyeknél a belső tartalom alul
      takarásba kerülhet) az animáció takarásában méretezi át és állítja vissza az
      ablakot (W-C-A-k / W-C-A-j), így sem fekete, sem fehér villanás nem látszik.
+     A félre vagy negyedbe tett ablak a saját oldalán megy föl, és a helyére tér vissza.
      A Launcher és a Waydroid (hwcomposer) mérete érintetlen marad.
 """
 import array
@@ -67,10 +68,8 @@ AVOID_RESTORE_MIN_S = 0.14
 FOCUS_LOST_RESTORE_S = 0.06
 # Ha a billentyűzet a fókuszvesztés után mégis kint marad (kézzel nyitották), az ablak visszakerül fölé
 FOCUS_LOST_KEEP_S = 0.6
-# Az árnyékos (saját keretű) Chromium-ablak lekicsinyítve 32 px-szel szélesebbnek látszik
-CSD_SHADOW_TOL = 160
 # Az elrejtő gomb után ennyi ideig a billentyűzet helye még elnyeli az érintést: az ujj második,
-# akaratlan koppintása különben az alatta lévő ablakot tenné aktívvá (osztott nézetben a másikat)
+# akaratlan koppintása különben az alatta lévő ablakot tenné aktívvá (két ablaknál a másikat)
 HIDE_GUARD_S = 0.4
 TOGGLE_GUARD_S = 0.5     # a sáv X-ének dupla koppintása: a második érintés ne nyissa újra
 OPEN_PENDING_S = 1.0     # kézi nyitás után legfeljebb eddig várunk a megjelenésre, közben zárható
@@ -407,10 +406,11 @@ def osk_state_path():
     return os.path.join(_rt_dir(), "osk-state.json")
 
 
-def write_osk_state(shown, kb_h=0, is_open=None, closed_at=0.0):
+def write_osk_state(shown, kb_h=0, is_open=None, closed_at=0.0, lifted=""):
     """Atomikusan kiírja, hogy a billentyűzet TÉNYLEG látható-e a képernyőn (koordináta nélkül).
 
-    is_open, closed_at: a sáv gombjainak és a Vissza gombnak (lásd BarState)."""
+    is_open, closed_at: a sáv gombjainak és a Vissza gombnak (lásd BarState). lifted: annak a teljes méretű ablaknak az
+    azonosítója, amely most a billentyűzet fölé húzódva kisebb."""
     try:
         d = _rt_dir()
         os.makedirs(d, mode=0o700, exist_ok=True)
@@ -419,7 +419,7 @@ def write_osk_state(shown, kb_h=0, is_open=None, closed_at=0.0):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"shown": bool(shown), "kb_h": max(0, int(kb_h or 0)), "pid": os.getpid(),
                        "open": bool(shown if is_open is None else is_open),
-                       "closed_at": float(closed_at)}, f)
+                       "closed_at": float(closed_at), "lifted": str(lifted or "")}, f)
         os.chmod(tmp, 0o600)
         os.replace(tmp, p)
         return True
@@ -439,6 +439,17 @@ def read_osk_shown_state():
         return bool(data.get("shown", False))
     except (OSError, ValueError, TypeError):
         return None
+
+
+def read_osk_lifted():
+    """A billentyűzet fölé húzódott, valójában teljes méretű ablak azonosítója, vagy üres."""
+    if not read_osk_shown_state():
+        return ""
+    try:
+        with open(osk_state_path(), encoding="utf-8") as f:
+            return str(json.load(f).get("lifted") or "")
+    except (OSError, ValueError, TypeError, AttributeError):
+        return ""
 
 
 def read_osk_height():
@@ -686,7 +697,7 @@ class OskTapGate:
         if wk == self.active_win_key:
             return "noop"
         t = time.monotonic() if now is None else float(now)
-        # Osztott nézet: a másik ablakba tett érintés már az ablakváltás alatt is tart!
+        # Egymás mellett álló ablakok: a másikba tett érintés már az ablakváltás alatt is tart!
         # Csempe/Appváltó indításkor a felengedés megelőzi az ablakváltást (_touch_active=False).
         self._allow_active_touch = bool(self._touch_active)
         self._touch_field_confirmed = False
@@ -1020,7 +1031,8 @@ def visible_slide_height(kb_h, progress, opening=True):
 
 
 def should_avoid_window(win):
-    """Eldönti egy aktív toplevel ablakról, hogy az OSK-hoz át kell-e méretezni.
+    """Eldönti egy aktív toplevel ablakról, hogy az OSK-hoz át kell-e méretezni. Azt, hogy a nem teljes méretű ablak félre
+    vagy negyedbe van-e téve, csak a labwc tudja: a szabad kis ablakot a parancsa (display.py) a helyén hagyja.
 
     A Launchert és a Waydroidot sosem méretezzük át (a Launcher maga gördül, a Waydroid
     hwcomposer pedig ~450 ms fekete villanást és 220dp-s sávosodást okoz átméretezéskor).
@@ -1030,38 +1042,11 @@ def should_avoid_window(win):
     aid = str(win.get("app_id") or "")
     if not aid or win.get("minimized") or win.get("fullscreen"):
         return False
-    if "pi5touchhome.Launcher" in aid or "pi5touchhome.Splitter" in aid:
+    if "pi5touchhome.Launcher" in aid:
         return False
     if pth_toplevels is not None and pth_toplevels.is_android_app_id(aid):
         return False
-    if aid.lower().startswith("waydroid"):
-        return False
-    return bool(win.get("maximized"))
-
-
-def splitter_running():
-    """Igaz, ha az osztó (splitter.py) fut: akkor ő helyezi el az ablakokat, az OSK nem méretez."""
-    try:
-        import splitter as pth_splitter
-        return bool(pth_splitter.is_running())
-    except Exception:
-        return False
-
-
-def still_shrunk(cur_size, orig_size, tol=8, min_drop=40):
-    """Igaz, ha az ablak még abban az OSK-zsugorított állapotban van, amibe mi tettük:
-    a szélessége a régi (a W-C-A-k teljes szélességet tart; a saját keretű ablak árnyéka
-    hozzáadódhat), a magassága érezhetően kisebb.
-
-    Ha közben más méretezte át (osztó: fél szélesség, felhasználó: maximalizálás vagy
-    húzás), a visszaállítás (W-C-A-j = Maximize) már ártana, ezért elmarad."""
-    if not cur_size or not orig_size:
-        return False
-    cw, ch = int(cur_size[0]), int(cur_size[1])
-    ow, oh = int(orig_size[0]), int(orig_size[1])
-    if ow <= 0 or oh <= 0:
-        return False
-    return -tol <= cw - ow <= CSD_SHADOW_TOL and ch <= oh - min_drop
+    return not aid.lower().startswith("waydroid")
 
 
 def same_size(a, b, tol=8):
@@ -1494,17 +1479,19 @@ class AnimClient:
 
 
 class WindowAvoider:
-    """Chromium/PWA ablakok villanásmentes átméretezése a billentyűzet fölé."""
+    """Az aktív Linux-ablak villanásmentes átméretezése a billentyűzet fölé, és vissza a helyére.
+
+    A két parancsot a display.py írja az rc.xml-be. KEY_UP az aktív ablakra hat, és a régiójával megjegyzi, honnan jött;
+    KEY_DOWN minden így elmozdított ablakot visszatesz, a lerakottat és a hátul lévőt is, mást nem bánt (amit a gazda közben
+    átméretezett, az már nincs a régióban). Ezért bármelyiket kétszer küldeni sem árt."""
+
+    KEY_UP, KEY_DOWN = "k", "j"
 
     def __init__(self):
-        self.shrunk_app_id = None
-        self.orig_h = 0
-        self.orig_w = 0
-        # Az ablak azonosítója (azonos appból több is lehet) és a méret, amire a kicsinyítés után
-        # beállt: van app (Számológép), amelyik nem fér a billentyűzet fölé, de vissza kell állítani
-        self.shrunk_ident = ""
-        self.shrunk_size = None
-        self.shrunk_at = 0.0
+        self.ident = ""             # az elmozdított ablak; üres: nincs ilyen
+        self.app_id = ""
+        self.orig = None            # a mérete előtte
+        self.full = False           # teljes méretű volt-e
         self.restore_started_at = 0.0
         self.restore_done_ev = threading.Event()
         self._restore_cancel = threading.Event()
@@ -1512,26 +1499,21 @@ class WindowAvoider:
         self._gen = 0
         self._open_cancel = threading.Event()
 
-    def _run_wtype_key(self, key):
-        try:
-            subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
-                ["wtype", "-M", "logo", "-M", "ctrl", "-M", "alt", "-s", "20", "-k", key,
-                 "-s", "20", "-m", "alt", "-m", "ctrl", "-m", "logo"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0,
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass
+    def lifted_full(self):
+        """A most kisebb, de valójában teljes méretű ablak azonosítója (`write_osk_state`)."""
+        with self._lock:
+            return self.ident if self.full else ""
 
-    def _find(self, wins, aid):
-        return next((w for w in wins if w.get("app_id") == aid
-                     and (not self.shrunk_ident or w.get("identifier") == self.shrunk_ident)), None)
+    @staticmethod
+    def _find(wins, ident, aid):
+        return next((w for w in wins if w.get("app_id") == aid and str(w.get("identifier") or "") == ident), None)
 
-    def _size(self, aid, timeout):
-        kw = {"identifier": self.shrunk_ident} if self.shrunk_ident else {}
-        return pth_toplevels.query_toplevel_size(app_id=aid, timeout=timeout, **kw)
+    @staticmethod
+    def _size(ident, aid, timeout):
+        return pth_toplevels.query_toplevel_size(app_id=aid, timeout=timeout, **({"identifier": ident} if ident else {}))
 
-    def _is_ours(self, cur, orig):
-        return still_shrunk(cur, orig) or same_size(cur, self.shrunk_size)
+    def _forget(self):
+        self.ident, self.app_id, self.orig, self.full = "", "", None, False
 
     def cancel_open(self):
         """Érvényteleníti a még futó nyitási / 90 ms-os újrapróbálkozó szálat."""
@@ -1548,7 +1530,7 @@ class WindowAvoider:
             self._open_cancel.set()
             cancel_ev = threading.Event()
             self._open_cancel = cancel_ev
-            # Még futó visszaállítás (a fókusz mégis visszajött): ne nyomjon több „Maximize”-t
+            # Még futó visszaállítás (a fókusz mégis visszajött): ne nyomjon többet
             self._restore_cancel.set()
             prev_restore = None if self.restore_ready() else self.restore_done_ev
 
@@ -1556,124 +1538,67 @@ class WindowAvoider:
             if prev_restore is not None:
                 prev_restore.wait(AVOID_RESTORE_TIMEOUT_S)
             try:
-                wins = pth_toplevels.list_windows()
-                act = pth_toplevels.active_window(wins)
-            except Exception:
+                act = pth_toplevels.active_window(pth_toplevels.list_windows())
+                if not should_avoid_window(act):
+                    return
+                aid, ident = act["app_id"], str(act.get("identifier") or "")
+                size = self._size(ident, aid, 0.3)
+            except OSError:
                 return
-            if not should_avoid_window(act) or splitter_running():
-                return
-            aid = act["app_id"]
-            ident = str(act.get("identifier") or "")
-            sz = None
-            try:
-                sz = pth_toplevels.query_toplevel_size(
-                    app_id=aid, timeout=0.3, **({"identifier": ident} if ident else {}))
-            except Exception:  # noqa: S110  # opcionális méretlekérdezés elkerüléshez
-                pass
-            orig_h = int(sz[1]) if sz else 0
             with self._lock:
                 if self._gen != gen or cancel_ev.is_set():
                     return
-                self.shrunk_app_id = aid
-                self.shrunk_ident = ident
-                self.shrunk_size = None
-                self.orig_h = orig_h
-                self.orig_w = int(sz[0]) if sz else 0
-                self.shrunk_at = time.monotonic()
-            self._run_wtype_key("k")
-            # Ellenőrzés nagy terhelés esetére (ha a labwc eldobta a virtuális billentyűt);
+                self.ident, self.app_id, self.orig, self.full = ident, aid, size, bool(act.get("maximized"))
+            # Nagy terhelésnél a labwc eldobhatja a virtuális billentyűt: ha nem történt semmi, még egyszer.
             # start_restore / cancel_open azonnal megszakítja a 90 ms-os várakozást.
-            if cancel_ev.wait(0.09):
-                return
-            try:
-                act2 = pth_toplevels.active_window(pth_toplevels.list_windows())
-                if not act2 or self._find([act2], aid) is None:
+            for _try in range(2):
+                pth_toplevels.press_key(self.KEY_UP, sleep_ms=20)
+                if cancel_ev.wait(0.09):
                     return
-                sz2 = self._size(aid, 0.15)
-                if sz2 and sz2[1] >= max(350, (orig_h or 620) - 40):
-                    with self._lock:
-                        if self._gen != gen or cancel_ev.is_set() or self.shrunk_app_id != aid:
-                            return
-                    self._run_wtype_key("k")
-                    if cancel_ev.wait(0.09):
-                        return
-                    sz2 = self._size(aid, 0.15)
-                with self._lock:
-                    if self._gen == gen and self.shrunk_app_id == aid:
-                        self.shrunk_size = sz2
-            except Exception:  # noqa: S110  # opcionális késleltetett OSK-méretezési javítás
-                pass
+                now = self._size(ident, aid, 0.15)
+                if size and now and not same_size(now, size, tol=2):
+                    return
+            with self._lock:
+                if self._gen == gen and size and now and not self.full:
+                    self._forget()          # szabadon álló kis ablak: a helyén maradt, nincs mit visszatenni
         threading.Thread(target=work, daemon=True).start()
 
     def start_restore(self):
-        """Visszaállítja az átméretezett ablakot, akkor is, ha közben lerakták vagy más lett az aktív.
-
-        Az ablakot az azonosítója alapján méretezi: egy billentyűparancs az épp aktívra hatna, és a
-        Kezdőlapra lépéskor elveszne. True: a látható ablak visszanövésére várunk (a billentyűzet
-        addig takarásban marad).
-        """
+        """Visszateszi az elmozdított ablakot, akkor is, ha közben lerakták vagy más lett az aktív. Igaz: a látható ablak
+        visszanövésére várunk (a billentyűzet addig takarásban marad)."""
         with self._lock:
             self._gen += 1
             self._open_cancel.set()
-            aid = self.shrunk_app_id
-            orig_h = self.orig_h
-            orig_w = self.orig_w
+            ident, aid, orig = self.ident, self.app_id, self.orig
+            self._forget()
         if not aid or pth_toplevels is None:
             return False
-        if splitter_running():
-            # Az osztó közben átvette az ablakok elhelyezését: a Maximize szétverné az osztást
-            with self._lock:
-                self.shrunk_app_id = None
-                self.orig_h = self.orig_w = 0
-            return False
         try:
-            wins = pth_toplevels.list_windows()
-        except Exception:
+            w = self._find(pth_toplevels.list_windows(), ident, aid)
+        except OSError:
             return False
-        w = self._find(wins, aid)
-        if not w or w.get("maximized") or w.get("fullscreen"):
-            with self._lock:
-                self.shrunk_app_id = None
-                self.orig_h = self.orig_w = 0
+        if not w or w.get("maximized"):
             return False
-        front = bool(w.get("active")) and not w.get("minimized")
+        front = bool(w.get("active")) and not w.get("minimized") and not w.get("fullscreen")
         with self._lock:
-            self.shrunk_app_id = None
-            self.orig_h = self.orig_w = 0
             self.restore_started_at = time.monotonic()
             done_ev = self.restore_done_ev = threading.Event()
             stop_ev = self._restore_cancel = threading.Event()
 
         def watch():
-            # Csak ha még a mi zsugorított méretünkön áll (közben senki más nem méretezte át)
-            try:
-                cur = self._size(aid, 0.08)
-            except Exception:
-                cur = None
-            if cur is not None and orig_w > 0 and not self._is_ours(cur, (orig_w, orig_h)):
-                done_ev.set()
-                return
-            pth_toplevels.set_window_maximized(w)
+            pth_toplevels.press_key(self.KEY_DOWN, sleep_ms=5)
             if not front:
                 done_ev.set()       # a lerakott ablak csak előhozáskor rajzolja újra magát
                 return
-            retried = False
-            deadline = time.monotonic() + AVOID_RESTORE_TIMEOUT_S
-            while time.monotonic() < deadline and not stop_ev.is_set():
-                if time.monotonic() - self.restore_started_at >= AVOID_RESTORE_MIN_S:
-                    try:
-                        sz = self._size(aid, 0.06)
-                        if sz and sz[1] >= max(360, orig_h - 16):
-                            break
-                        if not retried and not stop_ev.is_set() and (time.monotonic() - self.restore_started_at) >= 0.14:
-                            retried = True
-                            pth_toplevels.set_window_maximized(w)
-                            now_w = self._find(pth_toplevels.list_windows(), aid)
-                            if now_w is None or now_w.get("minimized"):
-                                break
-                    except Exception:  # noqa: S110  # visszaállítás-figyelő ciklus legjobb erőfeszítéssel
-                        pass
-                time.sleep(0.025)
+            deadline, retried = self.restore_started_at + AVOID_RESTORE_TIMEOUT_S, False
+            while time.monotonic() < deadline and not stop_ev.wait(0.025):
+                if time.monotonic() - self.restore_started_at < AVOID_RESTORE_MIN_S:
+                    continue
+                if same_size(self._size(ident, aid, 0.06), orig, tol=16):
+                    break
+                if not retried:
+                    retried = True
+                    pth_toplevels.press_key(self.KEY_DOWN, sleep_ms=5)
             done_ev.set()
 
         threading.Thread(target=watch, daemon=True).start()
@@ -2777,11 +2702,12 @@ def run_proxy():
         shown = any(s.state in SHOWN_STATES for s in sessions)
         kb_h = max((s.kb_h for s in sessions if s.state in SHOWN_STATES), default=0)
         bar_changed = bar.update(_is_shown(), time.monotonic())
-        key = (shown, kb_h if shown else 0)
+        lifted = avoider.lifted_full()
+        key = (shown, kb_h if shown else 0, lifted)
         if key != last_shown_state or bar_changed:
             first = last_shown_state is None
             last_shown_state = key
-            write_osk_state(shown, kb_h if shown else 0, is_open=bar.open, closed_at=bar.closed_at)
+            write_osk_state(shown, kb_h if shown else 0, is_open=bar.open, closed_at=bar.closed_at, lifted=lifted)
             if bar_changed or first:
                 bar_touch.tell_bar(bar.open)
                 _notify_bar()

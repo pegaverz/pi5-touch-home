@@ -927,7 +927,7 @@ def _runtime_state_lock(home_dir=None, timeout_s=_RUNTIME_LOCK_TIMEOUT_S):
 def _set_runtime_state_unlocked(pkg, mode, width=None, height=None, home_dir=None, open_packages=None):
     p = _runtime_state_path(home_dir)
     norm_mode = str(mode or "landscape")
-    if norm_mode not in ("landscape", "portrait", "split_left", "split_right"):
+    if norm_mode not in ("landscape", "portrait"):
         norm_mode = "landscape"
     prev = get_runtime_state(home_dir)
     data = {"package": str(pkg or ""), "mode": norm_mode}
@@ -1105,19 +1105,6 @@ def _labwc_keys_safe(wait_s=0.0, active_fn=None, windows_fn=None):
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.05)
-
-
-def _stop_splitter():
-    if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
-        return
-    # Előbb a grace-időbélyeg: az osztó leállása és az új mód beállítása közti résben a
-    # fswatch geometria-helyreállítása különben a régi split méretre húzná vissza az ablakot
-    touch_runtime_state()
-    try:
-        import splitter as pth_splitter
-        pth_splitter.stop_if_running(wait_s=0.5)
-    except Exception as e:
-        pth_event_log.log_event("android", "stop_splitter_err", "android", ok=False, err=str(e))
 
 
 def get_live_top_package(timeout=1.5):
@@ -1426,9 +1413,8 @@ def wait_app_visual_ready(
 
 
 def prepare_fullscreen_geometry(wait_s=0.4, app_id=None):
-    """Fix kijelzőméretű Android mellett nincs átméretezés – csak osztó-leállítás és állapotjelzés."""
+    """Fix kijelzőméretű Android mellett nincs átméretezés – csak állapotjelzés."""
     del wait_s, app_id
-    _stop_splitter()
     touch_runtime_state()
     return True
 

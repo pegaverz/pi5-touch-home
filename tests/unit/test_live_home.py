@@ -266,7 +266,7 @@ class NavigationTest(unittest.TestCase):
         ctl._capture_fg_thumb = lambda **kw: calls.append(("kép", kw["allow_screen"]))
         ctl._focus_launcher_window = lambda: calls.append("fókusz")
         with mock.patch.object(navigation.GLib, "idle_add", side_effect=lambda fn: (fn(), done.set())):
-            ctl._leave_under_live([], None, lambda: calls.append("takar"), lambda: calls.append("lerak"),
+            ctl._leave_under_live([], lambda: calls.append("takar"), lambda: calls.append("lerak"),
                                   lambda: calls.append("kész"))
             self.assertTrue(done.wait(3.0))
         self.assertEqual(calls, ["takar", ("kép", False), "helyén", "lerak", "fókusz", "kész"])
@@ -277,6 +277,7 @@ class NavigationTest(unittest.TestCase):
         for name, val in {"busy": False, "opening": False, "press": True, **live}.items():
             getattr(ctl.app.live_home, name).return_value = val
         ctl.app.android_splash.is_bare_loading.return_value = False
+        ctl.app._toplevel_monitor_wins = []
         ctl.go_home = mock.Mock()
         ctl._cancel_android_splash = mock.Mock(side_effect=InterruptedError("a régi kilépés"))
         return ctl

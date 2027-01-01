@@ -270,7 +270,6 @@ install -m 644 "$SRC/src/fs_transition.py" "$APP/fs_transition.py"
 install -m 644 "$SRC/src/app_exit.py" "$APP/app_exit.py"
 install -m 644 "$SRC/src/ask_layer.py" "$APP/ask_layer.py"
 install -m 644 "$SRC/src/window_thumbs.py" "$APP/window_thumbs.py"
-install -m 644 "$SRC/src/window_pairs.py" "$APP/window_pairs.py"
 install -m 644 "$SRC/src/apps_swipe.py" "$APP/apps_swipe.py"
 install -m 644 "$SRC/src/idle_watch.py" "$APP/idle_watch.py"
 install -m 644 "$SRC/src/photo_frame.py" "$APP/photo_frame.py"
@@ -322,7 +321,6 @@ install -m 644 "$SRC/src/fullscreen_edge.py" "$APP/fullscreen_edge.py"
 install -m 644 "$SRC/src/small_window.py" "$APP/small_window.py"
 install -m 644 "$SRC/src/window_motion.py" "$APP/window_motion.py"
 install -m 755 "$SRC/src/window-size.sh" "$APP/window-size.sh"
-install -m 755 "$SRC/src/splitter.py" "$APP/splitter.py"
 install -m 755 "$SRC/src/waybar_nav.py" "$APP/waybar_nav.py"
 install -m 644 "$SRC/src/app_switcher.py" "$APP/app_switcher.py"
 install -m 644 "$SRC/src/audio.py" "$APP/audio.py"
@@ -791,6 +789,15 @@ EOF
 # Régi close-visible.sh eltávolítása (v0.3-tól waybar_nav.py figyeli a Wayland topleveleket)
 rm -f "$APP/close-visible.sh"
 
+# A régi osztott nézet eltávolítása (v0.7.1-től a labwc szélre pattintása): a futó osztó, a programja és az állapota
+pkill -u "$U" -f "^[^ ]*python3? $APP/splitter[.]py" 2>/dev/null || true
+rm -f "$APP/splitter.py" "$APP/window_pairs.py" "$APP/icons/win_half.svg"
+OLD_SPLIT_RT="/run/user/$(id -u "$U")/pi5-touch-home"
+as_user rm -f -- "$OLD_SPLIT_RT/window-pairs.json" "$OLD_SPLIT_RT/window-pairs.json.lock" "$OLD_SPLIT_RT/split-halves.json" \
+    "$OLD_SPLIT_RT/splitter.pid" "$OLD_SPLIT_RT/splitter.req" "$OLD_SPLIT_RT/splitter.placed" \
+    "$OLD_SPLIT_RT/splitter.ready" "$OLD_SPLIT_RT/splitter.pair" "$H/.cache/pi5-touch-home/splitter.log" \
+    "$H/.cache/pi5-touch-home/splitter.log.1" 2>/dev/null || true
+
 # Kézmozdulatok (lisgd az érintőképernyőn)
 put_file "$APP/gestures.sh" 755 <<'EOF'
 #!/bin/bash
@@ -875,6 +882,11 @@ window.inactive.label.text.color: #a0a6ac
 window.active.button.unpressed.image.color: #f2f4f5
 window.inactive.button.unpressed.image.color: #a0a6ac
 window.button.hover.bg.color: #00000000
+snapping.overlay.edge.bg.enabled: yes
+snapping.overlay.edge.bg.color: #f2f4f54d
+snapping.overlay.edge.border.enabled: yes
+snapping.overlay.edge.border.width: 3
+snapping.overlay.edge.border.color: #f2f4f5,#111416
 EOF
 
 # Ablakmenü: az ablak ikonjára koppintva (a fejléc bal szélén)
@@ -882,7 +894,6 @@ put_file "$APP/labwc/menu.xml" 644 <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <openbox_menu>
   <menu id="pth-window" label="Ablak">
-    <item label="Osztott nézet (két ablak)"><action name="Execute" command="/opt/pi5-touch-home/window-size.sh split" /></item>
     <item label="Bal oldali félre"><action name="Execute" command="/opt/pi5-touch-home/window-size.sh half left" /></item>
     <item label="Jobb oldali félre"><action name="Execute" command="/opt/pi5-touch-home/window-size.sh half right" /></item>
     <item label="Teljes méret">
@@ -915,9 +926,9 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
     <font place="InactiveWindow"><name>Inter Variable</name><size>17</size><weight>semibold</weight></font>
     <font place="MenuItem"><name>Inter Variable</name><size>17</size></font>
     <!-- Fejléc (design.py WM_LAYOUT): bal: app ikon + cím; jobb: teljes képernyő (shade),
-         félképernyő (desk), teljes méret, kicsinyítés, üres rés (menu), bezárás -->
+         teljes méret, kicsinyítés, üres rés (menu), bezárás -->
     <titlebar>
-      <layout>icon:shade,desk,max,iconify,menu,close</layout>
+      <layout>icon:shade,max,iconify,menu,close</layout>
       <showTitle>yes</showTitle>
     </titlebar>
     <maximizedDecoration>titlebar</maximizedDecoration>
@@ -938,9 +949,11 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
     <minimumArea>36</minimumArea>
   </resize>
 
+  <!-- A fejlécénél szélre húzott ablak: bal és jobb szél = fél, sarok = negyed, felső szél = teljes méret. A `range`
+       ilyen írásmódja a labwc 0.9.3-tól él. Az alsó szélt a labwc nem tudja külön kikapcsolni (az alsó felet adja) -->
   <snapping>
     <range inner="36" outer="36" />
-    <cornerRange>0</cornerRange>
+    <cornerRange>96</cornerRange>
     <overlay>
       <enabled>yes</enabled>
       <delay inner="150" outer="150" />
@@ -950,16 +963,15 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
   </snapping>
 
   <!-- A régióba tett ablak mérete nem írja felül a tárolt kisebb méretét (small_window.py). pth-small: a kisebb méret;
-       pth-osk: a billentyűzet fölött (a magasságát a display.py írja be); a többi az osztott nézet helye -->
+       pth-osk: a teljes méretű, a többi a félre vagy alsó negyedbe tett ablak helye a billentyűzet fölött (a magasságukat a
+       display.py írja be, a neve mondja meg, hova kerül vissza) -->
   <regions>
     <region name="pth-small" x="17%" y="17%" width="66%" height="66%" />
     <region name="pth-osk" x="0%" y="0%" width="100%" height="50%" />
-    <region name="pth-left-30" x="0%" y="0%" width="30%" height="100%" />
-    <region name="pth-left-50" x="0%" y="0%" width="50%" height="100%" />
-    <region name="pth-left-70" x="0%" y="0%" width="70%" height="100%" />
-    <region name="pth-right-30" x="30%" y="0%" width="70%" height="100%" />
-    <region name="pth-right-50" x="50%" y="0%" width="50%" height="100%" />
-    <region name="pth-right-70" x="70%" y="0%" width="30%" height="100%" />
+    <region name="pth-osk-left" x="0%" y="0%" width="50%" height="50%" />
+    <region name="pth-osk-right" x="50%" y="0%" width="50%" height="50%" />
+    <region name="pth-osk-down-left" x="0%" y="0%" width="50%" height="50%" />
+    <region name="pth-osk-down-right" x="50%" y="0%" width="50%" height="50%" />
   </regions>
 
   <keyboard>
@@ -978,7 +990,8 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
     <keybind key="W-BackSpace" overrideInhibition="yes">
       <action name="Execute" command="python3 /opt/pi5-touch-home/nav.py back --from-keybind" />
     </keybind>
-    <!-- Rejtett parancsok (small_window.py): régióból a saját kisebb méretre, az alap kisebb méret, és középre -->
+    <!-- Rejtett parancsok (small_window.py): régióból a saját kisebb méretre, az alap kisebb méret, és középre. Az
+         utóbbi kettő a félre tett ablakhoz nem nyúl -->
     <keybind key="W-C-A-u" overrideInhibition="yes">
       <action name="If">
         <query identifier="io.pi5touchhome.*" />
@@ -991,21 +1004,38 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
       <action name="If">
         <query identifier="io.pi5touchhome.*" />
         <query identifier="waydroid*" />
+        <query tiled="any" />
         <else>
           <action name="SnapToRegion" region="pth-small" />
           <action name="ResizeRelative" left="0" right="0" top="0" bottom="0" />
         </else>
       </action>
     </keybind>
+    <!-- Az ablakmenü bal / jobb oldali fele, ugyanaz, mint a szélre húzás -->
+    <keybind key="W-C-A-l" overrideInhibition="yes">
+      <action name="If">
+        <query identifier="io.pi5touchhome.*" />
+        <query identifier="waydroid*" />
+        <else><action name="SnapToEdge" direction="left" /></else>
+      </action>
+    </keybind>
+    <keybind key="W-C-A-r" overrideInhibition="yes">
+      <action name="If">
+        <query identifier="io.pi5touchhome.*" />
+        <query identifier="waydroid*" />
+        <else><action name="SnapToEdge" direction="right" /></else>
+      </action>
+    </keybind>
     <keybind key="W-C-A-c" overrideInhibition="yes">
       <action name="If">
         <query identifier="io.pi5touchhome.*" />
         <query identifier="waydroid*" />
+        <query tiled="any" />
         <else><action name="AutoPlace" policy="center" /></else>
       </action>
     </keybind>
     <!-- Az ablakok mozgásához (window_motion.py): a kisebb és a teljes méret váltása (az UnSnap a régióból is kivesz:
-         enélkül a félképernyős vagy a billentyűzet fölötti méret jönne vissza), és az aktív ablak helye. A láthatatlan
+         enélkül a billentyűzet fölötti méret jönne vissza), és az aktív ablak helye. A láthatatlan
          réteg a mutató belépéseiből olvassa ki az ablak két sarkát; közben a bal alsó képpontján mindig kilép belőle -->
     <keybind key="W-C-A-t" overrideInhibition="yes">
       <action name="If">
@@ -1058,13 +1088,13 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
   <mouse>
     <doubleClickTime>500</doubleClickTime>
     <default />
-    <!-- A teljes méretű ablak lehúzva a kisebb méretére vált. Osztott nézetben és a billentyűzet fölött (régióban) az
+    <!-- A teljes méretű és a félre tett ablak elhúzva a kisebb méretére vált. A billentyűzet fölött (régióban) az
          ablak a helyén marad. A képernyő felső széléről induló húzást a fullscreen_edge.py csíkja nyeli el -->
     <context name="Title">
       <mousebind button="Left" action="Drag">
         <action name="If">
           <query identifier="waydroid*" />
-          <query tiled_region="*" maximized="none" />
+          <query tiled_region="pth-osk*" maximized="none" />
           <then><action name="None" /></then>
           <else><action name="Move" /></else>
         </action>
@@ -1135,27 +1165,6 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
         </action>
       </mousebind>
     </context>
-    <!-- ▭ Osztott nézet (a „desk” gombhely): ez az ablak balra, a másik nyitott jobbra, köztük
-         húzható osztó (splitter.py; párbeszédablakon letiltva). -->
-    <context name="AllDesktops">
-      <mousebind button="Left" action="Click">
-        <action name="If">
-          <query type="dialog" />
-          <query identifier="xdg-desktop-portal*" />
-          <query identifier="org.freedesktop.impl.portal*" />
-          <query identifier="polkit*" />
-          <query identifier="org.gnome.polkit*" />
-          <query identifier="gcr-prompter" />
-          <query identifier="pinentry*" />
-          <query identifier="zenity" />
-          <query identifier="kdialog" />
-          <query identifier="lxqt-sudo" />
-          <query identifier="ssh-askpass*" />
-          <then><action name="None" /></then>
-          <else><action name="Execute" command="/opt/pi5-touch-home/window-size.sh split" /></else>
-        </action>
-      </mousebind>
-    </context>
     <!-- Üres rés a Bezárás előtt (a „menu” gombhely): szándékosan nem csinál semmit -->
     <context name="WindowMenu">
       <mousebind button="Left" action="Click"><action name="None" /></mousebind>
@@ -1216,19 +1225,12 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
       <action name="If">
         <query identifier="waydroid*" />
         <query identifier="io.pi5touchhome.Launcher" />
-        <query identifier="io.pi5touchhome.Splitter" />
         <else>
           <action name="SnapToRegion" region="pth-small" />
           <action name="ResizeRelative" left="0" right="0" top="0" bottom="0" />
           <action name="Maximize" />
         </else>
       </action>
-    </windowRule>
-    <!-- Az osztó (splitter.py): skipTaskbar nélkül, mert a labwc azt a foreign-toplevel
-         listából is kihagyná, és az osztó nem találná a saját ablakát. Mindig felül, mert a
-         két szomszéd ablak átméretező sávja (minimumArea) különben lefedné az érintést. -->
-    <windowRule identifier="io.pi5touchhome.Splitter" serverDecoration="no" skipWindowSwitcher="yes">
-      <action name="ToggleAlwaysOnTop" />
     </windowRule>
     <windowRule identifier="io.pi5touchhome.Launcher" title="Kezdőképernyő" serverDecoration="no"
                 skipTaskbar="yes" skipWindowSwitcher="yes" fixedPosition="yes">

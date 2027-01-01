@@ -27,6 +27,9 @@ STATE_MINIMIZED = 1
 STATE_ACTIVATED = 2
 STATE_FULLSCREEN = 3
 
+# A rejtett billentyűparancsok (rc.xml, display.py): logo + ctrl + alt + betű
+KEY_MODS = (["-M", "logo", "-M", "ctrl", "-M", "alt"], ["-m", "alt", "-m", "ctrl", "-m", "logo"])
+
 ROOT_HELPER = os.environ.get("PTH_ROOT_HELPER", "/opt/pi5-touch-home/pi5-touch-home-root")
 
 
@@ -34,7 +37,7 @@ def is_ignored_window(app_id, title=""):
     """Igaz, ha az ablak a saját Launcher / Appváltó (nem jelenik meg az ablaklistában)."""
     aid = str(app_id or "").strip().lower()
     ttl = str(title or "").strip()
-    if aid in (LAUNCHER_APP_ID.lower(), "io.pi5touchhome.splitter"):
+    if aid == LAUNCHER_APP_ID.lower():
         return True
     if not aid and ttl in IGNORED_TITLES:
         return True
@@ -97,6 +100,28 @@ def front_window(windows, last_key=None):
     if top is None:
         top = visible[0]
     return top, window_key(top)
+
+
+def fills_screen(win):
+    """Az egész helyet elfoglalja: teljes méretű, teljes képernyős vagy Android."""
+    return bool(win.get("maximized") or win.get("fullscreen") or is_android_app_id(win.get("app_id")))
+
+
+def seen_beside(windows, win):
+    """Az elöl lévő `win` mellett (vagy mögött) látszó többi ablak; üres, ha `win` az egész helyet elfoglalja."""
+    if not win or fills_screen(win):
+        return []
+    key = window_key(win)
+    return [w for w in windows or () if not w.get("minimized") and window_key(w) != key
+            and not is_ignored_window(w.get("app_id"), w.get("title"))]
+
+
+def is_seen(windows, win):
+    """Látszik-e `win`: ő van elöl, vagy az elöl lévő nem teljes méretű ablak mellett áll."""
+    front, key = front_window(windows)
+    if front is None or not win or win.get("minimized"):
+        return False
+    return window_key(win) == key or window_key(win) in [window_key(w) for w in seen_beside(windows, front)]
 
 
 def has_visible_app_window(windows):
@@ -1030,6 +1055,15 @@ def close_window(target):
         return False
     finally:
         cli.close_conn()
+
+
+def press_key(key, sleep_ms=12):
+    """Egy rejtett billentyűparancs a labwc-nek (`KEY_MODS` + `key`)."""
+    try:
+        subprocess.run(["wtype", "-s", str(max(5, int(sleep_ms))), *KEY_MODS[0], "-k", key, *KEY_MODS[1]],  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def active_window(windows):

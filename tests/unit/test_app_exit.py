@@ -246,7 +246,6 @@ class TestNavigationExitCoverWiring(unittest.TestCase):
         self.assertTrue(app_exit.should_show_exit_header(is_android=True, tex_w=512, tex_h=248))
         # Teljes képernyő és pár: soha fejléc
         self.assertFalse(app_exit.should_show_exit_header(is_android=True, full_cover=True, tex_w=512, tex_h=288))
-        self.assertFalse(app_exit.should_show_exit_header(is_android=False, is_pair=True, tex_w=512, tex_h=248))
         # Linux SSD (Chromium 1281x621 -> 512x248): kell a 44 dp fejléc!
         self.assertTrue(app_exit.should_show_exit_header(is_android=False, tex_w=512, tex_h=248, mon_w=1280, mon_h=720, dock_h=56, bar_h=44))
         # Linux CSD (Számológép 1280x664 -> 512x266): saját fejléc van a képen!

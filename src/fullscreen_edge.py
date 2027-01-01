@@ -84,7 +84,7 @@ def wanted_strips(windows, sw, sh, bar_h, dock_h, ime_top=0, own_osk=False, titl
         return {}
     if not pth_toplevels.is_android_app_id(front.get("app_id")):
         return {"title": title} if title and front.get("maximized") else {}
-    # Osztott nézetben Android-app nem lehet, ezért mindkét szél az övé
+    # Az Android-app mindig teljes méretű, ezért mindkét szél az övé
     return dict.fromkeys(SIDES, (w, bar_h, (ime_top if bar_h < ime_top < sh else sh - dock_h) - bar_h))
 
 
@@ -196,7 +196,7 @@ class FullscreenEdgeWatch:
             self._cli.snapshot(), geo.width, geo.height,
             pth_ds.dp(pth_design.SIZE["wm_bar"]), pth_ds.dp(pth_design.SIZE["wb_height"]),
             pth_fs.read_state()["ime_top"], own_osk=bool(getattr(self.app, "_osk_visible", False)),
-            title=(pth_ds.dp(TITLE_DP), m["pad_x"] + slot, m["pad_x"] + 6 * slot),
+            title=(pth_ds.dp(TITLE_DP), m["pad_x"] + slot, m["pad_x"] + 5 * slot),
         )
         self._over = None
         if self._mouse_mode():

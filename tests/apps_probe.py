@@ -5,7 +5,7 @@
 
 RÉSZ: kepek (minden állapotról egy kép), mozgas (nyitás, felhúzás és app indítása lelassítva, képenként), utak (nyitás, zárás,
 váltás a panelek közt, húzás, keresés), arnyek (az ikonok alja mindkét témában: fehér, színes, halvány, futó), indit (lerakott app nyitása a
-panelről, app fölött is), par (osztott nézet a panel alatt), kockak (idő az első képkockáig és a képkockák köze nyitáskor, húzáskor és
+panelről, app fölött is), felre (félre tett ablak a panel alatt), kockak (idő az első képkockáig és a képkockák köze nyitáskor, húzáskor és
 görgetéskor). Az appok a gép appjai és kitaláltak."""
 import argparse
 import os
@@ -326,29 +326,31 @@ def indit(r):
             time.sleep(1)
 
 
-def par(r):
-    """Osztott nézet a panel alatt: nyitás és zárás után a pár a helyén; a panelről indított harmadik app alatt együtt marad."""
+def felre(r):
+    """Félre tett ablak egy teljes méretű előtt, a panel alatt: nyitás és zárás után a helyükön vannak."""
     r.st.spawn("masik", [sys.executable, os.path.join(HERE, "wm_demo_win.py"), "pth-demo", "Másik ablak", "linux", "light"])
     wait_for(lambda: r.front().get("app_id") == "pth-demo", 6)
     r.app_up()
-    r.st.spawn("splitter", [sys.executable, os.path.join(r.st.src, "splitter.py"), "split"])
-    time.sleep(3.5)
-    widths = lambda: r.st.field("st['win'].get_width()")  # noqa: E731
+    r.T.activate_window(next(w for w in r.T.list_windows() if w.get("app_id") == "pth-demo"))
+    time.sleep(0.5)
+    r.ui("app.live_home.scenes.command('half right')")
+    time.sleep(1.5)
+    widths = lambda: r.T.query_toplevel_size(app_id="pth-demo", timeout=1.0)[0]  # noqa: E731
     half = widths()
-    check(abs(half - stage.W / 2) < 40, f"osztott nézet áll: {half}")
+    check(abs(half - stage.W / 2) < 40, f"a másik ablak a jobb félen, mögötte a mező appja: {half}")
     r.bar("apps")
-    check(r.until(True), "a panel a pár fölött nyílik")
-    r.shot("par", 0.3)
-    check(widths() == half, "a pár közben nem mozdul")
+    check(r.until(True), "a panel a két ablak fölött nyílik")
+    r.shot("felre", 0.3)
+    check(widths() == half, "közben nem mozdulnak")
     r.bar("back")
-    check(r.until(False) and widths() == half, "Vissza csak a panelt zárja, a pár a helyén")
+    check(r.until(False) and widths() == half, "Vissza csak a panelt zárja, az ablakok a helyükön")
     r.bar("apps")
     r.until(True)
     r.bar("home")
-    check(r.until(False) and wait_for(lambda: not r.ui("app.app_in_front()"), 4), "Kezdőlap: a panel zárul, a pár lekerül")
+    check(r.until(False) and wait_for(lambda: not r.ui("app.app_in_front()"), 4), "Kezdőlap: a panel zárul, mindkettő lekerül")
     time.sleep(1)
     r.bar("apps")
-    check(r.until(True), "a panel lerakott pár után is nyílik")
+    check(r.until(True), "a panel utána is nyílik")
     r.bar("apps")
     r.until(False)
     r.app_up()
@@ -357,7 +359,7 @@ def par(r):
     r.until(True)
     r.ui("app.nav.minimize_active(source='proba')")
     check(wait_for(lambda: not r.ui("app.app_in_front()"), 4), "lerakás a nyitott panel alatt")
-    sheet(r.made, f"{r.a.out}/{r.tag}-par.png", cols=1, width=900)
+    sheet(r.made, f"{r.a.out}/{r.tag}-felre.png", cols=1, width=900)
 
 
 METER = """
@@ -463,7 +465,7 @@ app.apps_panel.sheet.add_tick_callback(gorget)""")
 
 
 def main():
-    parts = {"kepek": kepek, "arnyek": arnyek, "mozgas": mozgas, "utak": utak, "indit": indit, "par": par, "kockak": kockak}
+    parts = {"kepek": kepek, "arnyek": arnyek, "mozgas": mozgas, "utak": utak, "indit": indit, "felre": felre, "kockak": kockak}
     ap = argparse.ArgumentParser()
     ap.add_argument("part", choices=parts)
     ap.add_argument("--src", default=f"{HERE}/../src")

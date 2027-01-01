@@ -261,42 +261,8 @@ class _Anim:
         self.log.append(("hide", False))
 
 
-class RestoreTest(unittest.TestCase):
-    """A billentyűzet után minden ablak visszakapja a méretét."""
-
-    def _restore(self, sizes, orig, shrunk, ident="b"):
-        av, sent = osk_proxy.WindowAvoider(), []
-        av._run_wtype_key = sent.append
-        av.shrunk_app_id, av.shrunk_ident, av.shrunk_size = "app", ident, shrunk
-        av.orig_w, av.orig_h = orig
-        wins = [{"app_id": "app", "identifier": "a", "maximized": True, "active": False},
-                {"app_id": "app", "identifier": "b", "maximized": False, "active": True}]
-        fake = mock.Mock()
-        fake.list_windows.return_value = wins
-        fake.set_window_maximized.side_effect = lambda w: sent.append(w["identifier"])
-        fake.query_toplevel_size.side_effect = lambda app_id=None, timeout=1, identifier=None: sizes[identifier]
-        with mock.patch.object(osk_proxy, "pth_toplevels", fake), \
-                mock.patch.object(osk_proxy, "splitter_running", lambda: False):
-            started = av.start_restore()
-            av.restore_done_ev.wait(2)
-        return started, sent
-
-    def test_window_that_cannot_shrink_enough_is_restored(self):
-        started, sent = self._restore({"b": (1402, 738)}, (1280, 664), (1402, 738))
-        self.assertTrue(started)
-        self.assertEqual(sent[:1], ["b"], "Számológép")
-
-    def test_second_window_of_the_same_app_is_restored(self):
-        started, sent = self._restore({"a": (1280, 664), "b": (1402, 546)}, (1280, 664), (1402, 546))
-        self.assertTrue(started)
-        self.assertEqual(sent[:1], ["b"])
-
-    def test_window_resized_by_someone_else_is_left_alone(self):
-        self.assertEqual(self._restore({"b": (640, 664)}, (1280, 664), (1402, 546))[1], [])
-
-
-class SplitFocusTest(unittest.TestCase):
-    """Osztott nézet: az elrejtő gomb második, akaratlan érintése ne a másik ablakot aktiválja."""
+class SecondTouchTest(unittest.TestCase):
+    """Két ablak egymás mellett: az elrejtő gomb második, akaratlan érintése ne a másik ablakot aktiválja."""
 
     def _close(self, by_hide_key, animations=True):
         import socket

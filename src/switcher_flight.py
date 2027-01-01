@@ -101,14 +101,6 @@ def content(rect, head=0.0, border=0.0, low=0.0):
     return x + border, y + border + head, max(1.0, w - 2 * border), max(1.0, h - 2 * border - head - low)
 
 
-def placed(rect, whole, card):
-    """A kép `rect` részének helye a képernyőn, ha a teljes `whole` (szélesség, magasság) kép a `card` helyen áll."""
-    if whole[0] <= 0 or whole[1] <= 0:
-        return card
-    kx, ky = card[2] / whole[0], card[3] / whole[1]
-    return card[0] + rect[0] * kx, card[1] + rect[1] * ky, rect[2] * kx, rect[3] * ky
-
-
 class Part:
     """A kép egy darabja: a kép `src` része a `card` arányos helyéről a `goal` helyre megy, és ott már csak a `show` része
     látszik."""
@@ -198,16 +190,15 @@ else:
 
 class Flight:
     """Egy mozgás az ujj alól a kártyába. `sw`: az Appváltó, `live`: az élő kép, `at`: mikor derült ki, hogy az ujj áll,
-    `pair`: osztott nézetben az elöl lévő pár, `osk_h`: a képen látszó billentyűzet magassága."""
+    `osk_h`: a képen látszó billentyűzet magassága."""
 
-    def __init__(self, sw, live, at, pair=None, osk_h=0):
+    def __init__(self, sw, live, at, osk_h=0):
         self.sw, self.live, self.at, self.osk_h = sw, live, at, osk_h
         self.state = "wait"             # wait (készülnek a kártyák) | shown (az ablak első képkockái) | fly | over
-        self.slots, self.parts = [], []         # az érkezési helyek (Landed), és ami oda megy (Part)
+        self.slot = self.part = None            # az érkezési hely (Landed), és ami oda megy (Part)
         self.t, self._t0, self._ticks, self._tick = 0.0, None, 0, 0
         self.frames = pth_motion.Frames()
         self.tex, self.card, self.radius, self.full = live._tex, live._frame.card, live._frame.radius, live._full
-        self.pair = live.scenes._layout(pair.get("ratio")) if pair is not None else None
         self.back, self.scrim = None, None
 
     # ---- a kártyák
@@ -250,7 +241,7 @@ class Flight:
         """Az app kártyájának előnézete (`_fill_preview_box` hívja): a kép már a helyén van, de csak a végén látszik."""
         slot = Landed(self.tex, self._content(entry))
         slot.set_opacity(0.0)
-        self.slots.append(slot)
+        self.slot = slot
         box.append(slot)
 
     def _content(self, entry):
@@ -258,8 +249,6 @@ class Flight:
         met = pth_design.wm_metrics(self.live.scale())
         ident = str(entry.get("identifier") or "")
         head = met["bar"] if not self.full and (entry.get("android_pkg") or self.live.scenes._ssd(ident)) else 0
-        if self.pair is not None and len(self.sw._own) > 1:
-            return content(self.pair["right" if self.slots else "left"], head, met["border"])
         whole = (0.0, 0.0, float(self.tex.get_width()), float(self.tex.get_height()))
         return content(whole, head, met["border"] if self.live._small and head else 0, self.osk_h)
 
@@ -269,18 +258,12 @@ class Flight:
         self.state = "fly"
         self.live.abort()
         whole = (self.tex.get_width(), self.tex.get_height())
-        for slot, src in zip(self.slots, self.sources(whole), strict=False):
-            ok, r = slot.compute_bounds(self.sw.root)
+        if self.slot is not None:
+            ok, r = self.slot.compute_bounds(self.sw.root)
             if ok and r.get_width() > 1 and r.get_height() > 1:
                 goal = (r.get_x(), r.get_y(), r.get_width(), r.get_height())
-                self.parts.append(Part(src, placed(src, whole, self.card), goal, slot.region))
+                self.part = Part((0.0, 0.0, float(whole[0]), float(whole[1])), self.card, goal, self.slot.region)
         self.sw.flight_moves()
-
-    def sources(self, whole):
-        """Melyik kártyahelyre a kép melyik darabja megy: pár tagjainál a saját fele, különben az egész."""
-        if self.pair is None or len(self.slots) < 2:
-            return [(0.0, 0.0, float(whole[0]), float(whole[1]))]
-        return [self.pair["left"], self.pair["right"]]
 
     def _on_tick(self, _w, clock):
         if self.state == "over":
@@ -330,29 +313,26 @@ class Flight:
             if w <= 0.0 or h <= 0.0:
                 return
             snap.push_clip(_rect((0.0, 0.0, w, h)))
-            if not self.parts:
+            if self.part is None:
                 # Nincs hova mennie (a kártyája épp eltűnt): a helyén halványul el
                 snap.push_opacity(1.0 - self.t)
                 self._whole(snap)
                 snap.pop()
             else:
                 e = pth_motion.ease(self.t)
-                for part in self.parts:
-                    rect, region = part.at(e)
-                    snap.push_rounded_clip(pth_motion.rounded(_rect(rect), self._radii(part, e)))
-                    draw_region(snap, self.tex, rect, region)
-                    snap.pop()
+                rect, region = self.part.at(e)
+                snap.push_rounded_clip(pth_motion.rounded(_rect(rect), self._radii(e)))
+                draw_region(snap, self.tex, rect, region)
+                snap.pop()
             snap.pop()
         except Exception as e:  # noqa: BLE001
             pth_event_log.log_event("ui", "live_error", "switcher_flight", ok=False, err=f"{type(e).__name__}: {e}")
             GLib.idle_add(self.land)
 
-    def _radii(self, part, e):
-        """A sarkok a kép sarkaiból a kártyáéba; a pár két darabja közt a mozgás elején nincs kerek sarok."""
+    def _radii(self, e):
+        """A sarkok a kép sarkaiból a kártyáéba."""
         end = pth_ds.dp(12) - 1
         top, low = self.radius if isinstance(self.radius, tuple) else (self.radius, self.radius)
-        if len(self.parts) > 1:
-            top = low = 0.0
         return top + (end - top) * e, low + (end - low) * e
 
     def _whole(self, snap):
@@ -368,8 +348,8 @@ class Flight:
         tick, self._tick = self._tick, 0
         if tick:
             self.sw.front.remove_tick_callback(tick)
-        for slot in self.slots:
-            slot.set_opacity(1.0)
+        if self.slot is not None:
+            self.slot.set_opacity(1.0)
         for w in (self.sw.behind, self.sw.front):
             w.draw = None
             w.set_visible(False)
@@ -377,14 +357,14 @@ class Flight:
         if moved:
             self._report()
         self.back = self.tex = None
-        self.slots, self.parts = [], []
+        self.slot = self.part = None
         self.sw.flight_over(OSK_AFTER_S if self.osk_h else FRESH_AFTER_S)
 
     def _report(self):
         shown = self.frames.times()
         ms = round((shown[0] - (self.at - pth_bar_touch.boot_now() + GLib.get_monotonic_time() / 1e6)) * 1000) if shown else None
         pth_event_log.log_event("ui", "live_home", "switcher_flight", act="switcher", full=self.full, ms=ms, cards=self.sw.card_count(),
-                                late=self.frames.late(), found=bool(self.parts), done=self.t >= 1.0)
+                                late=self.frames.late(), found=self.part is not None, done=self.t >= 1.0)
 
 
 def texture_of(path):

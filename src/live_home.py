@@ -18,7 +18,9 @@ előjön az ablak, és ha kint van, a kép áttűnik rá.
 
 A kis ablak a saját helyéről indul és oda tér vissza (`_card`), nem nagyítódik fel. A kisebb és a teljes méret közti
 váltás (`toggle`) és a kis ablak bezárása (`vanish`) is ezen a rétegen megy; a geometriája a `window_motion.py`-ban van.
-Az osztott nézet és a teljes képernyő mozgásait (`scenes`) is az adja, itt csak a réteg és a képek vannak hozzá.
+Ha a kis, félre vagy negyedbe tett ablak mellett más is látszik, a lerakása (`put_down`) és a bezárása csak azt az egyet
+viszi el: a réteg ilyenkor átlátszó, a mozgó kép mögött a valódi képernyő marad. Az ablakmenü félre tételének és a teljes
+képernyőnek a mozgásait (`scenes`) is a réteg adja.
 
 Ha a felhúzott ujj a Kezdőlaphoz már elég magasan megáll, az Appváltó jön elő (`_look`), és a kép a kártyájába simul
 (`switcher_flight.py`). Élő kép nélkül is, akkor mozgás nélkül. Ebből a mozdulatból más már nem lesz.
@@ -495,7 +497,7 @@ class LiveHome:
         self.app = launcher
         # idle | armed (kép készül) | drag | fly (a Kezdőlapra) | back (mégse) | open (újranyitás) | hand (átadás)
         # hold (vár a mögötte lévő ablakokra) | move (méretváltás) | wait (záruló ablak) | gone (bezárult)
-        # scene (több ablak vagy teljes képernyő: `window_motion.Scenes`) | cards (áll, amíg az Appváltó átveszi)
+        # scene (félre tétel vagy teljes képernyő: `window_motion.Scenes`) | cards (áll, amíg az Appváltó átveszi)
         self.state = "idle"
         self.pics = Pictures()
         self.win = self.canvas = self._gesture = None
@@ -513,7 +515,8 @@ class LiveHome:
         self._tick = self._timeout = 0
         self._keys = pth_motion.Keys()
         self._button = None
-        self._places = {}       # azonosító -> a kis ablak legutóbbi mért helye
+        self._places = {}       # azonosító -> a nem teljes méretű ablak legutóbbi mért helye
+        self._own = {}          # azonosító -> a saját kisebb mérete: félre tett helyről ide nem kerül
         self.scenes = pth_motion.Scenes(self)
         self._scene = None
         self._reset()
@@ -528,6 +531,8 @@ class LiveHome:
         self._target = None
         self._gone = False
         self._press, self._fallback, self._shown_cb, self._ticks = False, None, None, 0
+        self._osk_up = False    # kint van-e a billentyűzet, tehát az ablak most feljebb és kisebb
+        self._one = False       # csak az elöl lévő ablak megy el, a többi a helyén marad
         self._app_info, self._ident, self._alone = ("", ""), "", False
         self._ready_at = self._on_slow = None
         self._held = None       # panelről nyitva: az ablak előhozása a mozgás végéig vár
@@ -651,8 +656,9 @@ class LiveHome:
             "app": opening or front is not None,
         }, wins, front
 
-    def _refusal(self, opening=False):
-        """`opening`: újranyitáskor az előző app takarását épp leváltjuk, és nem kell, hogy app legyen elöl."""
+    def _refusal(self, opening=False, one=False):
+        """`opening`: újranyitáskor az előző app takarását épp leváltjuk, és nem kell, hogy app legyen elöl. `one`: csak az
+        elöl lévő ablak megy el; a helye ilyenkor a billentyűzet fölött is az övé."""
         nav = self.app.nav
         st, wins, front = self._situation(opening)
         why = refusal(st)
@@ -661,15 +667,14 @@ class LiveHome:
             fg = nav._detect_foreground_app(wins) or {}
             self._app_info = (str(front.get("app_id") or ""), str(fg.get("package") or ""))
             self._ident = str(front.get("identifier") or "")
-            # Osztott nézet vagy kint lévő billentyűzet képe nem az app képe: újranyitáskor nem használható
+            # A kint lévő billentyűzettel együtt készült kép nem az app képe: újranyitáskor nem használható
             shown = sum(not w.get("minimized") and not pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title"))
                         for w in wins)
             osk = nav._is_osk_visible()
             # A sávról váltogatva a hátul lévő appok nincsenek lerakva: a teljes méretű úgyis eltakarja őket
             self._alone = (shown == 1 or self.app.dock.on and bool(front.get("maximized"))) and not osk
-            self._small = (not front.get("maximized") and not front.get("fullscreen") and not osk
-                           and not pth_toplevels.is_android_app_id(front.get("app_id"))
-                           and nav._active_pair_for_fg(fg, wins=wins)[0] is None)
+            self._small = not pth_toplevels.fills_screen(front) and (one or not osk)
+            self._osk_up = osk
             self._others = shown - 1
         return why
 
@@ -709,13 +714,16 @@ class LiveHome:
         self._size = (mw, h) if mw > 0 and h > 0 else (0, 0)
 
     def _ask_pictures(self):
-        """Az app képe a saját szálon készül, a Kezdőlapé és a sávé itt; hamis, ha a Kezdőlapé nincs meg."""
+        """Az app képe a saját szálon készül, a Kezdőlapé és a sávé itt; hamis, ha a Kezdőlapé nincs meg. Ha csak egy ablak
+        megy el, a háttér maga a képernyő."""
         w, h = self._size
         if w <= 0 or h <= 0 or (self._full and h <= self._dock_px):
             pth_event_log.log_event("ui", "live_skip", "live_home", why="bad_size", size=list(self._size),
                                     dock=self._dock_px, full=self._full)
             return False
         self._ask_grab()
+        if self._one:
+            return True
         self._home = self._home_texture(w, h - self._dock_px if self._full else h)
         if self._home is None:
             pth_event_log.log_event("ui", "live_skip", "live_home", why="no_home")
@@ -778,7 +786,9 @@ class LiveHome:
         """Az app nyugalmi képe: teljes méretben, vagy a kis ablak a helyén."""
         if self._card is None:
             return full_frame(*self._size)
-        return small_frame(self._card, self._px(pth_motion.CORNER))
+        w, h = self._size
+        tiled = pth_motion.is_tiled(self._card.rect, (0.0, 0.0, float(w), float(h)))
+        return small_frame(self._card, 0.0 if tiled else self._px(pth_motion.CORNER))
 
     @staticmethod
     def _px(n):
@@ -929,9 +939,12 @@ class LiveHome:
         self._inner, ssd = None, bulk == inner[2:]
         met = pth_design.wm_metrics(pth_ds.current_ui_scale())
         place = pth_motion.Place(pth_motion.outer(inner, met["bar"], met["border"]) if ssd else inner, ssd)
-        self._places[self._ident] = place
-        while len(self._places) > 16:
-            del self._places[next(iter(self._places))]
+        w, h = self.app._current_monitor_size()
+        tiled = pth_motion.is_tiled(place.rect, (0.0, 0.0, float(w), float(h - self._dock_px)))
+        for known in (self._places, *([] if tiled or self._osk_up else [self._own])):
+            known[self._ident] = place
+            while len(known) > 16:
+                del known[next(iter(known))]
         if self.state == "armed":
             self._card = place
             self._pictures_ready()
@@ -955,8 +968,8 @@ class LiveHome:
         return pth_bar_touch.boot_now()
 
     def toggle(self, grow=False):
-        """A fejléc méretgombja vagy duplakoppintása: teljes méret és kis ablak között. Mozgás közben visszafordul. Osztott
-        nézetben a fél ablak nő teljes méretre. `grow`: csak nagyítani szabad (ablakmenü)."""
+        """A fejléc méretgombja vagy duplakoppintása: teljes méret és kis ablak között; a félre tett ablak teljes méretre nő.
+        Mozgás közben visszafordul. `grow`: csak nagyítani szabad (ablakmenü)."""
         if self.scenes.again("size"):
             return
         if self.state == "move":
@@ -964,10 +977,6 @@ class LiveHome:
             return
         if self.state == "armed" and self._then is not None or self.state == "hold":
             self._more += 1
-            return
-        front, pair = self.scenes.member()
-        if pair is not None:
-            self.scenes.unsplit(front, pair)
             return
         self.abort()
         why = self._refusal()
@@ -988,11 +997,12 @@ class LiveHome:
         w, h = self._size
         full = (0.0, 0.0, float(w), float(h))
         scale = pth_ds.current_ui_scale()
+        square = self._small and pth_motion.is_tiled(self._card.rect, full)
         if self._small:
             src, self._ssd, dst = self._card.rect, self._card.ssd, (full, 0.0)
         else:
-            known = self._places.get(self._ident)
-            src, self._ssd = full, known.ssd if known else True
+            known, seen = self._own.get(self._ident), self._places.get(self._ident)
+            src, self._ssd = full, seen.ssd if seen else True
             e, s = pth_small.EDGE, pth_small.SHARE
             dst = (known.rect if known else (w * e, h * e, w * s, h * s), 1.0)
         try:
@@ -1001,6 +1011,7 @@ class LiveHome:
             pth_event_log.log_event("ui", "crop_invalid", "live_home", ok=False, err=str(e))
             self._give_up("empty_crop")
             return
+        self._moving.square = square
         self._frame, self._to = Frame(tuple(float(v) for v in src), 0.0, 1.0, 0.0, 1.0), dst
         self._from_small = self._moving.small
         if self._others:                # a kép mögött más ablak is van: az élő Kezdőlap ott nem igaz
@@ -1048,7 +1059,7 @@ class LiveHome:
         if self._to[1] == 1.0:
             self._to = ((0.0, 0.0, float(w), float(h)), 0.0)
         else:
-            known = self._places.get(self._ident)
+            known = self._own.get(self._ident) or self._places.get(self._ident)     # a félből a saját kisebb méretére
             self._to = (known.rect, 1.0) if known else self._to
         self._aim, self._settled = None, False
         self._begin_move()
@@ -1085,9 +1096,6 @@ class LiveHome:
 
     def _step_scene(self, t):
         scene = self._scene
-        if scene.held:                  # áll, amíg az ablak bezárul
-            self._t0 = None
-            return
         done = scene.step(t, time.monotonic())
         self._frame = self._scene_frame()
         if done:
@@ -1116,7 +1124,7 @@ class LiveHome:
         self._still, self._others, self._alone, self._press = None, 0, False, True
         self._small = False             # a kép félúton készült: újranyitáskor nem használható
         self._take_input(False)
-        if self._scene is not None:     # a két ablak együtt, a háttér nélkül
+        if self._scene is not None:     # a mozgó ablak, a háttér nélkül
             self._scene.dock = None
             self._tex, self._frame = self._scene, Frame((0.0, 0.0, float(w), float(h)), 0.0, 1.0, 0.0, 1.0)
         else:
@@ -1128,10 +1136,53 @@ class LiveHome:
         self._leave_app()
         return True
 
+    # ---- egyetlen ablak lerakása
+    def put_down(self, hide, on_done, plain):
+        """Csak az elöl lévő ablak megy a csempéjébe, a mellette látszó a helyén marad. `hide` (háttérszálon) rakja le a réteg
+        takarásában. Hamis, ha nem vállalja; ha a kép késik, `plain` fut."""
+        if self.scenes.busy():
+            return self.scenes.later(lambda: self.put_down(hide, on_done, plain) or plain())
+        self.abort()
+        if self._refusal(one=True) is not None or not self._small:
+            return False
+        self._gen += 1
+        self.state, self._one, self._first = "armed", True, pth_bar_touch.boot_now()
+        self._measure()
+
+        def _start():
+            self._count_from_here()
+            self._frame, self._target = self._rest(), self._tile_rect()
+            self.state = "wait"
+            self._open_layer()
+            self._arm_timeout(GONE_WAIT_S)
+            if not self._osk_up:
+                self.pics.put(self._ident, self._pic_key(), (self._tex, self._card))
+            self._after_shown(_hide)
+
+        def _hide():
+            gen = self._gen
+
+            def _work():
+                try:
+                    hide()
+                except Exception as e:  # noqa: BLE001  # a réteg semmilyen hibánál nem maradhat ott
+                    pth_event_log.log_event("ui", "live_error", "live_home", ok=False, err=f"{type(e).__name__}: {e}")
+                GLib.idle_add(_after, gen)
+            threading.Thread(target=_work, daemon=True).start()
+
+        def _after(gen):
+            on_done()
+            if gen == self._gen and self.state == "wait":
+                self._gone = True
+                self._animate("fly")
+                self._t0 = None
+            return False
+        return self._prepare(_start, plain)
+
     # ---- a kis ablak bezárása
-    def vanish(self, hide, on_done, on_stay, plain):
+    def vanish(self, hide, on_done, on_stay, plain, one=False):
         """`hide` (háttérszálon) bezárja az ablakot; ha eltűnt, a képe helyben enyészik el, ha maradt, `on_stay` jön.
-        Hamis, ha nem vállalja; ha a kép késik, `plain` fut."""
+        Hamis, ha nem vállalja; ha a kép késik, `plain` fut. `one`: mellette más is látszik, és a helyén marad."""
         def _start():
             self._then = None
             self.state = "wait"
@@ -1168,16 +1219,18 @@ class LiveHome:
                 self._t0 = None
             return False
         if self.scenes.busy():
-            return self.scenes.later(lambda: self.vanish(hide, on_done, on_stay, plain) or plain())
-        if self.moving():
+            return self.scenes.later(lambda: self.vanish(hide, on_done, on_stay, plain, one) or plain())
+        if one:
+            self.abort()
+        elif self.moving():
             if self._home is None:
                 self._home = self._home_texture(*self._size)
             _start()
             return True
-        if self.state != "idle" or self._refusal() is not None or not self._small:
+        if self.state != "idle" or self._refusal(one=one) is not None or not self._small:
             return False
         self._gen += 1
-        self.state, self._first = "armed", pth_bar_touch.boot_now()
+        self.state, self._one, self._first = "armed", one, pth_bar_touch.boot_now()
         self._measure()
         return self._prepare(_start, plain)
 
@@ -1351,6 +1404,8 @@ class LiveHome:
         self._full = False
         self._measure()
         self._app_info, self._ident = (str(win.get("app_id") or ""), pkg), ident
+        if origin is None and pth_toplevels.front_window(self.app.nav._current_windows())[0] is not None:
+            origin = (self._tile_rect(), None)          # a Kezdőlap mellett más ablak is látszik: az a helyén marad
         if origin is None:
             self._target, self._home = self._tile_rect(), self._home_texture(*self._size)
         else:
@@ -1507,13 +1562,13 @@ class LiveHome:
 
     def _take_input(self, on):
         """Újranyitás és méretváltás közben a réteg kapja az érintést: az ablak már máshol van alatta, mint ahol a gazda
-        látja. A bal alsó képpont kimarad: a `W-C-A-p` parancs oda lép ki."""
+        látja. A sáv fölötti terület bal alsó képpontja kimarad: a `W-C-A-p` parancs oda lép ki."""
         surf = self.win.get_surface()
         if surf is not None:
             import cairo
             w, h = self._size
             area = cairo.Region(cairo.RectangleInt(0, 0, w, h)) if on else cairo.Region()
-            area.subtract(cairo.RectangleInt(0, h - 1, 1, 1))
+            area.subtract(cairo.RectangleInt(0, h - 1 - (self._dock_px if self._full else 0), 1, 1))
             surf.set_input_region(area)
         if on:
             # Mindig új figyelő: az ujj alatt eltűnő réteg nem kap felengedést, a régi a következő koppintást lenyelné
@@ -1608,12 +1663,7 @@ class LiveHome:
                 self._animate("hand")
         elif self.state == "hand":
             self._alpha = max(0.0, 1.0 - t / HAND_S)
-            if self._scene is not None:
-                done = self._scene.fade(t, HAND_S)
-                self._frame = self._scene.filled
-            else:
-                done = t >= HAND_S
-            if done:
+            if t >= HAND_S:
                 GLib.idle_add(self._end, self._gen)
         elif self.state == "back":
             self._frame = back_frame(self._from, t / BACK_S, w, h, self._rest())
@@ -1632,7 +1682,7 @@ class LiveHome:
             self._frame = fly_frame(self._from, t / dur, w, h, self._target,
                                     **({"ease": press_ease} if self._press else {}))
             # A billentyűzet a réteg alatt csúszik le: addig takarunk
-            if self._gone and t >= dur + 0.02 and not self.app.nav._is_osk_visible():
+            if self._gone and t >= dur + 0.02 and (self._one or not self.app.nav._is_osk_visible()):
                 GLib.idle_add(self._end, self._gen)
 
     def _draw(self, snap, w, h):
@@ -1779,8 +1829,8 @@ class LiveHome:
 
     def _end(self, gen):
         if gen == self._gen:
-            if self._press:
-                self._report("press")
+            if self._press or self._one and self.state == "fly":
+                self._report("press" if self._press else "down")
             if self.state == "fly" and self.app.home_board is not None:
                 self.app.home_board.sight.soon(time.monotonic())        # a Kezdőlap már elöl van: ne álljon meg
             scene = self._scene is not None and self.state == "hand"
@@ -1791,7 +1841,7 @@ class LiveHome:
 
     def busy(self):
         """Már a Kezdőlapra visz: a második kérés (ugyanaz a mozdulat, dupla koppintás) nem kell."""
-        return self.state == "fly" or self._press
+        return (self.state == "fly" or self._press) and not self._one
 
     def abort(self, keep=False):
         """A réteg azonnal eltűnik; tétlenül hatástalan. `keep`: a Kezdőlap képe a gombnak még kellhet."""

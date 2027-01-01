@@ -3,7 +3,7 @@
 
     python3 tests/probe.py -- python3 tests/gesture_probe.py RÉSZ --out MAPPA [--mode 1920x1080] [--size 1.2] [--theme light] [--n 3]
 
-RÉSZ: mozgas (megállás teljes méretű, kis, osztott, teljes képernyős és Android-ablakból, lelassítva, képenként), dontes (megállás,
+RÉSZ: mozgas (megállás teljes méretű, kis, félre tett, teljes képernyős és Android-ablakból, lelassítva, képenként), dontes (megállás,
 visszahúzás, túl alacsony, sima felhúzás, mégse, a Kezdőlapról, tiltások, élő kép nélkül), meres (idő az első képkockáig, késő képkockák),
 modok (Gombok és Gesztusok váltása, `--home`: az appok a Kezdőlapon; beállítás, üzenet, a billentyűzet gombja), eger (húzás a sávról és a szélekről),
 billentyuzet (megállás nyitott billentyűzettel).
@@ -117,9 +117,9 @@ def mozgas(r):
     r.ui("app.live_home.scenes.command('unfull')")
     time.sleep(1.5)
     if r.a.n > 1:
-        r.ui("app.live_home.scenes.command('split')")
-        time.sleep(2.5)
-        film("osztott")
+        r.ui("app.live_home.scenes.command('half left')")
+        time.sleep(1.5)
+        film("felre")
     r.spawn(9, size=(620, 420))
     film("kis")
     r.ui(f"L.pth_android.get_runtime_state = lambda *a: {{'package': {DROID!r}, 'open_packages': [{DROID!r}]}}")

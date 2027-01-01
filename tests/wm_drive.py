@@ -28,7 +28,7 @@ W, H = (int(v) for v in MODE.split("x"))
 S = display.ui_scale(W, 1.0)
 M = pth_design.wm_metrics(S)
 LINUX_ID = "pth-demo"
-SECOND_ID = "pth-demo2"        # az osztott nézet másik fele: Android-ablakkal nem osztható a képernyő
+SECOND_ID = "pth-demo2"        # a félre tett ablak mellé
 ANDROID_ID = "waydroid.com.android.vending"
 CONTENT_BG = {  # a wm_demo_win.py tartalomszínei
     ("linux", "light"): (0xFF, 0xFF, 0xFF), ("linux", "dark"): (0x1F, 0x21, 0x24),
@@ -269,67 +269,21 @@ def main():
         cli.set_fullscreen(windows()[LINUX_ID]["id"], on=False)
         wait_for(lambda ws: not ws[LINUX_ID].get("fullscreen"))
 
-    # 8. ▭ Osztott nézet: az elöl lévő balra, a másik Linux ablak jobbra, köztük az osztó; a másik ablak a próba-Android
-    # színeit viseli, hogy a képen elváljanak
+    # 8. Félre (az ablakmenü parancsa): bal fél, mellette egy másik ablak; a félről a ▢ teljes méretre vált. A másik ablak a
+    # próba-Android színeit viseli, hogy a képen elváljanak
     second = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "wm_demo_win.py"),
                                SECOND_ID, "Másik ablak", "android", THEME], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     wait_for(lambda ws: SECOND_ID in ws, timeout=8.0)
-    activate(LINUX_ID)
     andr = CONTENT_BG[("android", THEME)]
-    div = pth_design.dp(24, S)
-
-    def at(img, fx):
-        return img.getpixel((int(fx * W), H // 2))
-
-    def split_ready(want_left, want_right, timeout=6.0):
-        end = time.monotonic() + timeout
-        img = None
-        while time.monotonic() < end:
-            time.sleep(0.5)
-            p = os.path.join(OUT, f"{PREFIX}-_tmp.png")
-            subprocess.run(["grim", p], check=True)
-            img = Image.open(p).convert("RGB")
-            os.remove(p)
-            if near(at(img, 0.12), want_left) and near(at(img, 0.88), want_right):
-                return True
-        return False
-
-    def div_zoom(img, name, ratio):
-        x = int(ratio * W)
-        crop = img.crop((x - 4 * div, 0, x + 4 * div, H))
-        crop.resize((crop.width * 3, crop.height * 3), Image.NEAREST).save(
-            os.path.join(OUT, f"{PREFIX}-{name}-3x.png"))
-
-    tap(slot_x(W, 4), BAR_Y)
-    ok50 = split_ready(lin, andr)
-    time.sleep(1.5)          # az osztó is a helyére kerül
-    img = shot("oszto-50")
-    check(ok50 and not near(at(img, 0.5), lin) and not near(at(img, 0.5), andr),
-          "▭: ez az ablak balra, a másik jobbra, középen az osztó (50%)")
-    div_zoom(img, "oszto-50", 0.5)
-    tap(W / 2, H // 2, double=True)
-    okx = split_ready(andr, lin)
-    time.sleep(1.5)
-    shot("oszto-csere")
-    check(okx, "duplakopp az osztón: a két ablak helyet cserél")
-    split_cmd = [sys.executable, os.path.join(SRC, "splitter.py"), "set"]
-    subprocess.run(split_cmd + ["30"], check=False, timeout=10)
-    time.sleep(2.5)
-    img = shot("oszto-30")
-    check(near(at(img, 0.15), andr) and near(at(img, 0.6), lin) and not near(at(img, 0.3), andr),
-          "osztó 30%-on")
-    zoom_bar(img, "oszto-30-bal", 0, int(0.3 * W) + div)
-    div_zoom(img, "oszto-30", 0.3)
-    subprocess.run(split_cmd + ["70"], check=False, timeout=10)
-    time.sleep(2.5)
-    img = shot("oszto-70")
-    check(near(at(img, 0.6), andr) and near(at(img, 0.85), lin), "osztó 70%-on")
+    for ident, key in ((SECOND_ID, "r"), (LINUX_ID, "l")):
+        activate(ident)
+        toplevels.press_key(key)
+        time.sleep(0.8)
+    img = shot("felek")
+    check(near(img.getpixel((int(0.25 * W), H // 2)), lin) and near(img.getpixel((int(0.75 * W), H // 2)), andr), "bal és jobb fél")
+    zoom_bar(img, "felek-bal", 0, W // 2)
     handle_req(LINUX_ID, 0)
-    time.sleep(1.5)
-    windows()
-    gone = not any(h.get("app_id") == "io.pi5touchhome.Splitter" and h.get("ready")
-                   for h in cli.handles.values())
-    check(gone, "teljes méretre váltáskor az osztó eltűnik")
+    check(wait_for(lambda ws: ws[LINUX_ID].get("maximized")) is not None, "a félről teljes méret")
     second.terminate()
     second.wait(timeout=5)
 

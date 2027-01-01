@@ -223,10 +223,6 @@ class Test12SmallWindowThreadSafety(unittest.TestCase):
         win = {"identifier": "a", "app_id": "app", "title": "x", "active": True, "maximized": True}
         with mock.patch.object(small_window.pth_toplevels, "query_toplevel_size", return_value=(1281, 621)), \
                 mock.patch.object(small_window.pth_toplevels, "list_windows", return_value=[win]), \
-                mock.patch.object(small_window.pth_splitter, "is_running", return_value=False), \
-                mock.patch.object(small_window.pth_splitter, "is_half", return_value=False), \
-                mock.patch.object(small_window.pth_splitter, "forget_half"), \
-                mock.patch.object(small_window.pth_pairs, "is_member", return_value=False), \
                 mock.patch.object(small_window.pth_waybar_nav, "read_osk_state", return_value={"open": False}), \
                 mock.patch.object(small_window.time, "sleep", lambda _s: None):
             s = small_window.SmallWindows(geom, lambda: False, on_settled=lambda *_a: done.set())
@@ -251,7 +247,7 @@ class Test13WindowMotionPlaceRefusesWrongWindow(unittest.TestCase):
             def pump_nonblocking(self):
                 pass
 
-        with mock.patch.object(window_motion.pth_splitter, "press_key") as pk, \
+        with mock.patch.object(window_motion.pth_toplevels, "press_key") as pk, \
                 mock.patch.object(window_motion.time, "sleep", lambda _s: None):
             t_vals = iter([0.0, 0.01, 0.2, 0.3])
             with mock.patch.object(window_motion.time, "monotonic", side_effect=lambda: next(t_vals, 1.0)):
@@ -269,7 +265,7 @@ class Test13WindowMotionPlaceRefusesWrongWindow(unittest.TestCase):
             def pump_nonblocking(self):
                 pass
 
-        with mock.patch.object(window_motion.pth_splitter, "press_key") as pk:
+        with mock.patch.object(window_motion.pth_toplevels, "press_key") as pk:
             window_motion.Placer._place(FakeCli(), 1, "l")
         pk.assert_called_once_with("l", sleep_ms=5)
 

@@ -113,11 +113,11 @@ class Test01WindowMotionCrop(unittest.TestCase):
                 mock.patch.object(wm, "GLib", mock.Mock(Bytes=_FakeBytes)), \
                 mock.patch.object(lh.pth_bar_touch, "boot_now", lambda: 1.0):
             # 1. Scenes._begin: üres kivágásnál a mozgás elmarad, a placer azonnal megy
-            placer = wm.Placer([("a", "unfull", (0, 0))], lambda _i: None)
+            placer = wm.Placer("a", "unfull", (0, 0), lambda _i: None)
             live.scenes._begin(
                 "full",
-                lambda: wm.Scene((1280, 720), [wm.Track("a", wm.Moving(self._shot(100, 80), (200, 0, 50, 50), True, False, "dark", 2 / 3),
-                                                        wm.Pose((200, 0, 50, 50)), wm.Pose((0, 0, 100, 80)))]),
+                lambda: wm.Scene((1280, 720), wm.Track("a", wm.Moving(self._shot(100, 80), (200, 0, 50, 50), True, False, "dark", 2 / 3),
+                                                        wm.Pose((200, 0, 50, 50)), wm.Pose((0, 0, 100, 80)))),
                 placer,
                 full=True,
             )
@@ -301,7 +301,6 @@ class Test02AndroidHeaderAfterClose(unittest.TestCase):
         with mock.patch.dict(os.environ, env_patch, clear=True), \
                 mock.patch.object(navigation.threading, "Thread", SyncThread), \
                 mock.patch.object(navigation, "GLib", types.SimpleNamespace(idle_add=lambda fn, *a: fn(*a))), \
-                mock.patch.object(navigation.pth_pairs, "load_pairs", return_value=[]), \
                 mock.patch.object(navigation.pth_thumbs, "delete_thumb"), \
                 mock.patch.object(navigation.pth_thumbs, "delete_window_thumbs"), \
                 mock.patch.object(navigation.pth_thumbs, "get_thumb_path", return_value=""), \

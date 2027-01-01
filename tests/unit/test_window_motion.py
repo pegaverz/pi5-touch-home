@@ -81,7 +81,7 @@ class ToggleTest(unittest.TestCase):
         live.app.nav._is_osk_visible.return_value = False
         live.app.nav._current_windows.return_value = []
         live._home_texture = mock.Mock(return_value=mock.Mock())
-        live._refusal = lambda: None
+        live._refusal = lambda opening=False, one=False: None
         live._ident = "a"
         for name in ("_ask_grab", "_open_layer", "_take_input", "_arm_timeout", "_report", "_leave_app", "_tile_rect"):
             setattr(live, name, mock.Mock())
@@ -121,7 +121,8 @@ class ToggleTest(unittest.TestCase):
         self.assertEqual((live.state, live._frame.card), ("hand", SMALL))
 
     def test_next_time_it_aims_at_the_remembered_place(self):
-        self.live._places["a"] = wm.Place((50, 60, 700, 400), True)
+        self.live._own["a"] = wm.Place((50, 60, 700, 400), True)
+        self.live._places["a"] = wm.Place((0, 0, 640, 664), True)       # közben félre volt téve: oda nem tér vissza
         self._shrink()
         self.assertEqual(self.live._to, ((50, 60, 700, 400), 1.0))
 
@@ -184,10 +185,10 @@ class ToggleTest(unittest.TestCase):
         self.assertEqual((live.state, live._still), ("move", None), "átlátszó háttér: a valódi ablakok látszanak")
 
     def test_no_motion_means_an_instant_switch(self):
-        self.live._refusal = lambda: "no_anim"
+        self.live._refusal = lambda **_k: "no_anim"
         self.live.toggle()
         self.assertEqual((self.live.state, self.keys), ("idle", ["t"]))
-        self.live._refusal = lambda: None
+        self.live._refusal = lambda **_k: None
         self.live.app.nav._is_osk_visible.return_value = True
         self.live.toggle()
         self.assertEqual((self.live.state, self.keys), ("idle", ["t", "t"]))
@@ -228,6 +229,59 @@ class ToggleTest(unittest.TestCase):
     def test_window_that_asks_stays(self):
         self.assertEqual(self._vanish(False), (True, ["maradt"], "idle"))
 
+    def test_half_grows_with_square_corners_and_returns_to_its_own_size(self):
+        live = self.live
+        live._small = True
+        live._own["a"] = wm.Place(SMALL, True)
+        live.toggle()
+        self._shot()
+        live._found(live._gen, (1, 45, 638, 618), (638, 618))
+        self.assertEqual((live._frame.card, live._moving.square), ((0.0, 0.0, 640.0, 664.0), True))
+        self.assertEqual(live._rest().radius, (0.0, 0.0))
+        self.assertEqual(live._own["a"].rect, SMALL, "a fél nem írja felül a saját méretét")
+        live.toggle()
+        self.assertEqual(live._to, (SMALL, 1.0))
+
+    def _down(self, late=False):
+        live, log = self.live, []
+        live._small = True
+        lh.threading.Thread = lambda target, **_k: mock.Mock(start=target)
+        lh.GLib.idle_add = lambda fn, *a, **_k: fn(*a)
+        live._pic_key = lambda: "k"
+        got = live.put_down(lambda: log.append("le"), lambda: log.append("kész"), lambda: log.append("azonnal"))
+        if late:
+            live._give_up("late")
+        else:
+            live._found(live._gen, (1, 45, 638, 618), (638, 618))
+            self._shot()
+        return got, log
+
+    def test_one_window_goes_down_over_the_real_screen(self):
+        live = self.live
+        self.assertEqual(self._down(), (True, ["le", "kész"]))
+        self.assertEqual((live.state, live._home, live._still), ("fly", None, None), "átlátszó: a többi ablak a helyén látszik")
+        live._home_texture.assert_not_called()
+        live._leave_app.assert_not_called()
+        self.assertFalse(live.busy(), "a Kezdőlap gomb közben is él")
+        self.assertIsNotNone(live.pics.take("a", "k"), "a visszahozásához")
+
+    def test_one_window_without_a_picture_goes_down_at_once(self):
+        self.assertEqual(self._down(late=True), (True, ["azonnal"]))
+        self.assertEqual(self.live.state, "idle")
+
+    def test_closing_one_window_leaves_the_others(self):
+        live = self.live
+        with mock.patch.object(live, "_home_texture") as home:
+            live._small = True
+            lh.threading.Thread = lambda target, **_k: mock.Mock(start=target)
+            lh.GLib.idle_add = lambda fn, *a, **_k: fn(*a)
+            log = []
+            live.vanish(lambda: True, lambda: log.append("kész"), mock.Mock(), mock.Mock(), one=True)
+            live._found(live._gen, SMALL_INNER, (843, 393))
+            self._shot()
+        home.assert_not_called()
+        self.assertEqual((log, live.state, live._home), (["kész"], "gone", None))
+
     def test_full_size_window_keeps_its_exit(self):
         self.live._small = False
         self.assertFalse(self.live.vanish(mock.Mock(), mock.Mock(), mock.Mock(), mock.Mock()))
@@ -242,6 +296,7 @@ class NavigationTest(unittest.TestCase):
             live.busy.return_value = live.opening.return_value = False
             live.press.return_value, live.moving.return_value = True, moving
             ctl.app.android_splash.is_bare_loading.return_value = False
+            ctl.app._toplevel_monitor_wins = []
             ctl.go_home()
             ctl.minimize_active()
             self.assertEqual(live.abort.called, not moving)
@@ -262,7 +317,7 @@ class ButtonTest(unittest.TestCase):
             self.assertEqual(presses, ["size", "half left", "unfull"])
             b.close()
             self.assertEqual(os.listdir(os.path.dirname(b.path)), [])
-            self.assertFalse(wm.pth_toplevels.ask_ui("swap"), "nem fut: a hívó maga vált")
+            self.assertFalse(wm.pth_toplevels.ask_ui("size"), "nem fut: a hívó maga vált")
 
 
 if __name__ == "__main__":

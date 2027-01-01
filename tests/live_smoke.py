@@ -717,13 +717,11 @@ def open_app_windows():
 
 def close_all_windows(timeout_s=8.0):
     """Tiszta kiinduló állapot: minden nyitott alkalmazásablak bezárása (Android appok
-    force-stoppal, osztó leállítva, billentyűzet elrejtve), csak a Launcher marad.
+    force-stoppal, billentyűzet elrejtve), csak a Launcher marad.
 
     A futás előtt nyitva hagyott ablak (pl. YouTube PWA, egy videóoldalon álló Android
     YouTube) korábban hamis hibákat okozott: fókuszt lopott, és más állapotból indult az
     ablakkezelés."""
-    import splitter
-    splitter.stop_if_running()
     _osk_set(False)
     for pkg in list(android.get_open_packages()):
         android.close_app(pkg, keep_hidden=True)
@@ -1452,12 +1450,11 @@ def check_edge_glow(out_dir, sw, sh, only=None):
 
 def check_live_home(out_dir, sw, sh, only=None):
     """Az alulról felhúzás élő képe valódi érintéssel, képkockánként: mégse, Kezdőlapra repülés, villanás nélkül.
-    `only`: csak ezek a lépések (youtube, teljes, chromium, szoveg, osztott)."""
+    `only`: csak ezek a lépések (youtube, teljes, chromium, szoveg)."""
     import threading
 
     import live_home
     import touch_inject
-    import window_pairs
     from PIL import Image
     if (sw, sh) != (1280, 720):
         skip(f"[elokep] az érintési helyek 1280x720-ra szólnak (most {sw}x{sh})")
@@ -1594,12 +1591,12 @@ def check_live_home(out_dir, sw, sh, only=None):
                 android.close_app(yt, keep_hidden=True)
             else:
                 skip("[elokep] YouTube nincs telepítve")
-        ch = _chromium() if _want("chromium") or _want("osztott") else None
+        ch = _chromium() if _want("chromium") else None
         if ch is not None and _want("chromium"):
             _osk_set(False)
             time.sleep(0.8)
             _step("chromium", [ch], ms=2600)        # a 2 mp-nél lassabb húzás is a Kezdőlapra visz
-        ed = _open(["gnome-text-editor", "--new-window"], "texteditor") if _want("szoveg") or _want("osztott") else None
+        ed = _open(["gnome-text-editor", "--new-window"], "texteditor") if _want("szoveg") else None
         if ed is not None and _want("szoveg"):
             size = _size(ed)
             touch.tap(600, 300)
@@ -1611,18 +1608,6 @@ def check_live_home(out_dir, sw, sh, only=None):
                 toplevels.activate_window(ed)
                 time.sleep(1.2)
                 check(_size(ed) == size, f"[elokep] szoveg: az ablak teljes méretben tér vissza ({size} → {_size(ed)})")
-        if ch is not None and ed is not None and _want("osztott"):
-            pair = window_pairs.upsert_pair(ed, ch)
-            window_pairs.restore_pair(pair["id"])
-            time.sleep(1.5)
-            sizes = [_size(ed), _size(ch)]
-            _step("osztott", [ed, ch])
-            window_pairs.restore_pair(pair["id"])
-            time.sleep(1.5)
-            now = [_size(ed), _size(ch)]
-            near_same = all(abs(p - q) <= 2 for u, v in zip(sizes, now, strict=True) for p, q in zip(u, v, strict=True))
-            check(near_same, f"[elokep] osztott: a pár ugyanabban a méretben tér vissza ({sizes} → {now})")
-            window_pairs.unpair(pair["id"], maximize_both=False)
     finally:
         touch.close()
         for win in opened:
@@ -1633,12 +1618,11 @@ def check_live_home(out_dir, sw, sh, only=None):
 def check_home_button(out_dir, sw, sh, dock_h, only=None, by="home"):
     """A Kezdőlap gomb és az újranyitás élő képe, valamint a Gyorsbeállítások a sáv gombjainál, valódi érintéssel.
     `only`: csak ezek a lépések (youtube, teljes, chromium, szoveg, gyors, panel). Az app csempéje kell hozzá.
-    `by="minimize"`: ugyanez a fejléc Lerakás gombjával (youtube, chromium, szoveg, gyors, osztott, x)."""
+    `by="minimize"`: ugyanez a fejléc Lerakás gombjával (youtube, chromium, szoveg, gyors, felre, x)."""
     import threading
 
     import live_home
     import touch_inject
-    import window_pairs
     from PIL import Image
     if (sw, sh) != (1280, 720):
         skip(f"[kezdogomb] az érintési helyek 1280x720-ra szólnak (most {sw}x{sh})")
@@ -1655,7 +1639,7 @@ def check_home_button(out_dir, sw, sh, dock_h, only=None, by="home"):
     rects = _header_button_rects(sw, _ui_scale_for_display())
     min_at, close_at = (((x0 + x1) // 2, (y0 + y1) // 2) for x0, y0, x1, y1 in (rects["minimize"], rects["close"]))
     leave_at = min_at if by == "minimize" else (home_x, y)
-    only = only or (["youtube", "chromium", "szoveg", "gyors", "osztott", "x"] if by == "minimize"
+    only = only or (["youtube", "chromium", "szoveg", "gyors", "felre", "x"] if by == "minimize"
                     else ["youtube", "teljes", "chromium", "szoveg", "gyors", "panel"])
 
     def _want(step):
@@ -1794,7 +1778,7 @@ def check_home_button(out_dir, sw, sh, dock_h, only=None, by="home"):
                            leave=(lambda: _launcher_activate("nav-minimize")) if by == "minimize" else None)
             toplevels.close_window(opened.pop())
             time.sleep(1.0)
-        if any(map(_want, ("chromium", "gyors", "panel", "osztott", "x"))):
+        if any(map(_want, ("chromium", "gyors", "panel", "felre", "x"))):
             if not _open(["chromium", "--ozone-platform=wayland", "--new-window",
                           "data:text/html,<body style='background:%23405060'>"], "chrom"):
                 return
@@ -1845,29 +1829,34 @@ def check_home_button(out_dir, sw, sh, dock_h, only=None, by="home"):
             time.sleep(1.0)
             touch.tap(*tile)
             time.sleep(1.5)
-        if _want("osztott"):
+        if _want("felre"):
+            # Az ujjal a fejlécénél a két szélre húzott ablakokból csak az egyik kerül le, a másik a helyén marad
             ch = opened[-1]
             ed = _open(["gnome-text-editor", "--new-window"], "texteditor")
             if ed is not None:
-                pair = window_pairs.upsert_pair(ed, ch)
-                window_pairs.restore_pair(pair["id"])
-                time.sleep(1.5)
-                t0, ids = time.time(), {ed["identifier"], ch["identifier"]}
-                shots = _record(lambda: touch.tap(*leave_at), 1.4)
-                _save("osztott-ki", shots)
-                got, errs = _live(t0, "press")
-                wins = [w for w in toplevels.list_windows() if w.get("identifier") in ids]
-                check(len(got) == 1 and not errs and len(wins) == 2 and all(w.get("minimized") for w in wins),
-                      f"[kezdogomb] osztott: a pár együtt rakódik le, élő képpel ({got}, {errs})")
-                if tile:
-                    time.sleep(0.8)
-                    touch.tap(*tile)
-                    time.sleep(2.0)
-                    wins = [w for w in toplevels.list_windows() if w.get("identifier") in ids]
-                    check(len(wins) == 2 and not any(w.get("minimized") for w in wins), "[kezdogomb] osztott: a csempéről a pár együtt jön vissza")
-                window_pairs.unpair(pair["id"], maximize_both=False)
+                size = lambda w: toplevels.query_toplevel_size(identifier=w["identifier"], timeout=1.0) or (0, 0)  # noqa: E731
+                half = lambda w: abs(size(w)[0] - sw / 2) < 12  # noqa: E731
+                touch.swipe(sw * 0.35, 24, sw - 2, 300, dur=0.7)
+                time.sleep(1.2)
+                toplevels.activate_window(ch)
+                time.sleep(0.8)
+                touch.swipe(sw * 0.35, 24, 2, 300, dur=0.7)
+                time.sleep(1.2)
+                check(half(ch) and half(ed), f"[kezdogomb] felre: a két szélre húzott ablak fele-fele ({size(ch)}, {size(ed)})")
+                t0 = time.time()
+                half_min = (min_at[0] - sw // 2, min_at[1])
+                shots = _record(lambda: touch.tap(*half_min), 1.4)
+                _save("felre-ki", shots)
+                got, errs = _live(t0, "down")
+                low = {w["identifier"]: bool(w.get("minimized")) for w in toplevels.list_windows() if w.get("identifier")}
+                check(low.get(ch["identifier"]) and not low.get(ed["identifier"]) and half(ed) and len(got) == 1 and not errs,
+                      f"[kezdogomb] felre: csak a Chromium kerül le, élő képpel, a másik a helyén marad ({low}, {got}, {errs})")
+                toplevels.activate_window(ch)
+                time.sleep(1.2)
+                check(half(ch), f"[kezdogomb] felre: a lerakott ablak a felébe jön vissza ({size(ch)})")
                 toplevels.close_window(opened.pop())
                 time.sleep(0.8)
+                check(half(ch), "[kezdogomb] felre: a megmaradó nem nő meg, amikor a másik bezárul")
                 toplevels.set_window_maximized(ch, on=True)
                 toplevels.activate_window(ch)
                 time.sleep(1.0)
@@ -2680,11 +2669,11 @@ def main(argv):
                     help="Csak a bemondás szövegkártyája: rovid hosszu kritikus nelkul nema billentyuzet keret zar video (üresen "
                          "mind); a nyitott appokat lerakja, de nem zárja be")
     ap.add_argument("--live-home-only", nargs="*", metavar="LÉPÉS", default=None,
-                    help="Csak a felhúzás élő képe: youtube teljes chromium szoveg osztott (üresen mind)")
+                    help="Csak a felhúzás élő képe: youtube teljes chromium szoveg (üresen mind)")
     ap.add_argument("--home-button-only", nargs="*", metavar="LÉPÉS", default=None,
                     help="Csak a Kezdőlap gomb és az újranyitás: youtube teljes chromium szoveg gyors panel (üresen mind)")
     ap.add_argument("--minimize-only", nargs="*", metavar="LÉPÉS", default=None,
-                    help="Csak a fejléc Lerakás gombja és az újranyitás: youtube chromium szoveg gyors osztott x (üresen mind)")
+                    help="Csak a fejléc Lerakás gombja és az újranyitás: youtube chromium szoveg gyors felre x (üresen mind)")
     ap.add_argument("--sleep-close-only", nargs="*", metavar="LÉPÉS", default=None,
                     help="Csak a bezárás alvó Androidnál: x valto mind ujra, és a visszaalvás: vissza (üresen mind)")
     ap.add_argument("--panel-only", nargs="*", metavar="LÉPÉS", default=None,

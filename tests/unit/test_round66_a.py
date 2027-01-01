@@ -98,8 +98,7 @@ class Test02SuppressedAndroidLaunch(unittest.TestCase):
             package="com.pelda.a",
             mode="close",
         )
-        with mock.patch.object(ctl, "_park_active_pair_for_launch", return_value=None), \
-                mock.patch.object(ctl, "_capture_fg_thumb"):
+        with mock.patch.object(ctl, "_capture_fg_thumb"):
             ctl.note_app_launch("android:com.pelda.b", app_id="waydroid.com.pelda.b", package="com.pelda.b")
         self.assertIsNone(ctl.match_suppressed_window({"app_id": "waydroid.com.pelda.a", "title": "A"}))
         self.assertEqual(

@@ -279,7 +279,8 @@ class OpenTest(LiveCase):
     def setUp(self):
         super().setUp()
         self.why = None
-        self.live._refusal = lambda opening=False: self.why
+        self.live._refusal = lambda opening=False, one=False: self.why
+        self.live.app.nav._current_windows.return_value = []
         self.live.app.current_ds_theme.return_value = "dark"
         self.live._report = mock.Mock()
         self.win = {"identifier": "ablak", "app_id": "chromium", "minimized": True}
@@ -380,7 +381,6 @@ class HomeWhileOpeningTest(unittest.TestCase):
             setattr(ctl, name, mock.Mock())
         ctl._current_windows = lambda: []
         ctl._detect_foreground_app = lambda wins: None
-        ctl._active_pair_for_fg = lambda fg, wins=None: (None, "")
         with mock.patch.dict(os.environ):
             os.environ.pop("PTH_TEST", None)
             ctl.go_home(reason="dbus")

@@ -134,8 +134,8 @@ A *Beállítások › Megjelenés › „Animációk”* kapcsoló (alapból BE,
 
 ### Színek
 
-Egy palettából él minden felület (`design.palette("light" | "dark")`): a launcher, az alsó sáv, az ablakfejlécek, az
-osztó, a billentyűzet, az indítókép és a felugró panelek.
+Egy palettából él minden felület (`design.palette("light" | "dark")`): a launcher, az alsó sáv, az ablakfejlécek, a
+szélre húzás kijelölése, a billentyűzet, az indítókép és a felugró panelek.
 
 | Szerep | Token | Világos | Sötét |
 | --- | --- | --- | --- |
@@ -163,8 +163,8 @@ osztó, a billentyűzet, az indítókép és a felugró panelek.
 
 - **Új szín = egy új sor** az `ACCENTS`-ben: a választó, a paletta és a tesztek onnan veszik. Ismeretlen kulcs: fekete-fehér.
 - **Egy helyen dől el:** `design.use_accent(beállítások)` állítja, a `palette()` magától azzal számol; paraméterként nem jár körbe.
-- **Azonnal vált** (kb. 0,1 mp), újraindítás nélkül: a launcher újratölti a CSS-t, az alsó sáv és a billentyűzet a stílusfájlját, a futó
-  osztó kérést kap. Az ablakok `accent-<kulcs>` osztálya is vált: a GTK a stílusokat az osztálynevek szerint tárolja, és a már
+- **Azonnal vált** (kb. 0,1 mp), újraindítás nélkül: a launcher újratölti a CSS-t, az alsó sáv és a billentyűzet a stílusfájlját, a
+  labwc a témáját. Az ablakok `accent-<kulcs>` osztálya is vált: a GTK a stílusokat az osztálynevek szerint tárolja, és a már
   felépített, de még nem látott lapokon enélkül a régi szín maradna.
 - **Árnyék** csak lebegő ablak és panel alatt lehet, halk és szürke. A Gyorsbeállítások alatt nincs: ott sötétített a háttér, és az
   árnyék az első megnyitást akasztaná.
@@ -209,7 +209,7 @@ elem a csempéhez és a laphoz képest ≥ 3:1. Régi, kézzel beírt szín a fo
   számítással (a beállított helyre; hiányzó hely esetén alapértelmezett tartalék koordinátával).
   Sarki nap / éjszaka esetén (nincs napkelte) a nap magassága dönt. Egyetlen közös forrás
   (`design.resolve_current_theme` / `display.resolved_appearance`) szolgálja ki a launchert, a
-  `labwc` ablakfejlécet, az alsó sávot (`waybar`) és az osztót (`splitter.py`) is. A kezdőlap
+  `labwc` ablakfejlécet és az alsó sávot (`waybar`) is. A kezdőlap
   háttere közben folyamatosan az égboltot követi.
 - **Világos / Sötét:** a dizájnrendszer rögzített palettája. Az Égbolt háttér és az óra
   a témától függetlenül a valódi napállást követi.
@@ -648,15 +648,15 @@ Minden régi `theme.py` / `.modal-panel` / `.mono` felugró ablak (`TileContextM
   - **Chromium és webappok:** az oldalsó húzásunk ott nem lép, a Chromium saját, nyilas húzása dolgozik (balról vissza, jobbról előre; ehhez az ujjnak a képernyő kb. harmadát kell megtennie). Az `OverlayScrollbar` kapcsoló kell hozzá: a 15 képpontos görgetősáv elnyelné a jobb szélről indított húzást.
   - **Beállítás (`config.sh`, `gestures.sh`):** 70 egység úthossz, 2 mp időkorlát, 23° tűrés (kisebbnél a ferde húzás két irány közé esne). A `lisgd` megvárja a parancs végét, ezért mind `&`-tel indul. Vízszintes csúszka vagy kártyasor húzása közben a szélmozdulat nem lép vissza (`ds.note_h_drag`).
   - **Szélső csíkok (`fullscreen_edge.py`):** az app nem kapja meg a szélről indított érintést. Teljes képernyőn mind a négy szélen, előtérben lévő Android-appnál a két oldalon (a fejléctől az alsó sávig vagy az Android-billentyűzetig) áll láthatatlan, a kijelző 1/64-e széles réteg. Enélkül az Android Beállítások bal hasábja kapná a fókuszt, és onnan a Vissza hatástalan.
-  - **Ablakfejléc (`rc.xml`, `Title` / `Drag`):** a teljes méretű és a kis ablak a fejlécénél húzható, az Android-ablak és a régióba tett (osztott nézet, billentyűzet fölötti) ablak nem. A képernyő szélén 12 egységnyi láthatatlan csík (`fullscreen_edge.py`, `title`) fogja meg a felülről lehúzott ujjat, hogy az ne rántsa el az appot; a gombokat nem takarja.
-  - **Kisebb ablak (`rc.xml` + `small_window.py`):** a kisebb méretet a labwc tárolja. Az ablakszabály a teljes méret előtt a `pth-small` régiót (17% / 66%) adja meg neki, így az első visszaváltás már oda visz; a gazda saját mérete ezután felülírja. A gomb `UnSnap`-pel vált vissza, nem `ToggleMaximize`-zal, mert a régió a teljes méret alatt is az ablakon marad. A `small_window.py` csak a váltás után lép: 90% fölötti tárolt méretnél újra a kétharmad jön, a legkisebb mérete miatt kilógó ablak középre kerül. A billentyűzet és az osztott nézet régióval méretez, ezért a tárolt méretet nem rontja el.
+  - **Ablakfejléc (`rc.xml`, `Title` / `Drag`):** a teljes méretű, a félre tett és a kis ablak a fejlécénél húzható, az Android-ablak és a billentyűzet fölé került ablak nem. A képernyő szélén 12 egységnyi láthatatlan csík (`fullscreen_edge.py`, `title`) fogja meg a felülről lehúzott ujjat, hogy az ne rántsa el az appot; a gombokat nem takarja.
+  - **Kisebb ablak (`rc.xml` + `small_window.py`):** a kisebb méretet a labwc tárolja. Az ablakszabály a teljes méret előtt a `pth-small` régiót (17% / 66%) adja meg neki, így az első visszaváltás már oda visz; a gazda saját mérete ezután felülírja. A gomb `UnSnap`-pel vált vissza, nem `ToggleMaximize`-zal, mert a régió a teljes méret alatt is az ablakon marad. A `small_window.py` csak a váltás után lép: 90% fölötti tárolt méretnél újra a kétharmad jön, a legkisebb mérete miatt kilógó ablak középre kerül. A billentyűzet régióval, a szélre húzás a labwc saját félre tételével méretez, ezért a tárolt méretet egyik sem rontja el. A félre tett ablakhoz a `small_window.py` nem nyúl.
   - **Ablakok mozgása (`window_motion.py`, `live_home.py`):** ami méretet vált, a mostani helyéről a leendőre megy (260 ms, közös görbe); ami lekerül, a csempéjébe repül; ami bezárul, helyben tűnik el (200 ms).
     - *Menete:* a méretgomb és a duplakopp a `window-size.sh`-n és egy csövön át szól a felületnek (ha az nem fut, a labwc azonnal vált). Elkészül a képernyőkép, az élő kép rétege eltakarja az ablakot, alatta a labwc a `W-C-A-t` paranccsal vált, a réteg pedig a képet viszi a helyére, és 100 ms alatt elhalványul a valódi ablak fölött.
     - *A végső hely a labwc-től jön:* a `W-C-A-p` a rejtett mutatót az ablak két sarkába és a közepére viszi, a réteg pedig a belépéseiből olvassa ki a téglalapot. Kilógó ablaknál a hely nem olvasható, ott azonnali a váltás.
     - *A kép:* a fejléc állandó magasságú, a bal fele balra, a gombsora jobbra tapad; a tartalom arányosan méreteződik, a felesleg levágódik. Lassú appra legfeljebb 0,5 mp-et vár. Más látszó ablak mögött kicsinyítéskor a valódi háttér látszik.
     - *Azonnali váltás marad:* ahol az élő kép sem indulhat, nyitott billentyűzetnél, a saját fejlécű (GNOME) appok duplakoppintásánál és a fejlécnél lehúzásnál (az a labwc saját mozgatása).
-    - *Osztott nézet és teljes képernyő (`Scenes`, `Scene`):* a végső helyek a `splitter.py` elrendezéséből ismertek, mutatós helykeresés nincs. A réteg minden ablak képét a helyéről a helyére viszi, a takarásból jövő ablak 94%-ról nyílik ki, amikor már átrajzolta magát (200 ms). Alatta a `Placer` teszi helyre a valódi ablakokat, az aktívat utoljára. Teljes képernyőnél a fejléc és a sáv kiúszik, a képük a visszaútra megmarad.
-    - *Az osztó:* külön folyamat, a mozgással együtt indul, de az ablakát csak a helyre tétel után mutatja (`mark_placed`), hogy a fókuszt ne vigye el. A helyét addig egy csík pótolja, amíg a csövön meg nem jön a `ready` (legfeljebb 1,5 mp). A cserét és az arányt ő kéri a felülettől; ha az 400 ms-ig nem felel, maga vált. Ujjal húzás közben minden a régi.
+    - *Félre (ablakmenü) és teljes képernyő (`Scenes`, `Scene`):* a végső hely előre ismert. A réteg az ablak képét a helyéről a helyére viszi, a mögötte lévő ablak 94%-ról nyílik ki, amikor már kirajzolta magát (200 ms). Alatta a `Placer` teszi helyre a valódi ablakot. Teljes képernyőnél a fejléc és a sáv kiúszik, a képük a visszaútra megmarad. Más látszó ablak mellől félre téve azonnal vált, mint a szélre húzás végén.
+    - *Egyetlen ablak (`put_down`, `vanish(one=True)`):* ha a kis, félre vagy negyedbe tett ablak mellett más is látszik, a lerakás és a bezárás csak azt viszi el. A réteg ilyenkor átlátszó: a mozgó kép mögött a valódi képernyő látszik, a többi ablak a helyén marad, és nem nő meg.
     - *Megszakítás:* mozgás közben ugyanaz a gomb a végén fordul vissza (kétszer nyomva semmi). A Kezdőlap a képet onnan viszi el, ahol tart; ha a másik ablak már előtűnt, és bezárásnál vagy az Appváltónál is, előbb a helyére ér minden.
     - *Próba:* `tests/motion_probe.py` (képsorok, késő kockák, nyugalmi terhelés, szivárgás).
   - **Kilépő takarás (`app_exit.py`):** a fejléce a képernyő friss képe, így nem ugrik. Kis ablaknál nincs takarás, mögötte a Kezdőlap él.
@@ -673,18 +673,18 @@ Minden régi `theme.py` / `.modal-panel` / `.mono` felugró ablak (`TileContextM
     - *Vége:* az app a réteg alatt kerül le (`go_home(on_gone=…)`, kilépő takarás nélkül), a réteg a Kezdőlap új képkockái és a billentyűzet lecsúszása után tűnik el, legkésőbb 2 mp múlva.
     - *Kezdőlap gomb:* ugyanez a mozgás magától, 330 ms alatt. A sávra tett ujjnál már elkészült képpel, a felengedéskor indul (a gomb később érkező parancsa ilyenkor hatástalan).
     - *Lerakás gomb:* ugyanaz, mint a Kezdőlap gomb, de a kép a koppintáskor készül (kb. 60–85 ms). Ahol az élő kép nem indulhat, a kilépő takarás jön. Az X-é marad a helyben eltűnő takarás: ami a csempébe repül, az fut tovább, ami helyben tűnik el, az bezárult.
-    - *Újranyitás a csempéről:* a Kezdőlapra lépéskor megőrzött kép (ablakonként, legfeljebb 4, 30 percig, csak a memóriában) 280 ms alatt a csempéből teljes méretre nő. Az ablak a réteg első képkockája után jön elő, és 100 ms-os áttűnéssel veszi át a helyét; ha 1,2 mp-ig sincs kint, az indítókép vár tovább. Osztott nézet és nyitott billentyűzet képe nem őrződik meg. A sáv bármelyik gombja és a Kezdőlap másik gombja azonnal leállítja.
+    - *Újranyitás a csempéről:* a Kezdőlapra lépéskor megőrzött kép (ablakonként, legfeljebb 4, 30 percig, csak a memóriában) 280 ms alatt a csempéből teljes méretre nő. Az ablak a réteg első képkockája után jön elő, és 100 ms-os áttűnéssel veszi át a helyét; ha 1,2 mp-ig sincs kint, az indítókép vár tovább. Nyitott billentyűzet képe nem őrződik meg. Ha a Kezdőlap mellett vagy a sáv alatt más ablak is látszik, a réteg átlátszó, és az ablak a mozgás végén jön elő; ami egy kis vagy félre tett ablak mellett már látszik, az mozgás nélkül csak előre jön. A sáv bármelyik gombja és a Kezdőlap másik gombja azonnal leállítja.
     - *Nincs élő kép* (marad a régi út): kikapcsolt animáció, processzoros rajzolás, fekete vagy 120 ms-nál később elkészülő kép, Kezdőlap, Beállítások, Appváltó, Gyorsbeállítások, képkeret, takarítási zár, induló vagy épp távozó app.
   - **Felhúzás és megállás = Appváltó (`switcher_flight.py`):** a `lisgd` tartást nem ismer, ezért a `live_home.py` figyeli ugyanazt az ujjat, 30 ms-onként, csak amíg felfelé elindulva lent van.
     - *Megállás (`Still`):* a 70 egységes határ fölött 0,3 mp, 9 egységnyi remegéssel; ha az idő két felének átlagos helye 3 egységnél jobban eltér (20 egység/mp fölött), az még húzás.
-    - *Mozgás (`Flight`, 300 ms):* az Appváltó ablaka először ugyanazt a képet mutatja, mint az élő réteg, és csak utána tűnik el a réteg; innen egyetlen ablak mozog. A kép a kártyájába simul, a fejléce közben levágódik (a többi előnézeten sincs), a pár két fele a saját helyére megy. A fátyol az út 55%-ára teljes, a Kezdőlap képe csak utána tűnik el mögüle. A friss előnézet a mozgás után készül, és átúszva veszi át a helyet (`Landed`).
+    - *Mozgás (`Flight`, 300 ms):* az Appváltó ablaka először ugyanazt a képet mutatja, mint az élő réteg, és csak utána tűnik el a réteg; innen egyetlen ablak mozog. A kép a kártyájába simul, a fejléce közben levágódik (a többi előnézeten sincs), a félre tett ablak a saját helyéről indul. A fátyol az út 55%-ára teljes, a Kezdőlap képe csak utána tűnik el mögüle. A friss előnézet a mozgás után készül, és átúszva veszi át a helyet (`Landed`).
     - *Egy mozdulat, egy művelet:* a mozdulat elhasználtnak számít (`bar_touch.note_spent`), a `lisgd` elengedéskor indított `nav.py` parancsa az indulási ideje alapján eldobja magát (`gesture_spent`).
     - *Élő kép nélkül* (kikapcsolt animáció, processzoros rajz, késő kép, Kezdőlap) az Appváltó a szokásos módján nyílik. Nyitott panelnél, képkeretnél, takarítási zárnál, első indításkor és betöltés közben a megállás semmit nem tesz.
     - *Teljes képernyős app fölött* az Appváltó az alsó sáv helyét is kitölti.
     - *Az Appváltóban* a szélsávból befelé húzott ujj a Visszáé, nem a kártyasoré (`is_edge_pull`): a görgetése közben a Vissza nem lépne.
   - **Egér (VNC):** a sávról húzott egeret a `bar.py` adja át (`pull`), a Kezdőlap ugyanazt teszi vele, mint az ujjal. Gesztusoknál a két szélen `2` képpontos csík (`fullscreen_edge.py`) fogja a befelé húzást; panel nyílásakor újra legfelülre kerül.
   - **Melyik csempéé az ablak (`running_apps.tile_rank`):** pontos azonosító, azonos app, névminta; ezen belül a hosszabb nyer. A címből lett mintánál a gépnév egésze számít. Próba: `tests/gesture_probe.py`.
-- **Későbbi körök (tervezett sorrend):** 2. Gyorsbeállítások központ + Most szól + rendszer-pirula + takarítási zár; 3. Appváltó kártyás áttekintő + ablakfejléc + osztó + app újraindítás; 4. Egységes kereső, auto-visszatérés a Kezdőlapra, szövegméret, érintési hang + lenyomás-effekt, indítóképernyő.
+- **Későbbi körök (tervezett sorrend):** 2. Gyorsbeállítások központ + Most szól + rendszer-pirula + takarítási zár; 3. Appváltó kártyás áttekintő + ablakfejléc + app újraindítás; 4. Egységes kereső, auto-visszatérés a Kezdőlapra, szövegméret, érintési hang + lenyomás-effekt, indítóképernyő.
 
 > Új/finomított tokenek indoklása: `wb_height` (`56 dp`), `wb_btn_h` (`52 dp`), `wb_btn_min_w` (`68 dp`),
 > `wb_icon` (`28 dp`), `RADIUS["wb_btn"]` (`18 dp`),
@@ -706,13 +706,13 @@ a meglévő `android.py toggle-window` / `close-active` útvonallal), a Launcher
   `display.sync_waybar_theme` a waybarral együtt újragenerálja, a `labwc --reconfigure` viszont csak akkor
   megy ki, amikor látszik is (`theme_reload_due`: van keretes ablak elöl), különben megvárja; friss telepítésen a `display.py prepare` / `apply` készíti el (tartalék: a `config.sh`
   statikus `themerc-override`-ja). Betű: `Ubuntu Sans` félkövér (`wm_title`, `15 dp`).
-- **Elrendezés (`WM_LAYOUT = icon:shade,desk,max,iconify,menu,close`):** balra az app ikonja és a
-  címe, jobbra `⛶` Teljes képernyő, `▭` Félképernyő (balra, újabb koppintásra jobbra), `▢` Teljes
+- **Elrendezés (`WM_LAYOUT = icon:shade,max,iconify,menu,close`):** balra az app ikonja és a
+  címe, jobbra `⛶` Teljes képernyő, `▢` Teljes
   méret (teljes méretben `win_restore`), `_` Kicsinyítés, egy üres rés, és a jobb szélen az `X`.
 - **Miért nem 7 egyedi gomb:** a labwc fejléce csak a beépített gombtípusokat ismeri (`icon`, `menu`,
   `iconify`, `max`, `close`, `shade`, `desk`), saját gombot nem. A ki nem használt típusokat
-  átkötöttük: `shade` → `ToggleFullscreen`, `desk` (`AllDesktops`) → `SnapToEdge` bal/jobb, `menu`
-  (`WindowMenu`) → semmi. Ez utóbbi adja a Bezárás előtti biztonsági távolságot, egy `1 egység`
+  átkötöttük: `shade` → `ToggleFullscreen`, `menu`
+  (`WindowMenu`) → semmi; a `desk` kimarad. Ez utóbbi adja a Bezárás előtti biztonsági távolságot, egy `1 egység`
   vékony, halvány jellel (`win_gap.svg`). Az ikonra koppintva kis ablakmenü (`pth-window`: Bal
   oldali félre, Jobb oldali félre, Teljes méret, Teljes képernyő, Kicsinyítés) nyílik. Az Android
   **Álló / fekvő** váltója nem fér a fejlécbe (nincs több gombtípus), ezért az alsó sáv kapott rá egy
@@ -744,36 +744,43 @@ a meglévő `android.py toggle-window` / `close-active` útvonallal), a Launcher
   az állapotfájl (`$XDG_RUNTIME_DIR/pi5-touch-home/fullscreen.json`, `suppressed`) jegyzi meg: amíg
   az app teljes képernyős marad, ablakváltás után sem ugrik vissza.
 - **Átmenet-zár (`enter_blocked()`):** az app `fs=0 → 1` váltását a figyelő csak
-  nyugalmi állapotban követi. Ablakmód-váltás közben és után `3,5 mp`-ig (saját `enter`/`exit` után `1,6 mp`-ig), futó
-  osztónál, illetve ha az Android kijelzőmérete nem a nyugalmi ablakméret (±8 px), az `fs=1` csak új alapállapot. Ok: a videóoldalon álló YouTube elforgatáskor magától
+  nyugalmi állapotban követi. Ablakmód-váltás közben és után `3,5 mp`-ig (saját `enter`/`exit` után `1,6 mp`-ig),
+  illetve ha az Android kijelzőmérete nem a nyugalmi ablakméret (±8 px), az `fs=1` csak új alapállapot. Ok: a videóoldalon álló YouTube elforgatáskor magától
   teljes képernyős videóra vált – ez a mi átméretezésünk mellékhatása, nem felhasználói kérés. Visszahozáskor (Ház / Lerakás / Appváltó) az első `dumpsys` válasz `reconcile=True`-val összhangba hozza az ablak és az app állapotát.
-- **Osztott nézet és Waydroid:** a Waydroid a következő configure-nál a megelőző (nudge) méretre ugrik
-  vissza, ezért az osztó az Android ablakot utolsóként méretezi, és ő marad fókuszban
-  (`splitter.placement_steps()`). Az OSK-ablakelkerülő (`osk_proxy.WindowAvoider`) futó osztónál nem
-  méretez, és csak a saját zsugorítását állítja vissza (`still_shrunk()`).
 - **Egeres kilépő csík:** minden bekapcsoláskor új `Gtk.Window`; kiváltáskor nem rejtjük el a mutató
   alatt (a GTK a mutató alatt elrejtett, majd újra megjelenő felületnél nem ad belépési eseményt).
 
 > Új tokenek indoklása: `wm_bar = 44 dp` (érintési minimum, egyben a fejléc magassága),
 > `wm_btn_w = 48 dp` (a gomb szélesebb, mint magas, így könnyebb eltalálni. `52 dp`-vel az álló,
 > 9:16-os Android-ablakon (`372 px` 720p-n, `558 px` 1080p-n) a labwc elhagyta a `⛶` gombot; `48 dp`-vel
-> az ikon és mind a 6 gombhely kifér, ezt egységteszt őrzi), `wm_btn_gap = 2 dp`, `wm_pad_x = 4 dp`,
+> az ikon és mind az 5 gombhely kifér, ezt egységteszt őrzi), `wm_btn_gap = 2 dp`, `wm_pad_x = 4 dp`,
 > `wm_glyph = 22 dp` (a `28 dp`-s alsó sávnál kisebb, mert a fejléc másodlagos), `wm_title`
 > (`15 dp` / 600), `RADIUS["wm_window"] = 10 dp` (`cornerRadius`). Színek: a fejléc
 > mindig a paletta `bar` színe (egy anyag az alsó sávval), az aktív ablakot a világos cím és a `mark` színű keret
 > jelöli, az inaktív cím `dim` (`≥ 4,5:1`), az ablakmenü a `plate` / `sel` színekből áll.
 
-### 5. lépcső – Osztó és kártyás Appváltó (v0.3, C + D)
+### 5. lépcső – Szélre húzható ablakok és kártyás Appváltó
 
-**Osztó (`src/splitter.py`).** A `▭` (vagy az ablakmenü *Osztott nézet*, illetve két Linux ablak *Bal / Jobb oldali félre* tétele) a két legutóbbi
-Linux / böngésző ablakot egymás mellé teszi, közéjük `DIV_DP = 24 dp` széles fogantyút (`bar` sáv, `dim`
-pirula, húzás közben `mark`). Egyetlen félre tett ablaknál elválasztó nem készül; rendszer-kérdésablakok (`xdg-desktop-portal`, `polkit`, `gcr-prompter`, `pinentry` stb.) és `parent`-es párbeszédablakok nem szüntetik meg az osztást, és fejlécükön a Bezárás kivételével a többi gomb tétlen; az elválasztó húzása vagy érintése után az előtte aktív app kapja vissza a fókuszt. *(A képernyőszélre húzás a `labwc 0.20.2`-ben nem figyelhető meg megbízhatóan pozíció- vagy snap-esemény hiányában.)* Húzás a legközelebbi arányra pattan: `30 / 50 / 70 %`;
-duplakopp (< 0,45 mp) = a két oldal cseréje. Az elhelyezés labwc-billentyűparancsokkal megy
-(`UnMaximize` + `ResizeTo` + `MoveTo` a fókuszban lévő ablakra, `display.split_keybinds_xml()`),
-mert a Pi-n nincs `gtk-layer-shell`, és új csomagot nem telepítünk. Az osztó `AlwaysOnTop`
-(különben a szomszéd ablakok átméretező sávja elnyeli az érintést), és kilép, ha a pár egyik
-ablaka eltűnik, teljes méretre vált, vagy egy harmadik app kerül előtérbe. Napló:
-`~/.cache/pi5-touch-home/splitter.log` (64 KB).
+**Szélre húzható ablakok (`rc.xml`, `<snapping>`).** Az ablakot a fejlécénél a szélre húzva, elengedéskor a labwc teszi oda:
+
+| Hová | Mi lesz |
+|---|---|
+| bal vagy jobb szél (36 egység FullHD-n) | a képernyő fele |
+| sarok (96 egység) | negyed |
+| felső szél | teljes méret |
+| máshol | ott marad, a saját méretében |
+
+- **Kijelölés:** húzás közben a labwc rajzolja, pontosan a leendő helyen, a sáv fölött. A színe a kiemelőszín 30%-os kitöltéssel és
+  kettős kerettel (`snapping.overlay.edge.*`, a `design.build_labwc_themerc` írja), így sötét és világos háttéren is látszik.
+- **Minden ablak önálló:** nincs pár és nincs osztó. A félre tett ablak a fejlécénél elhúzva, vagy a ▢ gombbal teljes méretre, onnan
+  újabb nyomásra a saját kisebb méretére vált; teljes képernyőből a felébe tér vissza. A széleinél méretezve szabad ablak lesz belőle.
+- **Mi kerül le:** ha a nem teljes méretű ablak mellett más is látszik, a Lerakás, a Bezárás és a sáv ikonja csak azt az egyet viszi
+  el (`toplevels.seen_beside`, `NavigationController._others_seen`). Teljes méretűnél, vagy ha más nem látszik, a Kezdőlap jön. A
+  Kezdőlap gomb és a felhúzás mindent lerak. A billentyűzet fölé húzódott teljes méretű ablak teljes méretűnek számít (`lifted`).
+- **Amit a labwc (0.20.2) nem tud:** nem jelzi, hogy egy ablak félre került; a parancsok a `tiled` lekérdezést, a felület az ablak
+  mért helyét használja (`window_motion.is_tiled`). Az alsó szélt nem lehet külön kikapcsolni: oda húzva az alsó felet adja.
+- **Android:** mindig teljes méretű, nem húzható és nem tehető félre.
+- **Próba:** `tests/snap_probe.py` (kijelölés képei, a teljes menet, gépelés félre tett ablakban).
 
 **Kártyás Appváltó (`src/app_switcher.py`).** Teljes szélességű alsó panel az alsó sáv fölött:
 fejlécben cím + ablakszám, RAM-sáv (`/proc/meminfo`, `RAM: 3,9 / 8 GB`, `mark` kitöltés),
@@ -843,8 +850,8 @@ amiből kinőtt.
 **Gyorsbeállítások központ (`src/quick_settings.py`, `gtk4-layer-shell`).** Az alsó sáv jobb
 szélén lévő állapot-buborék alulról, a külső szélére igazítva, az alsó sáv fölé nyitja a felületet
 `Gtk4LayerShell.Layer.OVERLAY` rétegen (`KeyboardMode.ON_DEMAND`, `exclusive_zone = -1`), így a háttér-sötétítés (`ds-modal-backdrop`) a teljes képernyőt egyenletesen elsötétíti az alsó sáv (`waybar`) fölött a dokk sávjában is, miközben a `waybar` érintetlen marad.
-Így a panel nem ablak (`toplevel`), nem jelenik meg az Appváltóban, nem zavarja az osztott
-nézetet és a `waydroid-fswatch`-ot, és valódi teljes képernyős Android/Linux appok fölött is
+Így a panel nem ablak (`toplevel`), nem jelenik meg az Appváltóban, nem zavarja az egymás
+mellett álló ablakokat és a `waydroid-fswatch`-ot, és valódi teljes képernyős Android/Linux appok fölött is
 látszik. *(Fontos technikai szabály: `libgtk4-layer-shell.so.0` betöltése `ctypes.CDLL` +
 `RTLD_GLOBAL` útján, szigorúan a `import gi` előtt történik a `launcher.py` és a `clean_lock.py`
 folyamatokban; globális `LD_PRELOAD` tilos, mert a GTK3-as `waybar` összeomlik tőle.)*
@@ -1062,8 +1069,7 @@ generált konfiggal, GTK3 próbaablakokkal: `pth-demo` (Linux, szerveroldali fej
 `android-max`, `android-auto-fs` (az app kérte), `android-fs`, `android-fs-utan`, valamint
 3× nagyított fejlécek: `linux-max-fejlec3x`, `linux-inaktiv-fejlec3x`, `linux-fel-jobb-fejlec3x`,
 `android-max-fejlec3x`, `android-allo-fejlec3x`.
-Osztó és Appváltó (C + D, ugyanott): `oszto-50`, `oszto-csere` (duplakopp után), `oszto-30`,
-`oszto-70`, 3× kivágás `oszto-50-3x` / `oszto-30-3x`, `oszto-30-android-fejlec3x`, valamint
+Két fél és Appváltó (ugyanott): `felek`, `felek-bal-3x`, valamint
 `appvalto` és `appvalto-3x` (kártyás Appváltó, Linux + Android kártya).
 
 Gyorsbeállítások központ, pirula, takarítási zár és Kijelző (v0.3, `tests/out/v03-qs/`, 1280×720,
@@ -1093,7 +1099,7 @@ utáni éles futás `176 OK, 0 HIBA`.
 
 Képernyő-billentyűzet javítása (`src/osk_proxy.py`, `src/ds.py`, `src/display.py`, `src/launcher.py`, `tests/out/v03-kb/`):
 - **Gyökérok:** a `squeekboard` `zwlr_layer_surface_v1.set_exclusive_zone(360)` kérése minden maximalizált ablakot (`Launcher`, `Chromium`, `Waydroid`) összenyomott: a Kezdőlap elrendezése felugrott, záráskor a szűk ablakok mögött 0,5 mp-ig kilátszott a `labwc` fekete háttere, a `Waydroid` pedig átméretezéskor fekete villanást és `220 dp` sávosodást kapott.
-- **Megoldás:** `osk_proxy.py` Wayland-proxy `0`-ra állítja az `exclusive_zone`-t (a Kezdőlap nem mozdul), `wl_shm` `memfd` segítségével `~160 ms`-os alulról felfelé / lefelé csúszó animációt rajzol az alsó sáv fölött (az `Animációk` kapcsolót követve), a `Beállítások` (`osk_layout.current_height()`, összes szövegmező `watch_entry` + D-Bus `Visible` figyelés) magától a billentyűzet fölé gördül, a normál `Chromium`/Linux ablakokat (`W-C-A-k` / `W-C-A-j`) pedig a nyitott billentyűzet takarásában méretezi át és állítja vissza villanás nélkül (a `Waydroid` mérete érintetlen marad). A 7–7b. körben beépített koppintás-kapu (`OskTapGate`) és érintés-figyelő (`TouchGestureTracker`) csak rövid, alig elmozduló, az app területére eső érintést fogad el koppintásnak (sáv, billentyűzet, húzás és hosszú nyomás kizárva), osztott nézetben az első érintést átengedi, `NETLINK_KOBJECT_UEVENT`-tel követi az érintőeszköz újracsatlakozását, a Számológépben csak a sáv gombját engedi, kézi bezárás után a link-koppintást nem engedi vissza, a magyar kiosztás elrejtő gombját (`F24`) pedig a proxy az app elől kiszűri. Az `osk/gate` napló kizárólag rögzített `action`/`reason` szavakat ír (szöveg és koordináta soha).
+- **Megoldás:** `osk_proxy.py` Wayland-proxy `0`-ra állítja az `exclusive_zone`-t (a Kezdőlap nem mozdul), `wl_shm` `memfd` segítségével `~160 ms`-os alulról felfelé / lefelé csúszó animációt rajzol az alsó sáv fölött (az `Animációk` kapcsolót követve), a `Beállítások` (`osk_layout.current_height()`, összes szövegmező `watch_entry` + D-Bus `Visible` figyelés) magától a billentyűzet fölé gördül, a normál `Chromium`/Linux ablakokat (`W-C-A-k` / `W-C-A-j`) pedig a nyitott billentyűzet takarásában méretezi át és állítja vissza villanás nélkül (a `Waydroid` mérete érintetlen marad). A 7–7b. körben beépített koppintás-kapu (`OskTapGate`) és érintés-figyelő (`TouchGestureTracker`) csak rövid, alig elmozduló, az app területére eső érintést fogad el koppintásnak (sáv, billentyűzet, húzás és hosszú nyomás kizárva), az egymás mellett álló ablakok közül a másikba tett első érintést átengedi, `NETLINK_KOBJECT_UEVENT`-tel követi az érintőeszköz újracsatlakozását, a Számológépben csak a sáv gombját engedi, kézi bezárás után a link-koppintást nem engedi vissza, a magyar kiosztás elrejtő gombját (`F24`) pedig a proxy az app elől kiszűri. Az `osk/gate` napló kizárólag rögzített `action`/`reason` szavakat ír (szöveg és koordináta soha).
 
 ---
 
@@ -1140,7 +1146,7 @@ A vezérlő nyilvántartja:
 - A Waydroid `multi_windows=false` módban egyetlen Wayland-felületet (`waydroid.*`) tart fenn, amelyen belül az Android-appok váltanak.
 - **Lerakás (`_`):** a `toplevels.py` többé nem támaszkodik vakon másik Wayland-kapcsolatból származó `handle_id`-re (ami 2. appnál elcsúszhatott), hanem azonosító + `app_id`/Android-osztály alapján keresi meg a látható Android-ablakot, és `minimize_all_app_windows()` hívással minden nem-launcher ablakot lerak (így a háttérben maradt appok sem ugranak elő). A futó Android-appok a `waydroid.open_packages` listában maradnak és az Appváltóban kártyaként látszanak.
 - **Bezárás (`X`):** `android.close_app(pkg, keep_hidden=True)` csak a megadott csomagot állítja le (`am force-stop`), eltávolítja a nyitottak közül, és a Waydroid felületet lerakja ahelyett, hogy egy másik háttér-appot automatikusan előrehozna.
-- **Bezárás kérdéssel (`close_question.py`):** Linux- és Chromium-ablaknál a takarás a képernyő friss képe, alatta megy a bezárási kérés. Ha az ablak eltűnt (általában 5–30 ms), jön a szokásos kifutás. Ha az app kérdez, a takarás azonnal eltűnik, és az ablak a kérdéssel elöl marad; osztott nézetben a pár is. A kérdést az akadálymentesítési buszon (AT-SPI) ismerjük fel: az ablakban `dialog` szerepű elem van. 0,6 mp után a lassan záródó app fölül is lekerül a takarás. A navigáció megjegyzi a bezárni kért ablakot (`_closing`), és a későbbi eltűnésekor viszi a felhasználót a Kezdőlapra. A kérdés gombjára tett koppintás nem hoz fel billentyűzetet (`asking` a `nav-state.json`-ban). Az Android-appok bezárása nem erre megy.
+- **Bezárás kérdéssel (`close_question.py`):** Linux- és Chromium-ablaknál a takarás a képernyő friss képe, alatta megy a bezárási kérés. Ha az ablak eltűnt (általában 5–30 ms), jön a szokásos kifutás. Ha az app kérdez, a takarás azonnal eltűnik, és az ablak a kérdéssel elöl marad. A kérdést az akadálymentesítési buszon (AT-SPI) ismerjük fel: az ablakban `dialog` szerepű elem van. 0,6 mp után a lassan záródó app fölül is lekerül a takarás. A navigáció megjegyzi a bezárni kért ablakot (`_closing`), és a későbbi eltűnésekor viszi a felhasználót a Kezdőlapra. A kérdés gombjára tett koppintás nem hoz fel billentyűzetet (`asking` a `nav-state.json`-ban). Az Android-appok bezárása nem erre megy.
 - **Android-fejléc szinkron:** az `AndroidHeader` figyeli a Wayland toplevel-változásokat és látható állapotban az `android-window.json` módosítását is, így mindig az éppen elöl lévő csomag nevét és ikonját mutatja.
 
 ### 3. Képernyő-billentyűzet automatikus fókusz tiltása (`ds.tap_only_entry`)
@@ -1165,7 +1171,7 @@ A vezérlő nyilvántartja:
 - **Alsó tipp-sor:** lekerekített, jó kontrasztú kapszulában (`ds-switcher-hint`) jelenik meg alul középen.
 - **Valódi pillanatképek (`src/window_thumbs.py`):** háttérszálon, `0.40` méretarányban (`ext-image-copy-capture` + `wl_shm` `capture_toplevel_png`, `grim -T` nélkül), üres/fekete képkockák kiszűrésével (`is_blank_png`), csak `~/.cache/pi5-touch-home/thumbs/` alatt (`0o700`/`0o600`), bezáráskor és induláskor törölve, hibanaplóba nem naplózva. Kép hiányában témához illő lágy felületi háttéren `76 dp` app ikon jelenik meg.
 - **Gesztusok:** koppintás = előhozás (Androidon splash-sel), sarok `×` (`38 dp`) vagy felfelé söprés = animált bezárás (`MOTION["card_close"]`, Androidon `close_app` az adott `waydroid.<pkg>` Wayland toplevel-t is lezárja), hosszú nyomás = inline újraindítás-megerősítés.
-- **Ablakpárok (`src/window_pairs.py`, 6. kör):** két osztott Linux/böngésző ablak egyetlen egységként kezelve, stabil `ext-foreign-toplevel` azonosítóval (két azonos appú ablak, pl. két Chromium is különül). Lerakáskor / Ház gombnál a takaróréteg a teljes osztott nézet képét mutatja (`0600` az előnézet-tárban), az osztó szándékosan leválik (`detach`), a pár megmarad; visszahozáskor (Appváltó, csempe, Összes app) mindkét ablak takarás alatt, indítókép nélkül tér vissza a korábbi aránnyal és aktív fókusszal. Az Appváltó egyetlen széles kártyán mutatja a két előnézetet valódi arányban, hosszú nyomásra „Szétválasztás” és „Bezárás” műveletekkel (a darabszám két appnak számolja). Harmadik appnál a pár együtt kerül háttérbe; teljes képernyőről kilépve visszaáll; fejléc / alsó sáv `×` csak az adott ablakot zárja be, a túlélő teljes méretű lesz; újraindítás után a pár nem marad meg.
+- **Minden ablak külön kártya,** az egymás mellett állók is; az aktív az első.
 
 ```
 bash test-wm.sh                 # 1280x720 + 1920x1080, Világos + Sötét → out-wm/
@@ -1183,7 +1189,7 @@ bash test-wm.sh                 # 1280x720 + 1920x1080, Világos + Sötét → o
 - **Megoldás:** a Kezdőlap folyamatában a libepoxy `epoxy_eglChooseConfig` mutatója saját függvényre mutat, amely nulla találatnál ES 3-mal kérdez újra. Csomagot, a rendszert és más programot nem érint; ha a GTK vagy a Mesa megjavul, magától hatástalan. A `setup()` a GTK betöltése előtt fut.
 - **Visszaút:** belső összeomlásnál (jel vagy Wayland-hiba) a `launcher-watchdog.sh` → `render_gl.py crashed`: a következő indulás processzoros, a gép újraindításáig, második összeomlás után a következő frissítésig (`launcher-gpu-crash.json`). A Biztonságos mód előtti utolsó próba és maga a Biztonságos mód mindig processzorral rajzol. A ténylegesen használt rajzoló: `pi5-touch-home-events` → `renderer`.
 - **Képkeret:** a lassú nagyítás videokártyával legfeljebb 26, processzorral 6 kép/mp (720p).
-- **Osztott nézet:** a labwc `ResizeTo` a tartalmat méretezi; a saját fejlécű (GNOME) appoknál nincs labwc-fejléc, ezért a billentyűparancs `<query decoration="…">` szerint választ méretet. Ugyanezt használja a billentyűzet fölé méretezés (W-C-A-k). Előtte mindkettő labwc-régióba teszi az ablakot (`pth-left-*`, `pth-right-*`, `pth-osk`), hogy a kisebb mérete megmaradjon.
+- **Billentyűzet fölé (`display.osk_keybinds_xml`):** a `W-C-A-k` a teljes méretű, a fél és az alsó negyed ablakot régióba teszi (`pth-osk`, `pth-osk-left` …), a saját szélességében és oldalán, pontosan a billentyűzet fölé. A régió neve jegyzi meg, honnan jött: a `W-C-A-j` ebből teszi vissza (`Maximize`, `SnapToEdge`), a lerakott és a hátul lévő ablakot is (`ForEach`). Amit a gazda közben átméretezett, az már nincs a régióban, ahhoz nem nyúl. A felső negyed elfér a billentyűzet fölött, a szabadon álló kis ablak a helyén marad. A `ResizeTo` a tartalmat méretezi; a saját fejlécű (GNOME) appoknál nincs labwc-fejléc, ezért a parancs `<query decoration="…">` szerint választ méretet.
 - **Memória (22. kör):** az Appváltó kártyájának kezelői csak gyengén (`weak_ref`) hivatkozhatnak a kártyára és a benne lévő elemekre, különben PyGObjectben kör keletkezik, és minden megnyitás kártyái a képeikkel bent maradnak. A nagy pufferek határát a `render_gl.return_big_blocks()` a folyamaton belül rögzíti (`mallopt`), nem környezeti változóval, mert azt a megnyitott appok örökölnék. Az Appváltó nyitása és zárása nem méretez (`scale`), az indítóképen csak az ikon nő fel, a felirat nem: a GTK videokártyás rajzolója minden új nagyítási arányhoz külön betűkészlet-másolatot tart meg, így minden képkocka memóriát hagyna maga után.
 
 ### 8. Ötsoros billentyűzet, magasság és kiosztás-változatok (`src/osk_layout.py`, 24. és 63. kör)
@@ -1255,7 +1261,7 @@ class Hello(Widget):
 
 - **A jelenet** `scene(p, u)`: `p` képpont dp-ben, `u` 0–1, `R` a méret, `V[]` a widget értékei (legfeljebb 20), `T` az idő másodpercben (csak a mozgó rétegekben megy, a képben 0), `E` a fény (0 → 1 az indulás 0,9 mp-e alatt). Közös függvények: `h1`, `ns`, `fbm`, `sat`, `sky`, `ridge`. A peremet, a szöveg árnyékát és a szemcsét a közös rész teszi rá.
 - **Mikor fut:** a kép külön szálon, saját, a GTK-val közös EGL-környezetben készül, csíkokban, hogy a felület ne akadjon. Csak akkor kérj újat, ha változott valami. Amíg a widget nem látszik, a `refresh` nem fut. Saját lekérdezést a `shown()` indítson, a `hidden()` állítson le.
-- **Mikor él a Kezdőlap:** egyetlen helyen dől el (`Sight.seen`), kivétel máshol nincs. Teljes méretű app, osztott képernyő, képkeret, más oldal vagy olyan réteg mögött, amely miatt a kompozitor 1 mp-ig nem ad kért képkockát (alvó kijelző, teljes kérdés), nincs se időzítő, se HA-figyelő, se képkészítés; a képek megmaradnak. Átlátszó felület (Gyorsbeállítások, hangerő, bekapcsoló menü, Otthon ablak, értesítés, bemondás, Appváltó a Kezdőlap fölött) mögött él. A gomb vagy az ujj letételekor előre éled (`about_to_show`), és ha 3 mp-ig mégsem kerül elő, megáll.
+- **Mikor él a Kezdőlap:** egyetlen helyen dől el (`Sight.seen`), kivétel máshol nincs. Teljes méretű app, képkeret, más oldal vagy olyan réteg mögött, amely miatt a kompozitor 1 mp-ig nem ad kért képkockát (alvó kijelző, teljes kérdés, két félre tett ablak), nincs se időzítő, se HA-figyelő, se képkészítés; a képek megmaradnak. Átlátszó felület (Gyorsbeállítások, hangerő, bekapcsoló menü, Otthon ablak, értesítés, bemondás, Appváltó a Kezdőlap fölött) mögött él. A gomb vagy az ujj letételekor előre éled (`about_to_show`), és ha 3 mp-ig mégsem kerül elő, megáll.
 - **Sorrend:** a képkészítő először azt rajzolja, ami látszik, aztán a mozgó rétegeket, a szomszéd oldalakat, végül a részletablakokat (`SEEN`…`BIG`); a sürgősebb két csík közt is előre jut. Nagy mozgás (nyílás, lapozás, rendezés, élő réteg) alatt a két utóbbi vár (`Studio.quiet`). Nyugalomban a rajzoló egy sosem látszó képen előre megismeri a lapozás, a nyílás és a felhúzás árnyalóit és betűit (`_rehearse`), ezért az első mozgás sem akad.
 - **Memória:** a képek felső határa 96 MB, 400 MB szabad memória alatt csak a látszó és a szomszéd oldal képei maradnak. Előbb a távoli oldalak képe megy ki, aztán a részletablakoké, a nagyobb előbb (`life.overflow`).
 - **Szöveg:** a méretet mindig a `Text` mért szélessége adja (`width`, `ink`, az alapvonal: `baseline`), soha nem becslés. Az árnyék a képbe kerül (`text_shade`, az összes soré egyben), mert képkockánként elmosva a lapozás felére lassulna.

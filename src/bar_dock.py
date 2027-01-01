@@ -23,7 +23,6 @@ import event_log as pth_event_log
 import running_apps as pth_running
 import settings as pth_settings
 import toplevels as pth_toplevels
-import window_pairs as pth_pairs
 
 try:
     import gi
@@ -80,7 +79,7 @@ def resolve_place(wanted, linked, mode, was):
 
 
 def states(tiles, cfg, wins, front, android_pkg="", open_pkgs=None):
-    """Csempénként 0, 1 (fut) vagy 2 (elöl van). `front`: az elöl lévő ablakok (osztott nézetben kettő)."""
+    """Csempénként 0, 1 (fut) vagy 2 (elöl van). `front`: az elöl lévő ablak, listában."""
     def named(ws):
         return [(str(w.get("app_id") or ""), str(w.get("title") or "")) for w in ws]
     eff_android_pkg = android_pkg
@@ -185,7 +184,7 @@ def _hidden_android_pkgs():
 
 def unpinned_running(tiles, cfg, wins, front, android_pkg="", open_pkgs=None):
     """Azok a futó appok, amelyek nincsenek kitűzve: egy többablakos app egy elem, Android csomagonként külön.
-    Saját és rendszerablakok kiszűrve; osztott pár mindkét tagja külön elem és elöl lévő (`front=True`)."""
+    Saját és rendszerablakok kiszűrve."""
     cfg = cfg or {}
     front = list(front or ())
     front_ids = {id(w) for w in front}
@@ -654,14 +653,12 @@ class Dock:
 
     # ---- fut, elöl van, indul
     def front_windows(self, wins):
-        """Az elöl lévő ablak, osztott nézetben a pár mindkét tagja: együtt kerülnek le és jönnek elő."""
+        """Az elöl lévő ablak, listában: az ikonja lerakja. Ha több ablak látszik egymás mellett, de a Kezdőlapra koppintva
+        egyik sem aktív, egyik sem az: a koppintás előbb előrehozza."""
         front = pth_toplevels.front_window(wins)[0]
-        if front is None:
+        if front is None or not front.get("active") and pth_toplevels.seen_beside(wins, front):
             return []
-        pair = self.app.nav._active_pair_for_fg(None, wins=wins)[0] if sum(not w.get("minimized") for w in wins) > 1 else None
-        if pair is None:
-            return [front]
-        return [w for w in wins if pth_pairs.pair_matches_window(pair, w) is not None] or [front]
+        return [front]
 
     def _states(self, wins=None, front=None, pkg=None, open_pkgs=None):
         if wins is None:
@@ -859,19 +856,12 @@ class Dock:
                                        source="bar", btn=tile, origin=origin)
             else:
                 target = next((w for w in cur["wins"] if not w.get("minimized")), cur["wins"][0])
-                pair, _side = pth_pairs.find_pair_for_window(pth_pairs.load_pairs(), target)
-                if pair is not None:
-                    threading.Thread(
-                        target=lambda pid=pair["id"]: pth_pairs.restore_pair(pid, wait_ready=False),
-                        name="bar-restore-pair", daemon=True,
-                    ).start()
-                else:
-                    opened = False
-                    if live is not None and hasattr(live, "open"):
-                        opened = bool(live.open(target, "", on_shown=lambda w=target: pth_toplevels.activate_window(w),
-                                                origin=origin))
-                    if not opened:
-                        pth_toplevels.activate_window(target)
+                opened = False          # ami mellette már látszik, az csak előre jön, kinyíló mozgás nélkül
+                if live is not None and hasattr(live, "open") and not pth_toplevels.is_seen(wins, target):
+                    opened = bool(live.open(target, "", on_shown=lambda w=target: pth_toplevels.activate_window(w),
+                                            origin=origin))
+                if not opened:
+                    pth_toplevels.activate_window(target)
                 if hasattr(app, "nav") and app.nav is not None:
                     app.nav.commit_home_underneath(reason="bar_running_focus")
             if switching:

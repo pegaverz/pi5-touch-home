@@ -118,7 +118,7 @@ class UnpinnedRecognition(unittest.TestCase):
     def test_excludes_pinned_own_and_system_windows(self):
         wins = [
             win("io.pi5touchhome.Launcher", "Kezdőképernyő", wid=1),
-            win("io.pi5touchhome.Splitter", "", wid=2),
+            win("io.pi5touchhome.Egyeb", "", wid=2),
             win("io.pi5touchhome.Dialog", "Kérdés", wid=3),
             win("squeekboard", "", wid=4),
             win("waybar", "", wid=5),
@@ -139,13 +139,13 @@ class UnpinnedRecognition(unittest.TestCase):
         self.assertEqual(len(got[0]["wins"]), 2)
         self.assertTrue(got[0]["front"])
 
-    def test_split_pair_shows_both_apps_in_front(self):
+    def test_of_two_visible_apps_only_the_active_is_in_front(self):
         w1 = win("org.gnome.TextEditor", "egy.txt", wid=20, active=True)
         w2 = win("org.gnome.Nautilus", "Fájlok", wid=21)
-        got = bar_dock.unpinned_running(PINNED_TILES, {}, [w1, w2], [w1, w2])
+        got = bar_dock.unpinned_running(PINNED_TILES, {}, [w1, w2], [w1])
         self.assertEqual([(g["key"], g["front"]) for g in got], [
             ("run:win:org.gnome.texteditor", True),
-            ("run:win:org.gnome.nautilus", True),
+            ("run:win:org.gnome.nautilus", False),
         ])
 
     def test_android_unpinned_and_closed_ghosts(self):
@@ -285,7 +285,6 @@ class DockRunningBehavior(unittest.TestCase):
         )
         nav = types.SimpleNamespace(
             _current_windows=lambda: list(wins or []),
-            _active_pair_for_fg=lambda *_a, **_k: (None, None),
             minimize_active=mock.Mock(),
             close_active=mock.Mock(),
             commit_home_underneath=mock.Mock(),

@@ -16,8 +16,6 @@ import display
 import fullscreen_watch
 import nav
 import settings
-import splitter
-import toast
 from test_templates import template
 
 
@@ -163,30 +161,6 @@ class TestFullscreenAndNavInFixedMode(unittest.TestCase):
                     os.environ.pop("XDG_RUNTIME_DIR", None)
                 else:
                     os.environ["XDG_RUNTIME_DIR"] = old_rd
-
-
-class TestSplitterExcludesAndroid(unittest.TestCase):
-    def test_pick_partner_excludes_android_by_default(self):
-        wins = [
-            {"id": 1, "app_id": "chromium", "title": "Böngésző", "active": True, "minimized": False},
-            {"id": 2, "app_id": "waydroid.com.android.vending", "title": "Play", "active": False, "minimized": False},
-            {"id": 3, "app_id": "org.gnome.Nautilus", "title": "Fájlok", "active": False, "minimized": False},
-        ]
-        self.assertEqual(splitter.pick_partner(wins, 1)["id"], 3)
-        wins_no_lin = [wins[0], wins[1]]
-        self.assertIsNone(splitter.pick_partner(wins_no_lin, 1))
-
-
-class TestFixedModeButtonsAndToast(unittest.TestCase):
-    def test_splitter_notify_unavailable(self):
-        toasts = []
-        orig_toast = toast.show_remote
-        toast.show_remote = lambda msg, timeout=2.0: toasts.append(msg) or True
-        try:
-            self.assertTrue(splitter._notify_android_unavailable())
-            self.assertEqual(toasts, [toast.ANDROID_FIXED_UNAVAILABLE_MSG])
-        finally:
-            toast.show_remote = orig_toast
 
 
 class TestAndroidHeaderVisibility(unittest.TestCase):

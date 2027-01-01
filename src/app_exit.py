@@ -126,18 +126,18 @@ def load_texture_from_path(path):
         return None
 
 
-def should_show_exit_header(is_android=False, is_pair=False, full_cover=False,
+def should_show_exit_header(is_android=False, full_cover=False,
                             tex_w=0, tex_h=0, mon_w=1280, mon_h=720,
                             dock_h=56, bar_h=44):
     """Eldönti, hogy a kilépő takaróréteg rajzoljon-e `bar_h` magas fejlécet a kép fölé.
 
-    - Teljes képernyőnél és ablakpárnál soha (a kép eleve a teljes területet fedi).
+    - Teljes képernyőnél soha (a kép eleve a teljes területet fedi).
     - Android fix ablaknál mindig (az `android_header` külön layer-shell sáv, nincs a képben).
     - Linux ablaknál a kép képarányából állapítja meg: ha a mentett kép fejléc nélküli
       SSD-kliens (pl. Chromium ~1280×620), akkor IGEN (így a kép nem ugrik feljebb);
       ha már tartalmazza a saját GTK fejlécét (CSD, pl. Számológép ~1280×664), akkor NEM.
     """
-    if full_cover or is_pair:
+    if full_cover:
         return False
     if is_android:
         return True
@@ -242,16 +242,16 @@ class AppExitCover:
         self.hdr_title.set_hexpand(True)
         self.hdr_box.append(self.hdr_icon_slot)
         self.hdr_box.append(self.hdr_title)
-        # a fejléc gombjainak képe, ugyanott, ahol az ablakon álltak (Androidnál kettővel kevesebb)
+        # a fejléc gombjainak képe, ugyanott, ahol az ablakon álltak (Androidnál eggyel kevesebb)
         btns = Gtk.Box(spacing=met["gap"])
         self.hdr_icons, self.hdr_linux = [], []
-        for name in ("win_fullscreen", "win_half", "win_restore", "win_min", None, "win_close"):
+        for name in ("win_fullscreen", "win_restore", "win_min", None, "win_close"):
             cell = Gtk.CenterBox(width_request=met["btn_w"])
             if name:
                 ic = pth_ds.Icon(name, size_dp=pth_design.SIZE["wm_glyph"])
                 cell.set_center_widget(ic.widget)
                 self.hdr_icons.append(ic)
-            if name in ("win_half", "win_restore"):
+            if name == "win_restore":
                 self.hdr_linux.append(cell)
             btns.append(cell)
         self.hdr_box.append(btns)
@@ -407,7 +407,7 @@ class AppExitCover:
         return 1280, 720
 
     def show_cover(self, app_key="", app_id="", pkg="", title="", texture=None,
-                   preview_path=None, has_header=False, full_cover=False, is_pair=False,
+                   preview_path=None, has_header=False, full_cover=False,
                    action="exit", on_committed=None, header=None):
         """Megjeleníti a kilépési takaróréteget, majd commit után hívja az `on_committed` cb-t.
 
@@ -437,7 +437,6 @@ class AppExitCover:
             mw, mh = self._monitor_dims()
             use_hdr = should_show_exit_header(
                 is_android=bool(has_header),
-                is_pair=bool(is_pair),
                 full_cover=bool(full_cover),
                 tex_w=tex.get_width(),
                 tex_h=tex.get_height(),

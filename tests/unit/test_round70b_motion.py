@@ -112,7 +112,6 @@ class TestScenesAndLiveHomeResilience(unittest.TestCase):
         live.app.current_ds_theme.return_value = "dark"
         live.app.nav._is_osk_visible.return_value = False
         live.app.nav._current_windows.return_value = []
-        live.app.nav._active_pair_for_fg.return_value = (None, None)
         live.app.small_windows = None
         live._home_texture = mock.Mock(return_value=mock.Mock())
         live._refusal = lambda opening=False: None
@@ -150,7 +149,7 @@ class TestScenesAndLiveHomeResilience(unittest.TestCase):
             live._pictures_ready()
         self.assertEqual(live.state, "idle")
         self.assertEqual(len(jobs), 1)
-        self.assertEqual(jobs[0].steps[0][1], "full")
+        self.assertEqual(jobs[0].what, "full")
 
     def test_exit_fullscreen_when_window_place_disappeared_mid_capture(self):
         live, jobs = self._make_live()
@@ -163,16 +162,15 @@ class TestScenesAndLiveHomeResilience(unittest.TestCase):
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
-        with mock.patch.object(wm.pth_pairs, "load_pairs", return_value=[]):
-            live.scenes.full(on=False)
-            self.assertEqual(live.state, "armed")
-            # A képernyőkép érkezése előtt eltűnt az ablak tárolt helye
-            live._places.clear()
-            live._shot = _shot(1280, 720)
-            live._pictures_ready()
+        live.scenes.full(on=False)
+        self.assertEqual(live.state, "armed")
+        # A képernyőkép érkezése előtt eltűnt az ablak tárolt helye
+        live._places.clear()
+        live._shot = _shot(1280, 720)
+        live._pictures_ready()
         self.assertEqual(live.state, "idle")
         self.assertEqual(len(jobs), 1)
-        self.assertEqual(jobs[0].steps[0][1], "unfull")
+        self.assertEqual(jobs[0].what, "unfull")
 
     def test_unexpected_exception_in_scene_start_logs_and_switches_immediately(self):
         live, jobs = self._make_live()
@@ -181,7 +179,7 @@ class TestScenesAndLiveHomeResilience(unittest.TestCase):
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
-        placer = wm.Placer([("a", "unfull", (0, 0))], lambda _i: None)
+        placer = wm.Placer("a", "unfull", (0, 0), lambda _i: None)
         with mock.patch.object(wm.pth_event_log, "log_event", side_effect=lambda *a, **kw: logs.append((a, kw))):
             live.scenes._begin("full", lambda: (_ for _ in ()).throw(RuntimeError("váratlan hiba")), placer, full=True)
             live._shot = _shot(1280, 720)
@@ -197,7 +195,7 @@ class TestScenesAndLiveHomeResilience(unittest.TestCase):
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
-        placer = wm.Placer([("a", "unfull", (0, 0))], lambda _i: None)
+        placer = wm.Placer("a", "unfull", (0, 0), lambda _i: None)
         with mock.patch.object(lh.pth_event_log, "log_event", side_effect=lambda *a, **kw: logs.append((a, kw))):
             live.scenes._begin("full", mock.Mock(), placer, full=True)
             # 1280x720-at kért, de 1920x1080 vagy 1280x664 érkezett
@@ -226,7 +224,7 @@ class TestScenesAndLiveHomeResilience(unittest.TestCase):
         ran = []
         live._shown_cb = lambda: ran.append("shown")
         live.state = "scene"
-        live._scene = mock.Mock(held=False, step=mock.Mock(side_effect=ZeroDivisionError("boom")))
+        live._scene = mock.Mock(step=mock.Mock(side_effect=ZeroDivisionError("boom")))
         live._home = None
         with mock.patch.object(lh.pth_event_log, "log_event", side_effect=lambda *a, **kw: logs.append((a, kw))):
             keep = live._on_tick(None, mock.Mock(get_frame_counter=lambda: 0, get_history_start=lambda: 0))
@@ -235,37 +233,22 @@ class TestScenesAndLiveHomeResilience(unittest.TestCase):
         self.assertEqual(ran, ["shown"])
         self.assertTrue(any(a[1] == "live_error" for a, _kw in logs))
 
-    def test_halve_and_pair_up_with_unknown_pose_do_not_crash(self):
+    def test_half_with_unknown_pose_still_happens(self):
         live, jobs = self._make_live()
-        win_a = {"id": 1, "identifier": "a", "app_id": "chromium", "title": "A",
-                 "maximized": False, "fullscreen": False, "minimized": False, "active": True}
-        win_b = {"id": 2, "identifier": "b", "app_id": "org.gnome.Calculator", "title": "B",
-                 "maximized": False, "fullscreen": False, "minimized": False, "active": False}
-        live._places["b"] = wm.Place((100, 100, 500, 400), False)
-        patches = self._patch_env()
-        for p in patches:
+        live.app.nav._current_windows.return_value = [{"id": 1, "identifier": "a", "app_id": "chromium", "title": "A",
+                                                       "maximized": False, "fullscreen": False, "minimized": False, "active": True}]
+        for p in self._patch_env():
             p.start()
             self.addCleanup(p.stop)
-        # _halve ismeretlen kiinduló hellyel -> nem száll el, placer lefut
-        live.scenes._halve(win_a, "left", [win_a])
+        live.scenes.half("left")
         if live.state == "armed":
             live._shot = _shot(1280, 664)
             live._pictures_ready()
-        self.assertEqual(live.state, "idle")
-        self.assertEqual(len(jobs), 1)
-
-        # _pair_up úgy, hogy az aktív ablak helye nem ismert, a másiké igen -> nincs AttributeError
-        with mock.patch.object(wm.pth_pairs, "upsert_pair", return_value={"id": "p1", "left": win_a, "right": win_b, "ratio": 0.5, "active_side": "left"}), \
-                mock.patch.object(wm.pth_splitter, "is_running", return_value=True):
-            live.scenes._pair_up(win_a, win_b, win_a, 0.5, ("split",))
-            live._shot = _shot(1280, 664)
-            live._pictures_ready()
-        self.assertIn(live.state, ("scene", "idle"))
+        self.assertEqual((live.state, [j.what for j in jobs]), ("idle", ["l"]))
 
     def test_other_motion_modules_guard_zero_sizes(self):
         # switcher_flight: 0 vagy negatív méret nem okozhat ZeroDivisionError-t
         self.assertEqual(sf.cover((0.0, 0.0, 100.0, 100.0), 0.0, 100.0), (0.0, 0.0, 100.0, 100.0))
-        self.assertEqual(sf.placed((0.0, 0.0, 50.0, 50.0), (0.0, 0.0), (10.0, 20.0, 80.0, 60.0)), (10.0, 20.0, 80.0, 60.0))
         # fs_transition.set_dock: túl rövid vagy 0 méretű adat nem omlasztja össze
         ft = fs_transition.FullscreenTransition.__new__(fs_transition.FullscreenTransition)
         ft._cache_key = None

@@ -505,8 +505,6 @@ def record_mru(key, ts=None):
 def entry_thumb_key(entry):
     if not entry:
         return ""
-    if entry.get("is_pair") and entry.get("thumb_key"):
-        return str(entry["thumb_key"])
     return thumb_key(
         entry.get("app_id") or "",
         entry.get("android_pkg") or "",

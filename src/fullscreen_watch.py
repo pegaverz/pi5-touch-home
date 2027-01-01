@@ -170,15 +170,13 @@ def parse_line(line):
     return parse_event_ex(line)[0]
 
 
-def enter_blocked(now, rt_mtime=0.0, splitter_running=False, android_sz=None,
+def enter_blocked(now, rt_mtime=0.0, android_sz=None,
                   rest_sz=None, cooldown_s=MODE_CHANGE_COOLDOWN_S, tol=2):
-    """Igaz, ha ablakmód-váltás/osztó/átméretezés miatt most tiltott az automatikus belépés.
+    """Igaz, ha ablakmód-váltás vagy átméretezés miatt most tiltott az automatikus belépés.
 
     Megakadályozza, hogy a saját átméretezésünk miatti app-újrarendezés téves be- vagy
     kilépési ciklust (oda-vissza ugrálást) indítson.
     """
-    if splitter_running:
-        return True
     if rt_mtime and cooldown_s > 0 and (float(now) - float(rt_mtime)) < float(cooldown_s):
         return True
     if android_sz and rest_sz and len(android_sz) == 2 and len(rest_sz) == 2:
@@ -359,20 +357,6 @@ def _runtime_state_mtime():
         return 0.0
 
 
-def _splitter_running():
-    try:
-        rdir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
-        pidf = os.path.join(rdir, "pi5-touch-home", "splitter.pid")
-        if not os.path.isfile(pidf):
-            return False
-        with open(pidf, encoding="utf-8") as f:
-            pid = int(f.read().strip())
-        os.kill(pid, 0)
-        return True
-    except (OSError, ValueError):
-        return False
-
-
 def enter_android_fullscreen(cli, win, signal_splash=True):
     """Teljes képernyőre teszi a fix méretű Android ablakot (átméretezés nélkül).
 
@@ -523,7 +507,6 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
         return enter_blocked(
             time.time(),
             rt_mtime=_runtime_state_mtime(),
-            splitter_running=_splitter_running(),
             android_sz=sz_val,
             rest_sz=pth_android.fixed_display_size(),
         )

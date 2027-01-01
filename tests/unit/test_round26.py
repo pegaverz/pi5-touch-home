@@ -201,13 +201,12 @@ class GestureConfigTest(unittest.TestCase):
         self.assertEqual(g.swipe(1277, 300, 1050, 320), ["back", "--source", "gesture-right"])
         self.assertEqual(g.swipe(640, 5, 640, 200), ["edge-top"])
 
-    def test_no_clash_with_scrolling_sliders_and_the_splitter(self):
+    def test_no_clash_with_scrolling_and_sliders(self):
         g = Lisgd()
         self.assertIsNone(g.swipe(1270, 600, 1265, 200), "görgetés a jobb szélen")
         self.assertIsNone(g.swipe(10, 200, 15, 600), "görgetés a bal szélen")
         self.assertIsNone(g.swipe(1224, 246, 700, 246), "a Beállítások csúszkájának vége")
-        self.assertIsNone(g.swipe(896, 300, 640, 300), "osztó a jobb szélső állásból")
-        self.assertIsNone(g.swipe(640, 300, 1278, 300), "a szélig húzott csúszka")
+        self.assertIsNone(g.swipe(640, 300, 1278, 300), "a szélig húzott csúszka vagy ablak")
 
 
 FS = {"fullscreen": True}
@@ -306,7 +305,6 @@ class HomeFromFullscreenTest(unittest.TestCase):
                 mock.patch.object(navigation, "threading", types.SimpleNamespace(Thread=NowThread)), \
                 mock.patch.object(ctl, "_current_windows", return_value=[win]), \
                 mock.patch.object(ctl, "_focus_launcher_window"), mock.patch.object(ctl, "persist_state"), \
-                mock.patch.object(ctl, "_active_pair_for_fg", return_value=(None, "")), \
                 mock.patch.object(ctl, "_run_with_exit_cover", side_effect=lambda *a, **k: k["hide_fn"]()), \
                 mock.patch.object(navigation.pth_toplevels, "minimize_all_app_windows", side_effect=lambda: done.append("min")), \
                 mock.patch.object(navigation.pth_toplevels, "set_window_fullscreen", side_effect=lambda _w, on: done.append("fs_off")), \
@@ -436,9 +434,6 @@ class EmptySwitcherTest(unittest.TestCase):
                   mock.patch.object(app_switcher.pth_toplevels, "list_windows", side_effect=self._list),
                   mock.patch.object(app_switcher.pth_toplevels, "close_window", side_effect=self._close),
                   mock.patch.object(app_switcher, "collect_switcher_snapshot", side_effect=lambda *_a, **_k: (None, self._entries())),
-                  mock.patch.object(app_switcher.pth_pairs, "load_pairs", return_value=[]),
-                  mock.patch.object(app_switcher.pth_pairs, "clear_all"),
-                  mock.patch.object(app_switcher.pth_pairs, "request_splitter_detach"),
                   mock.patch.object(app_switcher.pth_thumbs, "sort_entries_mru", side_effect=list),
                   mock.patch.dict(os.environ, {k: v for k, v in clean.items() if v})):
             p.start()
@@ -510,9 +505,10 @@ class EmptySwitcherTest(unittest.TestCase):
         self.sw.note_windows(self._list())
         self.assertEqual(self.log[-2:], ["home", "close"], "utána magától csukódik")
 
-    def test_pair_members_are_awaited(self):
-        pair = {"is_pair": True, "left_entry": win(1), "right_entry": win(2)}
-        self.assertEqual([w["id"] for w in app_switcher.entry_windows(pair)], [1, 2])
+    def test_every_window_is_its_own_card(self):
+        self._open(win(1, maximized=False), win(2, maximized=False), win(3))
+        self.assertEqual(self.built, ["Ablak 1", "Ablak 2", "Ablak 3"])
+        self.assertEqual([w["id"] for e in self._entries() for w in app_switcher.entry_windows(e)], [1, 2, 3])
         self.assertEqual(app_switcher.entry_windows({"app_id": "waydroid.x.y", "android_pkg": "x.y"}), [])
 
 

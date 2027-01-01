@@ -4,7 +4,7 @@
     python3 tests/probe.py -- python3 tests/dock_probe.py RÉSZ --out MAPPA [--mode 1920x1080] [--size 1.2] [--theme dark]
 
 RÉSZ: kep (1, 6, 9 és 12 app minden elrendezésben), kezdolap (ki- és bekapcsolva, rendezés közben), utak (koppintás, lerakás, váltás,
-panelek, osztott nézet, hosszú nyomás, húzás), leallas (a Kezdőlap újraindul, a tartalék sáv jön és megy), mozgas (lerakás,
+panelek, félre tett ablakok, hosszú nyomás, húzás), leallas (a Kezdőlap újraindul, a tartalék sáv jön és megy), mozgas (lerakás,
 újranyitás, app fölött is, lelassítva, képenként), nyilas (a közös buborék nyílása és záródása, félúton megfordítva is, app fel- és
 levétele, lelassítva), kiemelve (nyitott panel mind az öt kiemelőszínnel, induló app), meres (idő az első képkockáig, késő képkockák, nyugalom, memória),
 kapcsolas (200 ki- és bekapcsolás), kikapcsolva (a Kezdőlap képe; `--src` a régi változattal is). Az appok próbaablakok."""
@@ -249,21 +249,29 @@ def utak(r):
     time.sleep(0.8)
     r.tap("app1")
     check(wait_for(lambda: not r.ui("app.app_switcher.is_visible()"), 3) and r.front() == app_id(1), "az elöl lévőé csak az Appváltót csukja")
-    # osztott nézet
+    # két ablak egymás mellett: az ikon csak a sajátját rakja le, a látszó, de nem aktívé csak előrehozza
     time.sleep(0.8)
-    r.ui("app.live_home.scenes.command('split')")
-    time.sleep(2.5)
-    want("osztott nézet: mindkettő elöl", 2, 2, 0)
-    r.shot("osztott", 0.2)
+    r.ui("app.live_home.scenes.command('half left')")
+    time.sleep(1.2)
     r.tap("app0")
-    check(wait_for(lambda: r.wins() == {app_id(0): True, app_id(1): True}, 4), f"a pár együtt kerül le: {r.wins()}")
+    wait_for(lambda: r.front() == app_id(0), 3)
+    time.sleep(1.2)
+    r.ui("app.live_home.scenes.command('half right')")
+    time.sleep(1.5)
+    want("két fél: csak az aktív van elöl", 2, 1, 0)
+    r.shot("felek", 0.2)
+    r.tap("app1")
+    check(wait_for(lambda: r.front() == app_id(1), 3) and r.wins() == {app_id(0): False, app_id(1): False}, f"a látszó előre jön: {r.wins()}")
+    time.sleep(0.8)
+    r.tap("app1")
+    check(wait_for(lambda: r.wins() == {app_id(0): False, app_id(1): True}, 4), f"az aktív egyedül kerül le: {r.wins()}")
     time.sleep(1.2)
     r.tap("app1")
-    check(wait_for(lambda: r.wins() == {app_id(0): False, app_id(1): False}, 4), f"és együtt jön elő: {r.wins()}")
+    check(wait_for(lambda: r.wins() == {app_id(0): False, app_id(1): False}, 4), f"és visszajön mellé: {r.wins()}")
     time.sleep(1.5)
-    r.shot("osztott-ujra", 0.2)
+    r.shot("felek-ujra", 0.2)
     r.tap("app2")
-    check(wait_for(lambda: r.front() == app_id(2), 10), "a pár fölött egy harmadik app")
+    check(wait_for(lambda: r.front() == app_id(2), 10), "a két fél fölött egy harmadik app")
     time.sleep(1.5)
     # hosszú nyomás, menü a képernyőn belül
     for name in ("app0", f"app{r.ui('app.bar.layout().icons') - 1}"):

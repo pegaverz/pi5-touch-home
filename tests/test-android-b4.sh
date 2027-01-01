@@ -425,7 +425,7 @@ import display
 s = open(cfg, encoding="utf-8").read()
 rc_m = re.search(r"(?:cat > |put_file )\"\$APP/labwc/rc\.xml(?:\.tpl)?\"[^\n]*<<'EOF'\n(.*?)\nEOF\n", s, re.S)
 assert rc_m and "<!--ANDROID-WINDOW-RULES-->" in rc_m.group(1) and "<!--ANDROID-KEYBINDS-->" in rc_m.group(1)
-assert "<layout>icon:shade,desk,max,iconify,menu,close</layout>" in rc_m.group(1)
+assert "<layout>icon:shade,max,iconify,menu,close</layout>" in rc_m.group(1)
 assert "<name>pi5-touch-home</name>" in rc_m.group(1)
 assert '<context name="Iconify">' in rc_m.group(1)
 assert '<context name="Maximize">' in rc_m.group(1)

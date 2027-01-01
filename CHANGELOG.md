@@ -11,6 +11,10 @@
 - **Futó appok az alsó sávon:** ha az „Appok az alsó sávon” be van kapcsolva, a kitűzöttek után halvány függőleges elválasztóval a kitűzetlen futó appok is megjelennek (a kitűzöttek előnyben, a többi buborék nem mozdul, stabil sorrend, koppintásra előhozás/lerakás, hosszú nyomásra Kitűzés és Bezárás).
 - **Animáció az appsoron és az Összes appban:** a kitűzetlen app ikonja és az elválasztó ~200 ms alatt kinő és előtűnik, bezáráskor ~180 ms alatt összemegy és elhalványul, kitűzéskor és levételkor átcsúszik az elválasztó másik oldalára, a futásjel középről nyílik és záródik a sávon és az Összes appban is; mozgás közben a látható helyen koppintható, az eltűnő ikon nem koppintható, kikapcsolt animációnál minden azonnal vált.
 
+### Ablakok
+- **Szélre húzható ablakok az osztott nézet helyett:** az ablakot a fejlécénél a bal vagy jobb szélre húzva fél, sarokba negyed, felülre teljes méretű lesz, húzás közben a kiemelőszínnel kijelölve látszik, hova kerül. Minden ablak önálló: lerakáskor és bezáráskor csak az az egy megy el, a mellette látszó a helyén marad. A régi ▭ gomb, a húzható elválasztó és az ablakpárok megszűntek.
+- **Gépelés a félre tett ablakban:** a fél és a negyed ablak a saját szélességében a billentyűzet fölé megy, záráskor pontosan a helyére tér vissza.
+
 ### Hibajavítások és takarékosság
 - **Sáv, gyorspanel és Android megbízhatósága:** javult az állapotikonok és üres appsor frissítése, a kapcsolók és hangkimenetek hibakezelése, az Android háttérzene védelme, a félbehagyott appindítás és bezárás kezelése, valamint az Appváltó és az Összes app lista pontossága.
 - **Kézi ventilátor és ablakkezelés:** a ventilátor-parancsok sorrendje biztosított, az automatikus visszaállás minden helyzetben érvényesül, az ablakparancsok nem tévesztenek célt, a szélső csíkok és a belső kapcsolatok hibából is helyreállnak, a billentyűzet zárása pedig nem akadhat be.

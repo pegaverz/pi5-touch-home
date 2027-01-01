@@ -223,14 +223,13 @@ class SwitcherFlightLandTest(unittest.TestCase):
         f.tex = object()
         f.back = object()
         slot = types.SimpleNamespace(set_opacity=mock.Mock())
-        f.slots = [slot]
-        f.parts = [object()]
+        f.slot, f.part = slot, object()
         f.frames = types.SimpleNamespace(note=lambda _c: None, times=lambda: [], late=lambda: 0)
         return f
 
     def test_interrupted_land_removes_tick_and_clears_refs(self):
         f = self._flight(state="fly")
-        slot = f.slots[0]
+        slot = f.slot
         with mock.patch.object(pth_flight, "GLib", FakeGLib()):
             f.land()
             f.land()
@@ -238,8 +237,7 @@ class SwitcherFlightLandTest(unittest.TestCase):
         self.assertEqual(f._tick, 0)
         self.assertIsNone(f.tex)
         self.assertIsNone(f.back)
-        self.assertEqual(f.slots, [])
-        self.assertEqual(f.parts, [])
+        self.assertIsNone(f.slot or f.part)
         slot.set_opacity.assert_called_once_with(1.0)
         f.sw.flight_over.assert_called_once()
 
@@ -253,8 +251,7 @@ class SwitcherFlightLandTest(unittest.TestCase):
         self.assertEqual(f._tick, 0)
         self.assertIsNone(f.tex)
         self.assertIsNone(f.back)
-        self.assertEqual(f.slots, [])
-        self.assertEqual(f.parts, [])
+        self.assertIsNone(f.slot or f.part)
 
 
 if __name__ == "__main__":
