@@ -1582,7 +1582,7 @@ done
 [ \"\$(settings get system user_rotation 2>/dev/null | tr -d '\r\n')\" = \"0\" ] || settings put system user_rotation 0 >/dev/null 2>&1
 wm set-ignore-orientation-request true >/dev/null 2>&1 || true
 $ANDROID_POLICY_CLEAR_SH
-cmd statusbar send-disable-flag statusbar-expansion >/dev/null 2>&1 || true
+cmd statusbar send-disable-flag statusbar-expansion clock system-icons notification-icons >/dev/null 2>&1 || true
 [ \"\$(settings get global captive_portal_mode 2>/dev/null | tr -d '\r\n')\" = \"0\" ] || settings put global captive_portal_mode 0 >/dev/null 2>&1 || true
 [ \"\$(settings get global auto_time 2>/dev/null | tr -d '\r\n')\" = \"1\" ] || settings put global auto_time 1 >/dev/null 2>&1 || true
 [ \"\$(settings get global auto_time_zone 2>/dev/null | tr -d '\r\n')\" = \"1\" ] || settings put global auto_time_zone 1 >/dev/null 2>&1 || true

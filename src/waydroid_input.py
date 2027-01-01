@@ -81,8 +81,10 @@ IMMERSIVE_PROP = "waydroid.pth_immersive"
 IMMERSIVE_WAIT_S = 0.7     # ennyit várunk, amíg az Android tényleg átrendezi a sávokat
 IMMERSIVE_STEP_S = 0.03
 BARS_QUERY = "dumpsys window displays 2>/dev/null | grep -E 'InsetsSource type=ITYPE_(STATUS|NAVIGATION)_BAR ' | head -n 2"
-# Az értesítési panel és a gyorsbeállítás soha ne nyíljon le (újra elküldve nem változtat semmit)
-PANEL_LOCK_CMD = "cmd statusbar send-disable-flag statusbar-expansion >/dev/null 2>&1; cmd statusbar collapse >/dev/null 2>&1"
+# Az értesítési panel és a gyorsbeállítás soha ne nyíljon le, és a felső sáv tartalma se látszódjon: ablakban a mi
+# fejlécünk takarja, teljes képernyőn viszont a nulla magas sávból is az appra rajzolódna. Újra elküldve nem változtat semmit
+PANEL_LOCK_CMD = ("cmd statusbar send-disable-flag statusbar-expansion clock system-icons notification-icons "
+                  ">/dev/null 2>&1; cmd statusbar collapse >/dev/null 2>&1")
 DRAWN_QUERY = ("dumpsys window windows 2>/dev/null | "
                "grep -E 'Window #|mCurrentFocus=|mDrawState=|mHasSurface=|mViewVisibility=|isReadyForDisplay'")
 DRAWN_QUERY_TIMEOUT_S = 1.5
@@ -351,15 +353,16 @@ def parse_ime_top(text):
     return int(m.group(1)) if m and int(m.group(2)) > int(m.group(1)) else 0
 
 
-_BAR_RE = re.compile(r"type=ITYPE_(STATUS|NAVIGATION)_BAR [^\n]*?\bvisible=(true|false)")
+_BAR_RE = re.compile(r"type=ITYPE_(STATUS|NAVIGATION)_BAR frame=\[\d+,(\d+)\]\[\d+,(\d+)\][^\n]*?\bvisible=(true|false)")
 
 
 def parse_bars_visible(text):
-    """Látszanak-e az Android saját sávjai: True = mindkettő, False = egyik sem, None = vegyes vagy ismeretlen."""
+    """Foglalnak-e helyet az Android saját sávjai: True = mindkettő, False = egyik sem, None = vegyes vagy ismeretlen.
+    Az elrejtett alsó sáv `visible=true` marad, csak a mérete lesz nulla."""
     if isinstance(text, bytes):
         text = text.decode("utf-8", errors="replace")
-    seen = dict(_BAR_RE.findall(str(text or "")))
-    return seen["STATUS"] == "true" if len(seen) == 2 and seen["STATUS"] == seen["NAVIGATION"] else None
+    seen = {n: vis == "true" and int(y1) > int(y0) for n, y0, y1, vis in _BAR_RE.findall(str(text or ""))}
+    return seen["STATUS"] if len(seen) == 2 and seen["STATUS"] == seen["NAVIGATION"] else None
 
 
 def immersive_cmd(pkg):

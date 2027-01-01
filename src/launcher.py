@@ -76,8 +76,10 @@ pth_render_gl.setup()
 pth_render_gl.return_big_blocks()
 
 import android as pth_android  # noqa: E402
+import android_bars as pth_bars  # noqa: E402
 import android_sleep as pth_android_sleep  # noqa: E402
 import event_log as pth_event_log  # noqa: E402
+import fullscreen_watch as pth_fs  # noqa: E402
 import pth_fwcfg  # noqa: E402
 import settings as pth_settings  # noqa: E402
 
@@ -2783,9 +2785,12 @@ class Launcher(Gtk.Application):
                     pth_toplevels.set_window_fullscreen(
                         {"app_id": aid, "title": str(front.get("title") or "")}, on=True,
                     )
+            st_fs = pth_fs.read_state()
+            hide = pth_bars.app_package(front, st_fs) if st_fs.get("manual") else ""
             splash.show_transition(
-                "fs_enter", on_commit=_commit_enter, window_op=_window_enter, app_key=aid)
-        elif c == "fs_exit":
+                "fs_enter", on_commit=_commit_enter, window_op=_window_enter, app_key=aid,
+                reflow=(lambda: pth_bars.apply(hide)) if hide else None)
+        elif c in ("fs_exit", "fs_exit_bars"):
             hdr = getattr(self, "android_header", None)
             wins_now = self._toplevel_monitor_wins or pth_toplevels.list_windows()
             fs_w = next(
@@ -2811,7 +2816,8 @@ class Launcher(Gtk.Application):
                 if hdr is not None:
                     hdr.reveal_for_package(assume_windowed=True)
             splash.show_transition(
-                "fs_exit", on_commit=_commit_exit, window_op=_window_exit, app_key=aid)
+                "fs_exit", on_commit=_commit_exit, window_op=_window_exit, app_key=aid,
+                reflow=(lambda: pth_bars.apply("")) if c == "fs_exit_bars" else None)
         elif c == "ready":
             def _rev():
                 if splash.sm.mode == "fs_exit" and getattr(self, "android_header", None) is not None:

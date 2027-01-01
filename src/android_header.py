@@ -19,6 +19,7 @@ import threading
 import time
 
 import android as pth_android
+import android_bars as pth_bars
 import design as pth_design
 import event_log as pth_event_log
 import fullscreen_watch as pth_fs
@@ -474,13 +475,17 @@ class AndroidHeader:
                 if GLib is not None:
                     GLib.idle_add(self.refresh)
 
+        def _hide_bars():
+            pth_bars.apply(pth_bars.app_package(w, pth_fs.read_state()))
+
         splash = getattr(self.app, "android_splash", None)
         if splash is not None:
             splash.show_transition(
-                "fs_enter", on_commit=self.hide_immediate, window_op=_window_enter, app_key=prefer_aid)
+                "fs_enter", on_commit=self.hide_immediate, window_op=_window_enter, app_key=prefer_aid, reflow=_hide_bars)
         else:
             self.hide_immediate()
             _window_enter()
+            _hide_bars()
 
     def reveal_for_package(self, pkg="", assume_windowed=False):
         """Az indítókép ALATT szinkronban megjeleníti a fejlécet a kért Android-csomaghoz.

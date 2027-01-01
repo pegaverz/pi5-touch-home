@@ -130,8 +130,11 @@ def exit_fullscreen(win, mark_suppressed=True):
     )
     if is_android and pth_android is not None and not os.environ.get("PTH_TEST"):
         pth_android.touch_runtime_state()
+    cmd = "fs_exit"
     if pth_fs is not None and is_android:
         cur = pth_fs.read_state()
+        if pth_fs.pth_bars.reflows_on_exit(cur):
+            cmd = "fs_exit_bars"
         if mark_suppressed:
             pth_fs.write_state(pth_fs.note_manual_exit(cur))
         else:
@@ -139,7 +142,7 @@ def exit_fullscreen(win, mark_suppressed=True):
             cur["suppressed"] = False
             cur["manual"] = False
             pth_fs.write_state(cur)
-    if use_splash and _signal_android_splash("fs_exit"):
+    if use_splash and _signal_android_splash(cmd):
         return 0
     if not is_android and not os.environ.get("PTH_TEST") and pth_toplevels.ask_ui("unfull"):
         return 0            # a felület kicsinyíti vissza, mozgással

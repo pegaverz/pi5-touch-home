@@ -32,17 +32,27 @@ def window_package(win):
     return pkg if pth_android.valid_package(pkg) else ""
 
 
-def wanted(win, st):
-    """Melyik appnál legyenek elrejtve az Android sávjai; "" = sehol.
+def app_package(win, st):
+    """Az ablakban látszó app. Az élő csomagnév az erősebb: ugyanabban az ablakban másik app is előtérbe kerülhet
+    (pl. a YouTube-ból megnyitott Chrome)."""
+    live = str(st.get("pkg") or "")
+    return live if pth_android.valid_package(live) else window_package(win)
 
-    `win`: az elöl lévő ablak, `st`: a fullscreen_watch állapota. Az élő csomagnév az erősebb: ugyanabban az ablakban
-    másik app is előtérbe kerülhet (pl. a YouTube-ból megnyitott Chrome)."""
+
+def wanted(win, st):
+    """Melyik app teljes képernyőjéhez legyenek elrejtve az Android sávjai; "" = sehol.
+
+    `win`: az elöl lévő ablak, `st`: a fullscreen_watch állapota."""
     if not win or win.get("minimized") or not win.get("fullscreen") or not st.get("manual"):
         return ""
     if not pth_toplevels.is_android_app_id(win.get("app_id")):
         return ""
-    live = str(st.get("pkg") or "")
-    return live if pth_android.valid_package(live) else window_package(win)
+    return app_package(win, st)
+
+
+def reflows_on_exit(st):
+    """Kilépéskor átrendeződik-e az app: csak ha a sávokat mi rejtettük el, és nem az app is a sajátját."""
+    return bool(st.get("manual")) and st.get("android_fs") is not True
 
 
 def apply(pkg):
@@ -76,8 +86,8 @@ class Keeper:
         self.due = None
 
     def forget(self):
-        """Új kapcsolat az Androiddal (ébredés, újraindulás): az eddigi állapot nem számít."""
-        self._done = None
+        """Új kapcsolat az Androiddal (ébredés, újraindulás): az eddigi állapot nem számít, az igény azonnal megy."""
+        self._done, self._since = None, 0.0
 
     def feed(self, want, now):
         if want != self._want:

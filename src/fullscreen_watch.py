@@ -381,19 +381,20 @@ def enter_android_fullscreen(cli, win, signal_splash=True):
     return ok
 
 
-def exit_android_fullscreen(cli, win, signal_splash=True):
+def exit_android_fullscreen(cli, win, signal_splash=True, bars=False):
     """Kilép a teljes képernyőből (átméretezés nélkül, valódi sáv-becsúszással).
 
     Ha a launcher válaszol a D-Bus jelzésre, a `fs_transition` még teljes képernyő
     felett csúsztatja be a valódi sávokat 250 ms alatt, majd a végén villanásmentesen
     kapcsolja ki a labwc teljes képernyőt. Különben közvetlenül `set_fullscreen(False)` fut.
+    `bars`: az Android sávjai is visszajönnek, ezért az app átrendeződését is takarja.
     """
     if win is None:
         return False
     use_splash = bool(signal_splash) and not os.environ.get("PTH_TEST")
     if not os.environ.get("PTH_TEST"):
         pth_android.touch_runtime_state()
-    if use_splash and _signal_splash("fs_exit"):
+    if use_splash and _signal_splash("fs_exit_bars" if bars else "fs_exit"):
         return True
     ok = bool(cli.set_fullscreen(win["id"], on=False))
     if not os.environ.get("PTH_TEST"):
@@ -417,8 +418,9 @@ def toggle_active_fullscreen():
         is_android = pth_toplevels.is_android_app_id(win.get("app_id"))
         if win.get("fullscreen"):
             if is_android:
-                write_state(note_manual_exit(read_state()))
-                ok = exit_android_fullscreen(cli, win)
+                st = read_state()
+                write_state(note_manual_exit(st))
+                ok = exit_android_fullscreen(cli, win, bars=pth_bars.reflows_on_exit(st))
             else:
                 ok = cli.set_fullscreen(win["id"], on=False)
         else:
