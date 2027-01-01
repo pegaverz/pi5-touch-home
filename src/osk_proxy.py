@@ -185,10 +185,11 @@ def parse_xkb_keysym_evdev_codes(keymap_text, target_keysyms=HIDE_KEY_KEYSYMS,
 TAP_ALLOW_WINDOW_S = 1.2      # koppintás után ennyi ideig engedélyezett az OSK nyitás
 NEW_SIGNAL_AFTER_CLOSE_S = 0.45  # kézi bezárás után csak friss koppintás + új jelzés nyithatja újra
 APP_SWITCH_GRACE_S = 0.35     # ablakváltás/indítás utáni indító koppintás figyelmen kívül hagyása
-# Visszatartott (SUPPRESSED) billentyűzetnél a koppintás után ennyit várunk, hogy az app
-# fókuszvesztés-jelzése (deactivate+done) megérkezzen (mért: 2–6 ms oldal/link/GTK, 2–18 ms webapp,
-# 25 ms újratöltés, 42 ms lapváltás). Egyetlen határidő a select()-ben, nincs folyamatos időzítő.
-SUPPRESSED_TAP_SETTLE_S = 0.06
+# Visszatartott (SUPPRESSED) billentyűzetnél a koppintás után legfeljebb ennyit várunk az app jelzésére. A mező jelzése
+# azonnal nyit, a fókuszvesztés azonnal lezárja; kivárni csak azt kell, amire semmi nem jön (a már fókuszban lévő címsor).
+# Mért fókuszvesztés: üres hely és link már a lenyomáskor, újratöltés 1–9 ms, új lap 16–23 ms (terhelt gépen is),
+# lapváltás 42 ms a felengedés után. Egyetlen határidő a select()-ben, nincs folyamatos időzítő.
+SUPPRESSED_TAP_SETTLE_S = 0.25
 MAX_TAP_DURATION_S = 0.45     # ennél hosszabb érintés hosszú nyomás, nem beviteli koppintás
 MAX_TAP_MOVE_PX = 24.0        # 720p-re vonatkozó max elmozdulás koppintásnál (skálázva)
 BTN_TOUCH = 330               # Linux input.h: BTN_TOUCH (0x14a)
@@ -488,6 +489,24 @@ def _take_reopen():
         return False
 
 
+def titlebar_path():
+    return os.path.join(_rt_dir(), "osk-titlebar")
+
+
+def _open_titlebar_fifo():
+    """A labwc jele (rc.xml, TitleBar és Icon): `t`, ha az ujj egy ablakfejlécre ment, `m`, ha az ikonja menüt nyitott. Az ilyen
+    érintésből az app semmit nem kap, ezért a mezője sem jelezhetne rá."""
+    path = titlebar_path()
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
+        os.mkfifo(path, 0o600)
+        return os.open(path, os.O_RDWR | os.O_NONBLOCK)
+    except (OSError, AttributeError) as e:
+        sys.stderr.write(f"az ablakfejlécek jele nem elérhető: {e}\n")
+        return None
+
+
 def osk_ctl_path():
     return os.path.join(_rt_dir(), "osk-ctl.json")
 
@@ -643,6 +662,9 @@ class OskTapGate:
         self._touch_active = False
         self._allow_active_touch = False
         self._touch_field_confirmed = False
+        self._focus_return = False    # az érintés ablakot váltott: a következő mezőjelzés csak a visszatérő fókusz
+        self.titlebar_touch = False   # az utolsó érintés az ablakfejlécre vagy az ablakmenüre ment, nem az appba
+        self._menu_open = False       # a fejléc ikonjának menüje nyitva: a következő érintés is a labwc-é
         self.pending_reveal_at = 0.0
         self.late_field_until = 0.0   # mező nélküli koppintás: ha eddig mező kap fókuszt, annak szólt
         self.user_tapped_this_window = False
@@ -660,10 +682,47 @@ class OskTapGate:
     def _clear_pending_reveal(self):
         self.pending_reveal_at = self.late_field_until = 0.0
 
+    def _reveal_for_tap(self):
+        self._clear_pending_reveal()
+        self.user_tapped_this_window = True
+        self.was_open_in_this_window = True
+        self.suppressed_pending = False
+        return "reveal_suppressed"
+
     def on_im_commit(self, has_field, field_update=False):
-        """Input-method `done` esemény: ha érintés közben az app frissítette az aktív mezőt, nem kell várni."""
-        if field_update and has_field and self._touch_active:
+        """Input-method `done` esemény. A koppintásra válaszoló mező (frissítés vagy új fókusz) azonnal nyit: lenyomva tartott
+        ujjnál a felengedéskor (`on_tap`), utána itt. A fókuszvesztés lezárja a várakozást, onnan csak új mező nyithat.
+
+        Visszaadja: `reveal_suppressed` | `focus_lost` | None."""
+        if not has_field:
+            self._touch_field_confirmed = False
+            if not self.pending_reveal_at:
+                return None
+            self.pending_reveal_at = 0.0
+            self.late_field_until = self.last_tap_at + self.allow_window_s
+            return "focus_lost"
+        if not field_update and self._focus_return:
+            self._focus_return = False
+            return None
+        if self._touch_active:
             self._touch_field_confirmed = True
+        elif self.pending_reveal_at and self.suppressed_pending and not self.manual_closed and not self.overlay_touch:
+            return self._reveal_for_tap()
+        return None
+
+    def on_titlebar_touch(self):
+        """A labwc szerint az ujj egy ablakfejlécre ment. A jel a felengedés után is megjöhet, ezért a várakozást is törli."""
+        self.titlebar_touch = True
+        self._touch_field_confirmed = False
+        self._clear_pending_reveal()
+        if not self._touch_active:
+            self.last_tap_at = -10.0
+            self._last_tap_bypassed_grace = False
+
+    def on_window_menu(self):
+        """A fejléc ikonja menüt nyitott: a következő érintés a menüé, vagy azt csukja be."""
+        self.on_titlebar_touch()
+        self._menu_open = True
 
     def pending_reveal_timeout(self, now=None):
         """Mennyi idő múlva jár le a visszatartott koppintás ellenőrzése, vagy None."""
@@ -699,7 +758,7 @@ class OskTapGate:
         t = time.monotonic() if now is None else float(now)
         # Egymás mellett álló ablakok: a másikba tett érintés már az ablakváltás alatt is tart!
         # Csempe/Appváltó indításkor a felengedés megelőzi az ablakváltást (_touch_active=False).
-        self._allow_active_touch = bool(self._touch_active)
+        self._allow_active_touch = self._focus_return = bool(self._touch_active)
         self._touch_field_confirmed = False
         self._clear_pending_reveal()
         self.active_win_key = wk
@@ -723,9 +782,10 @@ class OskTapGate:
         ablak, ezért az aktív ablak közben is az alatta lévő app: a panelre tett koppintás nem az
         app mezőjének szól, és a bezárásakor visszatérő fókusz nem nyithat billentyűzetet."""
         self._touch_active = True
-        self._allow_active_touch = False
+        self._allow_active_touch = self._focus_return = False
         self._touch_field_confirmed = False
         self._clear_pending_reveal()
+        self.titlebar_touch, self._menu_open = self._menu_open, False
         self.overlay_touch = bool(overlay)
         if not overlay:
             self.overlay_return = False
@@ -800,6 +860,8 @@ class OskTapGate:
         self._clear_pending_reveal()
         if self.overlay_touch:
             return "ignored_overlay"
+        if self.titlebar_touch:
+            return "ignored_titlebar"
         if is_calculator:
             return "ignored_calculator"
         if not bypass_grace and (t - self.win_changed_at) <= self.switch_grace_s:
@@ -818,10 +880,7 @@ class OskTapGate:
                 self.late_field_until = t + self.allow_window_s
                 return "ignored_focus_lost"
             if confirmed or self.suppressed_settle_s <= 0.0:
-                self.user_tapped_this_window = True
-                self.was_open_in_this_window = True
-                self.suppressed_pending = False
-                return "reveal_suppressed"
+                return self._reveal_for_tap()
             self.pending_reveal_at = t + self.suppressed_settle_s
             return "pending_suppressed"
         self.last_tap_at = t
@@ -829,8 +888,8 @@ class OskTapGate:
         return "armed"
 
     def resolve_pending_reveal(self, has_field, now=None):
-        """A visszatartott koppintás határidejének lejáratakor dönt: felfedés, vagy ha nincs mező, várakozás a későn
-        fókuszáló mezőre (`on_late_field`)."""
+        """A koppintásra a határidőig semmilyen jelzés nem jött: a fókuszban maradt mezőre (például a címsorra) szólhatott,
+        ezért nyit. Ha nincs mező, várakozás a későn fókuszálóra (`on_late_field`)."""
         if not self.pending_reveal_at:
             return None
         t = time.monotonic() if now is None else float(now)
@@ -842,10 +901,7 @@ class OskTapGate:
         if not has_field:
             self.late_field_until = self.last_tap_at + self.allow_window_s
             return "focus_lost"
-        self.user_tapped_this_window = True
-        self.was_open_in_this_window = True
-        self.suppressed_pending = False
-        return "reveal_suppressed"
+        return self._reveal_for_tap()
 
     def decide_open(self, now=None, is_android=False, is_launcher=False, is_calculator=False, has_field=True):
         """has_field: van-e fókuszban szövegmező. Enélkül a billentyűzet csak kérésre jöhet: a squeekboard induláskor
@@ -2103,8 +2159,7 @@ class SqueekboardProxySession:
             if self._im_pending is not None:
                 active, self._im_pending = self._im_pending, None
                 self.has_field = active
-                if gate is not None:
-                    gate.on_im_commit(active, field_update=False)
+                self._after_im_commit(gate, active, field_update=False)
                 if not active:
                     self._focus_lost_at = time.monotonic() if now is None else float(now)
                     return
@@ -2113,8 +2168,15 @@ class SqueekboardProxySession:
                 self._undo_pre_restore()
                 if self.state == "SUPPRESSED" and gate is not None and gate.on_late_field(now=now):
                     self.reveal_suppressed(reason="user_tap")
-            elif field_upd and self.has_field and gate is not None:
-                gate.on_im_commit(True, field_update=True)
+            elif field_upd and self.has_field:
+                self._after_im_commit(gate, True, field_update=True)
+
+    def _after_im_commit(self, gate, active, field_update):
+        res = gate.on_im_commit(active, field_update=field_update) if gate is not None else None
+        if res == "reveal_suppressed":
+            self.reveal_suppressed(reason="user_tap")
+        elif res == "focus_lost" and self.state == "SUPPRESSED":
+            self._log_gate("block", res)
 
     def _avoid(self):
         """Az aktív app kitér a billentyűzet elől; a gyorspanel mezőjénél a panel alatt marad, ahol volt."""
@@ -2541,6 +2603,7 @@ def run_proxy():
     # Koppintás-alapú OSK kapu (7b kör: A rész): érintőeszközök + hotplug uevent + aktív ablak 0% CPU-val
     input_devs, _ = _open_input_devices()
     uevent_sock = _open_input_uevent_sock()
+    titlebar_fd = _open_titlebar_fifo()
     tap_gate = OskTapGate(gate_enabled=bool(input_devs))
     active_win = {"app_id": "", "win_key": ""}
 
@@ -2834,6 +2897,8 @@ def run_proxy():
                 rlist.append(wl_mon.sock)
             if uevent_sock is not None:
                 rlist.append(uevent_sock)
+            if titlebar_fd is not None:
+                rlist.append(titlebar_fd)
             for dev in input_devs:
                 rlist.append(dev["fd"])
             for s in sessions:
@@ -3010,9 +3075,19 @@ def run_proxy():
                             for s in sessions:
                                 s.reveal_suppressed(reason="user_tap")
                         elif res in ("ignored_calculator", "ignored_manual_closed", "ignored_switch_tap",
-                                     "ignored_overlay", "ignored_focus_lost"):
+                                     "ignored_overlay", "ignored_titlebar", "ignored_focus_lost"):
                             if pth_event_log is not None and any(s.state == "SUPPRESSED" for s in sessions):
                                 pth_event_log.log_event("osk", "gate", "osk_proxy", action="block", reason=res)
+
+            if titlebar_fd is not None and titlebar_fd in rd:       # az érintés után: a jel mindig az utolsó lenyomásé
+                try:
+                    marks = os.read(titlebar_fd, 64)
+                except BlockingIOError:
+                    marks = b""
+                if b"m" in marks:
+                    tap_gate.on_window_menu()
+                elif marks:
+                    tap_gate.on_titlebar_touch()
 
             held = hold_action(pressed, pth_bar_touch.boot_now()) if pressed is not None else None
             if held is not None:
@@ -3098,12 +3173,12 @@ def run_proxy():
                 pass
         if wl_mon is not None:
             wl_mon.close_conn()
-        for fd in (sig_r, sig_w):
+        for fd in (sig_r, sig_w, *(() if titlebar_fd is None else (titlebar_fd,))):
             try:
                 os.close(fd)
             except OSError:
                 pass
-        for p in (osk_pid_path(), osk_state_path()):
+        for p in (osk_pid_path(), osk_state_path(), titlebar_path()):
             try:
                 if os.path.exists(p):
                     os.remove(p)

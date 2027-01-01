@@ -6,6 +6,7 @@
 - **Új ötsoros magyar kiosztás:** a számok, a magyar ékezetes betűk, a `@ / !`, a `Tab`, a kurzornyilak (`◀ ▶`), egyetlen `#+=` oldal (`Esc`, jelek) és a háromoldalas, saját kinézetű emodzsi-nézet közvetlenül elérhető; a földgömb gomb és a menüje megszűnt, az elrejtő gomb a sávéval azonos ikont kap. A `Ctrl` kimaradt, mert a `squeekboard 1.43.1` nem kapcsolja ki magától a következő gomb után.
 - **Nagyobb, arányos magasság:** Normál méretnél a képernyő 37%-a (Extra nagynál legfeljebb 42%), a Széles és a Középső változat is megmaradt.
 - **Számbillentyűzet szám- és PIN-mezőkhöz:** négysoros, nagy gombos számlap (Szélesnél 60%, Középsőnél 45% szélességben, azonos magassággal), PIN-nél írásjelek nélkül; az `ABC` gomb a teljes magyar kiosztásra vált, onnan a `123` vissza.
+- **Chromium indítása után nem ugrik fel a billentyűzet:** csak a mezőnek szóló koppintás nyitja. Ha a mező válaszol, azonnal jön; ha az oldal elveszi a fókuszt, akkor sem villan fel, ha ez lassan történik; az ablak fejléce, a gombjai és az ablakmenü soha nem hozzák elő. A már kijelölt címsorra koppintva 0,25 mp múlva jön, mert arra az app nem ad jelet.
 
 ### Alsó sáv
 - **Futó appok az alsó sávon:** ha az „Appok az alsó sávon” be van kapcsolva, a kitűzöttek után halvány függőleges elválasztóval a kitűzetlen futó appok is megjelennek (a kitűzöttek előnyben, a többi buborék nem mozdul, stabil sorrend, koppintásra előhozás/lerakás, hosszú nyomásra Kitűzés és Bezárás).

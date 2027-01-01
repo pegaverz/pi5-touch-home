@@ -53,7 +53,7 @@ class GateTest(unittest.TestCase):
         g.on_reload()
         self.assertEqual(g.decide_open(now=5.3), (False, "auto_focus_blocked"))
         self.assertEqual(g.on_tap(now=6.0), "pending_suppressed", "a következő koppintás a mezőre ellenőrzés után nyit")
-        self.assertEqual(g.resolve_pending_reveal(has_field=True, now=6.1), "reveal_suppressed")
+        self.assertEqual(g.resolve_pending_reveal(has_field=True, now=6.3), "reveal_suppressed")
 
 
 class SessionTest(unittest.TestCase):

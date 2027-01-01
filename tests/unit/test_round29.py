@@ -59,7 +59,7 @@ class PanelClosesKeyboardTest(unittest.TestCase):
             self.assertFalse(g.decide_open(now=14.0, is_android=android)[0])
             g.on_touch_down()
             self.assertEqual(g.on_tap(now=16.0), "pending_suppressed")
-            self.assertEqual(g.resolve_pending_reveal(has_field=True, now=16.1), "reveal_suppressed")
+            self.assertEqual(g.resolve_pending_reveal(has_field=True, now=16.3), "reveal_suppressed")
 
     def test_field_tap_opens_without_a_returning_focus_too(self):
         g = self._gate()

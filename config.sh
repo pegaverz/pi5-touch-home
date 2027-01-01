@@ -1090,6 +1090,15 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
     <default />
     <!-- A teljes méretű és a félre tett ablak elhúzva a kisebb méretére vált. A billentyűzet fölött (régióban) az
          ablak a helyén marad. A képernyő felső széléről induló húzást a fullscreen_edge.py csíkja nyeli el -->
+    <!-- A fejlécre és a gombjaira tett ujjról az app semmit nem tud: a billentyűzet közvetítője (osk_proxy.py) innen tudja meg,
+         hogy az érintés nem a mezőnek szólt (t: fejléc, m: nyitva az ikon menüje). A Focus és a Raise a labwc alapértéke -->
+    <context name="TitleBar">
+      <mousebind button="Left" action="Press">
+        <action name="Focus" />
+        <action name="Raise" />
+        <action name="Execute" command="sh -c 'echo t 1&lt;&gt;&quot;$XDG_RUNTIME_DIR/pi5-touch-home/osk-titlebar&quot;'" />
+      </mousebind>
+    </context>
     <context name="Title">
       <mousebind button="Left" action="Drag">
         <action name="If">
@@ -1134,7 +1143,10 @@ put_file "$APP/labwc/rc.xml.tpl" 644 <<'EOF'
           <query identifier="lxqt-sudo" />
           <query identifier="ssh-askpass*" />
           <then><action name="None" /></then>
-          <else><action name="ShowMenu" menu="pth-window"><atCursor>no</atCursor></action></else>
+          <else>
+            <action name="ShowMenu" menu="pth-window"><atCursor>no</atCursor></action>
+            <action name="Execute" command="sh -c 'echo m 1&lt;&gt;&quot;$XDG_RUNTIME_DIR/pi5-touch-home/osk-titlebar&quot;'" />
+          </else>
         </action>
       </mousebind>
       <mousebind button="Right" action="Click"><action name="None" /></mousebind>

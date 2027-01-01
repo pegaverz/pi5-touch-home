@@ -311,8 +311,8 @@ class TestOskTapGate(unittest.TestCase):
         self.assertEqual(g.on_tap(now=11.5, has_field=True), "pending_suppressed")
         self.assertIsNotNone(g.pending_reveal_timeout(now=11.5))
         self.assertIsNone(g.resolve_pending_reveal(has_field=True, now=11.52))
-        self.assertEqual(g.resolve_pending_reveal(has_field=True, now=11.57), "reveal_suppressed")
-        self.assertIsNone(g.pending_reveal_timeout(now=11.57))
+        self.assertEqual(g.resolve_pending_reveal(has_field=True, now=11.8), "reveal_suppressed")
+        self.assertIsNone(g.pending_reveal_timeout(now=11.8))
         self.assertFalse(g.suppressed_pending)
         self.assertTrue(g.was_open_in_this_window)
 
@@ -406,7 +406,7 @@ class TestOskTapGate(unittest.TestCase):
                     gate.on_tap(now=2.0, has_field=True)
                     sess._on_input_method_event(osk_proxy.IM_EV_DEACTIVATE, now=2.01)
                     sess._on_input_method_event(osk_proxy.IM_EV_DONE, now=2.01)
-                    self.assertEqual(gate.resolve_pending_reveal(has_field=sess.has_field, now=2.06), "focus_lost")
+                    self.assertIsNone(gate.pending_reveal_timeout(now=2.02))        # a fókuszvesztés lezárja a várakozást
                     sess._begin_open_anim.assert_not_called()       # üres hely, link: nem villan fel
                     sess._on_input_method_event(osk_proxy.IM_EV_ACTIVATE, now=2.0 + late)
                     sess._on_input_method_event(osk_proxy.IM_EV_DONE, now=2.0 + late)
@@ -563,13 +563,13 @@ class TestOskTapGate(unittest.TestCase):
         self.assertEqual(g.decide_open(now=2.02), (False, "auto_focus_blocked"))
         # Ujj felengedése 80 ms után (grace-en belül!) -> ellenőrzés után ELSŐ koppintásra feljön!
         self.assertEqual(g.on_tap(now=2.08, has_field=True), "pending_suppressed")
-        self.assertEqual(g.resolve_pending_reveal(has_field=True, now=2.15), "reveal_suppressed")
+        self.assertEqual(g.resolve_pending_reveal(has_field=True, now=2.4), "reveal_suppressed")
         # Másik ablak üres részére koppintva (fókuszvesztés) viszont nem jön fel!
         g.on_touch_down()
         g.on_window_changed("chromium:win2b", now=3.0)
         self.assertEqual(g.decide_open(now=3.02), (False, "auto_focus_blocked"))
         self.assertEqual(g.on_tap(now=3.08, has_field=True), "pending_suppressed")
-        self.assertEqual(g.resolve_pending_reveal(has_field=False, now=3.15), "focus_lost")
+        self.assertEqual(g.resolve_pending_reveal(has_field=False, now=3.4), "focus_lost")
 
         # Csempéről indítás: az ujj felengedése megelőzi az ablakváltást -> grace él!
         g.on_touch_down()
