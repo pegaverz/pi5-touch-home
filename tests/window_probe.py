@@ -63,13 +63,13 @@ class Pointer:
         time.sleep(0.05)
         self.button(0)
 
-    def drag(self, x0, y0, x1, y1, steps=24, hold=None):
+    def drag(self, x0, y0, x1, y1, steps=24, hold=None, rest=0.4):
         self.move(x0, y0)
         time.sleep(0.05)
         self.button(1)
         for i in range(1, steps + 1):
             self.move(x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps)
-        time.sleep(0.4)
+        time.sleep(rest)
         if hold:
             hold()
         self.button(0)

@@ -287,12 +287,21 @@ def utak(r):
         r.tap("back") if name == "app0" else r.ptr.click(stage.W / 2, 60)
         check(wait_for(lambda: not r.ui("app.dock.menu_open()"), 1.5), "becsukódik")
         time.sleep(0.5)
-    was = r.front()
-    for i in range(3):
-        r.ptr.drag(r.at(f"app{i}"), r.y, r.at(f"app{i}") + 8, 300, steps=8)
+    # húzás oldalra: semmi; fölfelé a sáv bármelyik pontjáról a Kezdőlap jön (megállva az Appváltó), az ikon appja nem
+    front, wins = r.front(), r.wins()
+    for i in range(4):          # a 3. app nem fut: el sem indulhat
         r.ptr.drag(r.at(f"app{i}"), r.y, r.at(f"app{i}") + 50, r.y, steps=5)
-    time.sleep(0.5)
-    check(r.front() == was, "húzásból nem lesz koppintás")
+    time.sleep(0.8)
+    check((r.front(), r.wins()) == (front, wins), f"oldalra húzásból nem lesz koppintás: {r.front()} {r.wins()}")
+    down = dict.fromkeys(wins, True)
+    for i in (0, 2, 3):
+        r.ptr.drag(r.at(f"app{i}"), r.y, r.at(f"app{i}") + 8, 300, steps=8, rest=0)
+        check(wait_for(lambda: r.wins() == down, 3), f"fölhúzás az app{i} ikonjáról: a Kezdőlap jön: {r.wins()}")
+        time.sleep(1.2)
+        check(r.wins() == down, f"és az app{i} nem indul el, nem jön vissza: {r.wins()}")
+        r.tap("app2")
+        check(wait_for(lambda: r.front() == app_id(2), 4), "koppintásra az app2 visszajön")
+        time.sleep(1.2)
     sheet(r.made, f"{r.a.out}/{r.tag}-utak.png", cols=2, width=800)
 
 
