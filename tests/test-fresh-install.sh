@@ -22,6 +22,8 @@ curl -fsSL "https://archive.raspberrypi.com/debian/pool/main/r/raspberrypi-archi
     echo "2e727149d7acb8cc7f604e66d0049161039c8aa1eaf1175e54f9e69d963d60e4  /tmp/$KR" | sha256sum -c --quiet &&
     dpkg -i "/tmp/$KR" > /dev/null || exit 1
 echo "deb [signed-by=/usr/share/keyrings/raspberrypi-archive-keyring.pgp] http://archive.raspberrypi.com/debian/ trixie main" > /etc/apt/sources.list.d/rpi.list
+# A Raspberry Pi OS alapból ezeket a részeket is engedi (a fonts-ubuntu a non-free-ben van)
+sed -i 's/^Components: main$/Components: main contrib non-free non-free-firmware/' /etc/apt/sources.list.d/debian.sources
 warn() { echo "!! $*"; }
 # shellcheck disable=SC1090  # a setup.sh saját függvényei
 . <(sed -n '/^retry_net() {/,/^}/p; /^setup_waydroid_repo() {/,/^}/p' "$R/setup.sh")
