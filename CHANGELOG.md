@@ -1,46 +1,29 @@
 # Változásnapló
 
-## v0.7.1 – tervezett
-
-### Billentyűzet
-- **Új ötsoros magyar kiosztás:** a számok, a magyar ékezetes betűk, a `@ / !`, a `Tab`, a kurzornyilak (`◀ ▶`), egyetlen `#+=` oldal (`Esc`, jelek) és a háromoldalas, saját kinézetű emodzsi-nézet közvetlenül elérhető; a földgömb gomb és a menüje megszűnt, az elrejtő gomb a sávéval azonos ikont kap. A `Ctrl` kimaradt, mert a `squeekboard 1.43.1` nem kapcsolja ki magától a következő gomb után.
-- **Nagyobb, arányos magasság:** Normál méretnél a képernyő 37%-a (Extra nagynál legfeljebb 42%), a Széles és a Középső változat is megmaradt.
-- **Számbillentyűzet szám- és PIN-mezőkhöz:** négysoros, nagy gombos számlap (Szélesnél 60%, Középsőnél 45% szélességben, azonos magassággal), PIN-nél írásjelek nélkül; az `ABC` gomb a teljes magyar kiosztásra vált, onnan a `123` vissza.
-- **Chromium indítása után nem ugrik fel a billentyűzet:** csak a mezőnek szóló koppintás nyitja. Ha a mező válaszol, azonnal jön; ha az oldal elveszi a fókuszt, akkor sem villan fel, ha ez lassan történik; az ablak fejléce, a gombjai és az ablakmenü soha nem hozzák elő. A már kijelölt címsorra koppintva 0,25 mp múlva jön, mert arra az app nem ad jelet.
-
-### Alsó sáv
-- **Futó appok az alsó sávon:** ha az „Appok az alsó sávon” be van kapcsolva, a kitűzöttek után halvány függőleges elválasztóval a kitűzetlen futó appok is megjelennek (a kitűzöttek előnyben, a többi buborék nem mozdul, stabil sorrend, koppintásra előhozás/lerakás, hosszú nyomásra Kitűzés és Bezárás).
-- **Animáció az appsoron és az Összes appban:** a kitűzetlen app ikonja és az elválasztó ~200 ms alatt kinő és előtűnik, bezáráskor ~180 ms alatt összemegy és elhalványul, kitűzéskor és levételkor átcsúszik az elválasztó másik oldalára, a futásjel középről nyílik és záródik a sávon és az Összes appban is; mozgás közben a látható helyen koppintható, az eltűnő ikon nem koppintható, kikapcsolt animációnál minden azonnal vált.
-
-### Ablakok
-- **Szélre húzható ablakok az osztott nézet helyett:** az ablakot a fejlécénél a bal vagy jobb szélre húzva fél, sarokba negyed, felülre teljes méretű lesz, húzás közben a kiemelőszínnel kijelölve látszik, hova kerül. Minden ablak önálló: lerakáskor és bezáráskor csak az az egy megy el, a mellette látszó a helyén marad. A régi ▭ gomb, a húzható elválasztó és az ablakpárok megszűntek.
-- **Gépelés a félre tett ablakban:** a fél és a negyed ablak a saját szélességében a billentyűzet fölé megy, záráskor pontosan a helyére tér vissza.
-
-### Hibajavítások és takarékosság
-- **Sáv, gyorspanel és Android megbízhatósága:** javult az állapotikonok és üres appsor frissítése, a kapcsolók és hangkimenetek hibakezelése, az Android háttérzene védelme, a félbehagyott appindítás és bezárás kezelése, valamint az Appváltó és az Összes app lista pontossága.
-- **Kézi ventilátor és ablakkezelés:** a ventilátor-parancsok sorrendje biztosított, az automatikus visszaállás minden helyzetben érvényesül, az ablakparancsok nem tévesztenek célt, a szélső csíkok és a belső kapcsolatok hibából is helyreállnak, a billentyűzet zárása pedig nem akadhat be.
-- **Kevesebb felesleges munka:** csukott gyorspanel mellett nem töltődik borítókép, a percenkénti átszínezés csak valódi téma-, szín- vagy méretváltáskor fut, a megszakított Appváltó-mozgás azonnal elengedi a képét, és kikerült a használaton kívüli kód.
-- **Ablakmozgás, Android-fejléc és billentyűzet:** teljes képernyőből kilépve a képkivágás mind a négy oldalon vág (üres téglalapnál azonnali váltás), Android-app bezárásakor a fejléc azonnal eltűnik vagy az előkerülő appot mutatja, gyors nyit-zárnál a billentyűzet parancsai sorrendben hajtódnak végre, a sáv érintésolvasója pedig ismétlődő hibánál sem pörög.
-- **Android-app azonnali eltűnése bezáráskor:** a bezárás kérésekor az app azonnal kikerül az egységes futóállapotból a sávon, az Összes appban, a Kezdőlapon és az Appváltóban is; késő ablakesemény nem hozza vissza, sikertelen bezárásnál visszakerül, bezárás közbeni újranyitásnál pedig nyitva marad.
-- **Mért pazarlások javítása (takarékosság):** a billentyűhang csak ténylegesen látható billentyűzetnél nyit hangcsatornát, gépelési szünetben elpihen (Bluetooth-on tovább marad meleg), kikapcsolva minden figyelője leáll; a hangszóró HTTP-kiszolgálója eseményre vár félmásodperces ébredés nélkül; a CPU-grafikon egyetlen nyitott leíróval, közös 1 mp-es órával mér tovább takarásban rajzolás nélkül; frissítés után csak egy VNC-őr és felügyeleti hurok marad; a Kezdőlap WiFi- és Bluetooth-állapota a sáv D-Bus jelzéseiből jön külön programindítások nélkül.
-- **Ablakmozgás és képkivágás hibatűrése:** a képkivágás minden bemenetet egy helyen ellenőriz (véges, pozitív, pufferen belüli téglalap), hibás vagy hiányzó ablakhelynél és képméret-eltérésnél naplóval azonnali váltásra esik vissza, és egy animáció hibája egyik mozgásnál (teljes képernyő, osztott nézet, méretváltás, Appváltó) sem hagyhat beragadt réteget vagy omolhat össze.
-- **Billentyűhang a kijelző hangszóróján (Beállítások › Hang):** új háromállású választó (*Kijelző / Mint a többi hang / Ki*, alapértelmezett: *Kijelző*). *Kijelző* módban a kattanás HDMI-n szól Bluetooth-zene mellett is (a fő kimenet és a HDMI tárolt hangerejének átállítása nélkül, némításkor elhallgatva, eltűnő HDMI-nél visszaesve és visszatérve); *Mint a többi hang* módban Bluetooth-nál a csatorna nyitva marad, amíg a billentyűzet látszik, így nem marad ki az első hang.
-- **Egységes WiFi-, Bluetooth- és hangerő-állapot mindenhol:** újracsatlakozáskor a köztes állapotok nem törlik a hálózat nevét, kapcsolódás közben „Kapcsolódás…” látszik, 2 mp-nél rövidebb kiesésnél sehol nem villan fel a „Nincs kapcsolat”, állapotváltás elcsendesedése után egyszer lekérdezi a valódi D-Bus állapotot (állandó lekérdezés nélkül), és a Bluetooth- meg hangerő-változások a gyorspanelt is azonnal frissítik.
-- **Alsó sáv Android-kezelés és visszatartott billentyűzet:** két futó Android-appnál csak a ténylegesen elöl lévő (saját ablak vagy közös Waydroid ablak aktív csomagja) számít elöl lévőnek, így a másikra koppintva vált, nem lerak; a nyitott Android beállítások saját ikonnal és névvel megjelenik a sávon; a visszatartott billentyűzet koppintás után rövid, együtemű fókusz-ellenőrzéssel kiszűri az üres területre, linkre vagy lapváltásra tett koppintást, a lassan fókuszáló mezőnél (nehéz oldal, hideg indulás) pedig már az első koppintásra feljön.
-
-### Apró javítások
-- **„Alacsony táp” jelzés:** 4,80 V helyett 4,70 V alatt szól, így rendes terhelésnél nincs kint.
-- **Bezárt Android-app ablaka:** akkor sem marad rejtve a háttérben, ha közben más Android-app is nyitva van.
-- **Nyitott billentyűzet téma- és színváltáskor:** a fölötte lévő ablak egy képpontot sem mozdul; ehhez a billentyűzet magassága egyes méretekben pár képponttal igazodott.
-
-### Telepítés
-- **Kevesebb csomag:** a `bindfs`, a `dmz-cursor-theme` és a `gir1.2-gtk-3.0` már nem kerül fel. A frissítő a már telepített gépekről is leveszi őket, de csak azt, amit igazolhatóan a telepítő tett fel, és amit más csomag nem használ (a `packages-retired.txt` alapján).
+## v0.8.0 – 2027-01-01
 
 ### Otthon ablak (Home Assistant)
-- **Kamerák az Otthon ablakban, frissülő képekkel:** új „Kamerák” sor közvetlenül a Hőmérséklet fölött (elrejthető és átrendezhető a *Beállítások › Szolgáltatások › Home Assistant › Eszközök* lapon). A rács 1, 2, 2×2 vagy görgethető nézetben azonnal megnyílik, a képek háttérszálon, a megjelenítési méretre kicsinyítve, egyidejű kérés nélkül érkeznek (a kulcs csak fejlécben megy, kép és cím nem kerül lemezre vagy naplóba). A nagy ablak az Otthon ablak fölé nő, arányt tartva fekete csík nélkül, teljes képernyős nézettel, lapozással és különválasztott képforrással meg megjelenítővel a következő kör videólejátszásához.
-- **Sorba állított kameraképek, régi kép felismerése, sima mozgás és menüikonok:** az Otthon ablak nyitásakor a látható kamerák egyesével, sorban előre töltődnek (lejátszáskor elsőbbséggel, hibánál egyszeri újrapróbálással, halk töltésjelzéssel); az elérhetetlen és bájtra azonos képet adó kamera elhalványítva „Nem elérhető” marad idő, „Élő” és Lejátszás gomb nélkül, elérhetőnél 10 mp azonos kép után „Nincs friss kép”. A teljes képernyő, a kilépés és az X egyetlen sima mozgással jár (kikapcsolt animációnál azonnal), és a bal sáv minden sora azonos oszlopban saját HA- vagy semleges szobaikont kapott.
-- **Valódi kameravideó az Otthon ablakban (`gstreamer1.0-gtk4`, `gstreamer1.0-libav`, opcionális):** a lejátszás a rácsban helyben (egyszerre egy videó), a nagy ablakban és teljes képernyőn ugyanazzal a folyamattal megy, sima memóriás BGRA kicsinyítéssel (legfeljebb 15 kocka/mp, YUV/dmabuf nélkül), hang nélkül; H.265 hardveres dekóderrel (hiba vagy hiány esetén szoftveres tartalékkal), H.264 szoftveresen 360p-től 4K-ig (álló, 10-bites, hangos, fMP4 és MPEG-TS HLS folyamokkal is), MJPEG, ismeretlen tömörítésnél vagy csak WebRTC-s kameránál hiba nélküli frissülő képpel; eltűnő kamera „Nem elérhető”, visszatéréskor magától új állóképet kér, megszakadó videónál kétszer újrapróbál, utána marad a Lejátszás gomb; összeomlás esetén a videó biztonságos mód nélkül a következő frissítésig kikapcsol.
-- **Egységes kameragombok:** egy közös képre tett gomb- és jelzéscsalád a csempén és teljes képernyőn (`48 dp` kör, `22 dp` ikon, egységes sötét alap, keret és margó), a Megnyitás minden méretben csak ikon, a Lejátszás optikailag a látható kép közepén áll (csak a gomb jelez), lejátszás közben koppintásra megjelenő és magától eltűnő Megállítás gomb, a nagy ablak fejlécében pedig azonos gombok és egy alapvonalra igazított név és állapot. A képen elhúzott vagy a csempén kívül felengedett ujj nem indít lejátszást.
+- **Kamerák az Otthon ablakban:** új „Kamerák” sor a Hőmérséklet fölött (elrejthető és rendezhető a *Beállítások › Szolgáltatások › Home Assistant › Eszközök* lapon). Élő videó (`gstreamer1.0-gtk4`, `gstreamer1.0-libav`, opcionális) vagy frissülő állókép rácsban, nagy ablakban és teljes képernyőn, egységes gombokkal, lapozással és az elérhetetlen kamerák jelzésével; a bal sáv szobái saját ikont kaptak.
+
+### Ablakok
+- **Szélre húzható, önálló ablakok az osztott nézet helyett:** az ablakot a fejlécénél a bal vagy jobb szélre húzva fél, sarokba negyed, felülre teljes méretű lesz, húzás közben a kiemelőszínnel kijelölve a leendő helyet. Minden ablak önálló: lerakáskor és bezáráskor a mellette látszó a helyén marad; gépeléskor a fél és negyed ablak a saját szélességében a billentyűzet fölé megy, majd pontosan visszatér. A régi osztott nézet, az elválasztó és az ablakpárok megszűntek.
+
+### Billentyűzet és hang
+- **Új ötsoros magyar billentyűzet és számlap:** a számok, a magyar ékezetes betűk, a `@ / !`, a `Tab`, a kurzornyilak (`◀ ▶`), egyetlen `#+=` oldal (`Esc`, jelek) és a háromoldalas, saját emodzsi-nézet közvetlenül elérhető; nagyobb, arányos magasság (*Széles* és *Középső* változatban is). Új, nagy gombos számbillentyűzet szám- és PIN-mezőkhöz (`ABC` / `123` váltással).
+- **Nyugodtabb billentyűzet-megjelenés:** a billentyűzet csak a szövegmezőnek szóló koppintásra nyílik meg, az ablak fejléce és gombjai nem hozzák elő.
+- **Billentyűhang a kijelző hangszóróján (*Beállítások › Hang*):** új háromállású választó (*Kijelző / Mint a többi hang / Ki*, alapértelmezett: *Kijelző*), így a gépelés kattanása Bluetooth-zene mellett is a kijelzőn szól.
+
+### Alsó sáv
+- **Futó appok az alsó sávon:** ha az *Appok az alsó sávon* be van kapcsolva, a kitűzöttek után elválasztóval a kitűzetlen futó appok (köztük az Android beállítások is) animálva megjelennek; koppintásra előjönnek vagy lekerülnek, hosszú nyomásra kitűzhetők vagy bezárhatók.
+
+### Takarékosság, megbízhatóság és telepítés
+- **Takarékosabb működés:** kevesebb háttérmunka a billentyűhangnál, a hálózati hangszórónál, a CPU-grafikonnál, a gyorspanelen és a Kezdőlap WiFi-/Bluetooth-állapotánál.
+- **Megbízhatóbb mindennapok:** egységes, villódzásmentes WiFi-, Bluetooth- és hangerő-állapot minden felületen; a bezárt Android-app azonnal eltűnik a sávról, a Kezdőlapról és az Appváltóból; az „Alacsony táp” jelzés 4,70 V alatt szól; megbízhatóbb ventilátor- és ablakkezelés.
+- **Kevesebb csomag:** a `bindfs`, a `dmz-cursor-theme` és a `gir1.2-gtk-3.0` kivezetve; a frissítő a már telepített gépekről is leveszi őket, ha a telepítő tette fel és más csomag nem használja.
+
+### Ismert korlátok
+- A saját fejlécű GNOME-appok (például a Fájlok és a Szövegszerkesztő) ujjal nem húzhatók a szélre (egérrel és az ablakmenüből igen).
+- A Chromium indítása után néhány gombja felhozhatja a képernyő-billentyűzetet.
 
 ---
 

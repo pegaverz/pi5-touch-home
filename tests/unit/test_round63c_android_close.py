@@ -333,6 +333,38 @@ class TestImmediateCloseAllPaths(unittest.TestCase):
             th_cls.assert_called_once()
         gate.set()
 
+    def test_close_all_two_android_apps_does_not_repopulate_ghost_card(self):
+        android.set_runtime_state(CHROME_PKG, "landscape", open_packages=[CHROME_PKG, YT_PKG])
+        sw = app_switcher.AppSwitcher.__new__(app_switcher.AppSwitcher)
+        sw.visible = True
+        sw._load_gen = 3
+        sw._shown_windows = []
+        sw._shown_android_pkgs = {CHROME_PKG, YT_PKG}
+        sw._preview_slots = {}
+        sw.plate = types.SimpleNamespace(get_first_child=lambda: None)
+        sw._populate = mock.Mock(side_effect=lambda: setattr(sw, "_load_gen", sw._load_gen + 1))
+        sw.app = types.SimpleNamespace(
+            settings_dict=lambda: {"tiles": list(TILES)},
+            android_header=types.SimpleNamespace(mark_closed=mock.Mock()),
+            android_splash=None,
+            nav=types.SimpleNamespace(commit_home_underneath=mock.Mock(), cancel_loading_app=mock.Mock()),
+        )
+        sw._finish_closing = mock.Mock()
+
+        # A valódi launcherhez hasonlóan az open_packages minden változásakor szól az Appváltónak
+        def _cb():
+            sw.on_android_state_changed(android.get_open_packages())
+
+        android.add_open_packages_listener(_cb)
+        self.addCleanup(lambda: android.remove_open_packages_listener(_cb))
+        with mock.patch.object(app_switcher.threading, "Thread") as th_cls:
+            sw._close_all()
+        sw._populate.assert_not_called()
+        self.assertEqual(sw._load_gen, 4)
+        self.assertEqual(sw._shown_android_pkgs, set())
+        self.assertEqual(android.get_open_packages(), [])
+        th_cls.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

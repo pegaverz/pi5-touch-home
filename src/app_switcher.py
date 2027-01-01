@@ -1307,21 +1307,21 @@ class AppSwitcher:
             self.app.nav.cancel_loading_app(loading)
         if hasattr(self.app, "nav") and self.app.nav is not None:
             self.app.nav.commit_home_underneath(reason="switcher_close_all")
-        self._load_gen += 1
-        gen = self._load_gen
         self._shown_windows = []
-        self._shown_android_pkgs = set()
         card = self.plate.get_first_child()
         while card is not None:
             card.set_sensitive(False)
             card.add_css_class("is-closing")
             card = card.get_next_sibling()
-        # Azonnal kikerül minden nyitott Android-app a közös futóállapotból (a háttérszál előtt)
+        # Azonnal kikerül minden nyitott Android-app a közös futóállapotból (a háttérszál előtt).
+        # A _shown_android_pkgs csak a ciklus végén ürül, hogy az első csomag eltávolításakor a még
+        # hátralévő csomagokra érkező on_android_state_changed ne indítson hamis _populate()-ot.
         pre_pkgs = list(pth_android.get_open_packages())
         if loading is not None and loading.get("android_pkg"):
             lpkg = str(loading["android_pkg"]).strip()
             if lpkg and lpkg not in pre_pkgs:
                 pre_pkgs.append(lpkg)
+        self._shown_android_pkgs.update(pre_pkgs)
         hdr = getattr(self.app, "android_header", None)
         pre_tickets = {}
         for p in pre_pkgs:
@@ -1330,6 +1330,9 @@ class AppSwitcher:
             t = pth_android.begin_close_app(p, keep_hidden=True)
             if t is not None:
                 pre_tickets[p] = t
+        self._shown_android_pkgs = set()
+        self._load_gen += 1
+        gen = self._load_gen
 
         def work():
             _ram, entries = collect_switcher_snapshot(cfg_snap)
