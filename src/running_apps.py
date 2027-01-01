@@ -126,12 +126,12 @@ def tile_rank(tile, cfg, app_id, android_active_pkg=None, loose=False):
     return None
 
 
-def filter_android_toplevels(toplevels, open_packages=None):
+def filter_android_toplevels(toplevels, open_packages=None, include_background=True):
     """Kiszűri a már bezárt Android-appok hátramaradt Wayland-felületeit az egységes `open_packages` alapján.
 
     Ha `open_packages` None, nem szűr (régi hívók / tesztek kompatibilitása).
     Ha gyűjtemény (akár üres), csak a benne lévő Android-csomagok maradnak futónak; ha van élő
-    Waydroid-felület, az egyablakos módban háttérben futó nyitott csomagok is bekerülnek.
+    Waydroid-felület és `include_background` igaz, a háttérben futó nyitott csomagok is bekerülnek.
     """
     if open_packages is None:
         return list(toplevels or ())
@@ -153,7 +153,7 @@ def filter_android_toplevels(toplevels, open_packages=None):
                 out.append((aid, title))
         else:
             out.append((aid, title))
-    if has_android_surface:
+    if include_background and has_android_surface:
         for p in open_packages:
             ps = str(p or "").strip()
             pl = ps.lower()

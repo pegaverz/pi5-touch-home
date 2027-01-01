@@ -83,14 +83,19 @@ def states(tiles, cfg, wins, front, android_pkg="", open_pkgs=None):
     """Csempénként 0, 1 (fut) vagy 2 (elöl van). `front`: az elöl lévő ablakok (osztott nézetben kettő)."""
     def named(ws):
         return [(str(w.get("app_id") or ""), str(w.get("title") or "")) for w in ws]
+    eff_android_pkg = android_pkg
+    if open_pkgs is not None:
+        open_set = {str(p or "").strip().lower() for p in open_pkgs if str(p or "").strip()}
+        if str(android_pkg or "").strip().lower() not in open_set:
+            eff_android_pkg = ""
     apps = pth_running.filter_android_toplevels(
         named(w for w in wins if not pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title"))),
         open_pkgs,
     )
-    top = pth_running.filter_android_toplevels(named(front), open_pkgs)
-    best = pth_running.best_ranks(tiles, cfg, [*apps, *top], android_pkg)
-    return [2 if pth_running.is_tile_running(t, cfg, top, android_active_pkg=android_pkg, demo_tokens=(), best=best) else
-            int(pth_running.is_tile_running(t, cfg, apps, android_active_pkg=android_pkg, best=best)) for t in tiles]
+    top = pth_running.filter_android_toplevels(named(front), open_pkgs, include_background=False)
+    best = pth_running.best_ranks(tiles, cfg, [*apps, *top], eff_android_pkg)
+    return [2 if pth_running.is_tile_running(t, cfg, top, android_active_pkg=eff_android_pkg, demo_tokens=(), best=best) else
+            int(pth_running.is_tile_running(t, cfg, apps, android_active_pkg=eff_android_pkg, best=best)) for t in tiles]
 
 
 def decide(state, switcher):

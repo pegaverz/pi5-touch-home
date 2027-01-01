@@ -40,6 +40,52 @@ class States(unittest.TestCase):
         a, b = win("org.pelda.A", active=True), win("org.pelda.B")
         self.assertEqual(bar_dock.states(TILES, {}, [a, b], [a, b]), [2, 2, 0])
 
+    def test_two_pinned_android_apps_only_front_is_state_2(self):
+        tiles = [
+            {"id": "aa", "type": "android", "package": "com.pelda.a"},
+            {"id": "ab", "type": "android", "package": "com.pelda.b"},
+        ]
+        # Külön Waydroid ablakok: A elöl, B háttérben
+        wa, wb = win("waydroid.com.pelda.a", active=True), win("waydroid.com.pelda.b", minimized=True)
+        st_sep = bar_dock.states(tiles, {}, [wa, wb], [wa], "com.pelda.a", open_pkgs=["com.pelda.a", "com.pelda.b"])
+        self.assertEqual(st_sep, [2, 1])
+        self.assertEqual(bar_dock.decide(st_sep[0], False), "down")
+        self.assertEqual(bar_dock.decide(st_sep[1], False), "open")
+
+        # Közös Waydroid ablak: A aktív, B nyitva a háttérben
+        wd = win("Waydroid", active=True)
+        st_shared = bar_dock.states(tiles, {}, [wd], [wd], "com.pelda.a", open_pkgs=["com.pelda.a", "com.pelda.b"])
+        self.assertEqual(st_shared, [2, 1])
+        self.assertEqual(bar_dock.decide(st_shared[0], False), "down")
+        self.assertEqual(bar_dock.decide(st_shared[1], False), "open")
+
+    def test_pinned_and_unpinned_android_apps_and_closing_ghost(self):
+        tiles = [{"id": "aa", "type": "android", "package": "com.pelda.a"}]
+        wa = win("waydroid.com.pelda.a", active=True)
+        wb = win("waydroid.com.pelda.b", minimized=True)
+        # A (kitűzött) elöl, B (kitűzetlen) háttérben
+        self.assertEqual(bar_dock.states(tiles, {}, [wa, wb], [wa], "com.pelda.a", open_pkgs=["com.pelda.a", "com.pelda.b"]), [2])
+        extra = bar_dock.unpinned_running(tiles, {}, [wa, wb], [wa], android_pkg="com.pelda.a", open_pkgs=["com.pelda.a", "com.pelda.b"])
+        self.assertEqual([(e["package"], e["front"]) for e in extra], [("com.pelda.b", False)])
+
+        # B (kitűzetlen) elöl, A (kitűzött) háttérben – külön ablakkal és közös Waydroid ablakkal is
+        wa_bg, wb_fg = win("waydroid.com.pelda.a", minimized=True), win("waydroid.com.pelda.b", active=True)
+        self.assertEqual(bar_dock.states(tiles, {}, [wa_bg, wb_fg], [wb_fg], "com.pelda.b", open_pkgs=["com.pelda.a", "com.pelda.b"]), [1])
+        extra_b = bar_dock.unpinned_running(tiles, {}, [wa_bg, wb_fg], [wb_fg], android_pkg="com.pelda.b", open_pkgs=["com.pelda.a", "com.pelda.b"])
+        self.assertEqual([(e["package"], e["front"]) for e in extra_b], [("com.pelda.b", True)])
+
+        wd = win("Waydroid", active=True)
+        self.assertEqual(bar_dock.states(tiles, {}, [wd], [wd], "com.pelda.b", open_pkgs=["com.pelda.a", "com.pelda.b"]), [1])
+        extra_sh = bar_dock.unpinned_running(tiles, {}, [wd], [wd], android_pkg="com.pelda.b", open_pkgs=["com.pelda.a", "com.pelda.b"])
+        self.assertEqual([(e["package"], e["front"]) for e in extra_sh], [("com.pelda.b", True)])
+
+        # Bezárás alatt álló Android-ablak (63c): már nincs open_pkgs-ben, ne legyen se elöl, se futó
+        self.assertEqual(bar_dock.states(tiles, {}, [wa, wb], [wa], "com.pelda.a", open_pkgs=["com.pelda.b"]), [0])
+        self.assertEqual(bar_dock.states(tiles, {}, [wd], [wd], "com.pelda.a", open_pkgs=["com.pelda.b"]), [0])
+        self.assertEqual(bar_dock.states(tiles, {}, [wd], [wd], "com.pelda.a", open_pkgs=[]), [0])
+        extra_cl = bar_dock.unpinned_running(tiles, {}, [wa, wb], [wa], android_pkg="com.pelda.a", open_pkgs=["com.pelda.b"])
+        self.assertEqual([(e["package"], e["front"]) for e in extra_cl], [("com.pelda.b", False)])
+
     def test_tap(self):
         self.assertEqual([bar_dock.decide(s, False) for s in (0, 1, 2)], ["open", "open", "down"])
         self.assertEqual([bar_dock.decide(s, True) for s in (0, 1, 2)], ["open", "open", "back"])
