@@ -416,10 +416,77 @@ class TestOskTapGate(unittest.TestCase):
         self.assertEqual(g.on_tap(now=10.2), "ignored_switch_tap")
         self.assertTrue(g.suppressed_pending)
 
-        # Koppintás a már fókuszban lévő mezőre -> azonnal megjeleníti a visszatartott OSK-t!
-        self.assertEqual(g.on_tap(now=11.5), "reveal_suppressed")
+        # Koppintás a már fókuszban lévő mezőre -> rövid ellenőrzés után felfedi a visszatartott OSK-t!
+        self.assertEqual(g.on_tap(now=11.5, has_field=True), "pending_suppressed")
+        self.assertIsNotNone(g.pending_reveal_timeout(now=11.5))
+        self.assertIsNone(g.resolve_pending_reveal(has_field=True, now=11.52))
+        self.assertEqual(g.resolve_pending_reveal(has_field=True, now=11.57), "reveal_suppressed")
+        self.assertIsNone(g.pending_reveal_timeout(now=11.57))
         self.assertFalse(g.suppressed_pending)
         self.assertTrue(g.was_open_in_this_window)
+
+    def test_suppressed_tap_focus_loss_blocks_without_reveal(self):
+        g = osk_proxy.OskTapGate(gate_enabled=True, allow_window_s=1.2, switch_grace_s=0.35, suppressed_settle_s=0.06)
+        g.on_window_changed("chromium:ext-1", now=10.0)
+        self.assertEqual(g.decide_open(now=10.6), (False, "auto_focus_blocked"))
+
+        # 1. Fókuszvesztés már az érintés közben (pl. Chromium üres oldal/link down+2..5 ms) -> azonnal tiltva
+        g.on_touch_down()
+        self.assertEqual(g.on_tap(now=11.0, has_field=False), "ignored_focus_lost")
+        self.assertIsNone(g.pending_reveal_timeout(now=11.0))
+        self.assertTrue(g.suppressed_pending)
+        self.assertFalse(g.was_open_in_this_window)
+        # Ez a koppintás nem hagyhat éles last_tap_at-et egy későbbi auto-fókusznak
+        self.assertEqual(g.decide_open(now=11.2, has_field=True), (False, "auto_focus_blocked"))
+
+        # 2. Fókuszvesztés a felengedés után (pl. webapp üres rész/link up+2..18 ms, Reload up+25 ms) -> nem jelenik meg!
+        g.on_touch_down()
+        self.assertEqual(g.on_tap(now=12.0, has_field=True), "pending_suppressed")
+        self.assertEqual(g.resolve_pending_reveal(has_field=False, now=12.07), "focus_lost")
+        self.assertTrue(g.suppressed_pending)
+        self.assertFalse(g.was_open_in_this_window)
+        self.assertEqual(g.decide_open(now=12.2, has_field=True), (False, "auto_focus_blocked"))
+
+        # 3. Ezután egy valódi mezőre koppintva (pl. squeekboard még nem csukta le a felületet) -> elsőre nyit!
+        g.on_touch_down()
+        self.assertEqual(g.on_tap(now=12.25, has_field=True), "pending_suppressed")
+        self.assertEqual(g.resolve_pending_reveal(has_field=True, now=12.32), "reveal_suppressed")
+        self.assertFalse(g.suppressed_pending)
+        self.assertTrue(g.was_open_in_this_window)
+
+    def test_suppressed_tap_im_field_update_reveals_immediately(self):
+        # GTK4 fókuszált Entry: az érintés alatt friss surrounding_text/content_type+done érkezik -> 0 ms késés!
+        g = osk_proxy.OskTapGate(gate_enabled=True, suppressed_settle_s=0.06)
+        g.on_window_changed("org.gnome.TextEditor:ext-1", now=1.0)
+        self.assertEqual(g.decide_open(now=1.5), (False, "auto_focus_blocked"))
+        g.on_touch_down()
+        g.on_im_commit(True, field_update=True)
+        self.assertEqual(g.on_tap(now=2.0, has_field=True), "reveal_suppressed")
+        self.assertIsNone(g.pending_reveal_timeout(now=2.0))
+        self.assertFalse(g.suppressed_pending)
+
+    def test_session_im_commit_marks_field_update_and_focus_loss(self):
+        s1, s2 = socket.socketpair()
+        try:
+            gate = osk_proxy.OskTapGate(gate_enabled=True, suppressed_settle_s=0.06)
+            sess = osk_proxy.SqueekboardProxySession(s1, s2, anim=None, tap_gate=gate)
+            sess._on_input_method_event(osk_proxy.IM_EV_ACTIVATE, now=1.0)
+            sess._on_input_method_event(osk_proxy.IM_EV_DONE, now=1.0)
+            self.assertTrue(sess.has_field)
+            gate.on_window_changed("org.gnome.TextEditor:ext-1", now=1.0)
+            self.assertEqual(gate.decide_open(now=1.5), (False, "auto_focus_blocked"))
+            # Érintés közben surrounding_text + done -> azonnali felfedés
+            gate.on_touch_down()
+            sess._on_input_method_event(osk_proxy.IM_EV_SURROUNDING_TEXT, now=2.0)
+            sess._on_input_method_event(osk_proxy.IM_EV_DONE, now=2.0)
+            self.assertEqual(gate.on_tap(now=2.05, has_field=sess.has_field), "reveal_suppressed")
+            # Fókuszvesztés (deactivate + done)
+            sess._on_input_method_event(osk_proxy.IM_EV_DEACTIVATE, now=3.0)
+            sess._on_input_method_event(osk_proxy.IM_EV_DONE, now=3.0)
+            self.assertFalse(sess.has_field)
+        finally:
+            s1.close()
+            s2.close()
 
     def test_typing_next_field_stays_open_and_focus_loss_resets(self):
         g = osk_proxy.OskTapGate(gate_enabled=True)
@@ -533,8 +600,15 @@ class TestOskTapGate(unittest.TestCase):
         g.on_touch_down()
         g.on_window_changed("chromium:win2", now=2.0)
         self.assertEqual(g.decide_open(now=2.02), (False, "auto_focus_blocked"))
-        # Ujj felengedése 80 ms után (grace-en belül!) -> ELSŐ koppintásra feljön!
-        self.assertEqual(g.on_tap(now=2.08), "reveal_suppressed")
+        # Ujj felengedése 80 ms után (grace-en belül!) -> ellenőrzés után ELSŐ koppintásra feljön!
+        self.assertEqual(g.on_tap(now=2.08, has_field=True), "pending_suppressed")
+        self.assertEqual(g.resolve_pending_reveal(has_field=True, now=2.15), "reveal_suppressed")
+        # Másik ablak üres részére koppintva (fókuszvesztés) viszont nem jön fel!
+        g.on_touch_down()
+        g.on_window_changed("chromium:win2b", now=3.0)
+        self.assertEqual(g.decide_open(now=3.02), (False, "auto_focus_blocked"))
+        self.assertEqual(g.on_tap(now=3.08, has_field=True), "pending_suppressed")
+        self.assertEqual(g.resolve_pending_reveal(has_field=False, now=3.15), "focus_lost")
 
         # Csempéről indítás: az ujj felengedése megelőzi az ablakváltást -> grace él!
         g.on_touch_down()
