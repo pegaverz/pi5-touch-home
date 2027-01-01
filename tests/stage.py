@@ -17,7 +17,7 @@ import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-W, H = 1280, 720
+W, H = map(int, os.environ.get("PTH_STAGE", "1280x720").split("x"))
 
 
 def ask(path, msg, timeout=40):
@@ -193,14 +193,15 @@ class Stage:
     def field(self, src):
         return self._call(self.field_ctl, src)
 
-    def touch(self, x, y, hold=0.05):
+    def touch(self, x, y, hold=0.05, size=None):
         """Koppintás: a közvetítőnek nyers érintés, a labwc-nek virtuális mutató."""
         ev = lambda t, c, v: struct.pack("qqHHi", 0, 0, t, c, v)  # noqa: E731
-        rx, ry = round(x * 1280 / W), round(y * 720 / H)        # a próba érintőképernyőjének felbontása (stage_run.py)
+        w, h = size or (W, H)
+        rx, ry = round(x * 1280 / w), round(y * 720 / h)        # a próba érintőképernyőjének felbontása (stage_run.py)
         ask(self.osk, (ev(3, 0x39, 1) + ev(3, 0x35, rx) + ev(3, 0x36, ry) + ev(1, 0x14A, 1) + ev(0, 0, 0)).hex())
         time.sleep(hold)
         ask(self.osk, (ev(3, 0x39, -1) + ev(1, 0x14A, 0) + ev(0, 0, 0)).hex())
-        self.sh("wlrctl", "pointer", "move", str(-4 * W), str(-4 * H))
+        self.sh("wlrctl", "pointer", "move", str(-4 * w), str(-4 * h))
         self.sh("wlrctl", "pointer", "move", str(x), str(y))
         self.sh("wlrctl", "pointer", "click", "left")
 
