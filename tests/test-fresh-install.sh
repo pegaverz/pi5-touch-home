@@ -16,9 +16,12 @@ ours() { apt-get -o DPkg::Lock::Timeout=900 -y install "$@" > /tmp/apt.log 2>&1 
 retire() { python3 "$R/src/retire_packages.py" "$@" --retired "$R/packages-retired.txt" --packages "$R/packages.txt" --record /tmp/record; }
 
 echo "== 1. Tárolók (Raspberry Pi OS, Waydroid)"
-apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl gpg python3 > /dev/null || exit 1
-curl -fsSL https://archive.raspberrypi.com/debian/raspberrypi.gpg.key | gpg --dearmor > /usr/share/keyrings/rpi.gpg || exit 1
-echo "deb [signed-by=/usr/share/keyrings/rpi.gpg] http://archive.raspberrypi.com/debian/ trixie main" > /etc/apt/sources.list.d/rpi.list
+apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl python3 > /dev/null || exit 1
+KR=raspberrypi-archive-keyring_2025.1+rpt1_all.deb
+curl -fsSL "https://archive.raspberrypi.com/debian/pool/main/r/raspberrypi-archive-keyring/$KR" -o "/tmp/$KR" &&
+    echo "2e727149d7acb8cc7f604e66d0049161039c8aa1eaf1175e54f9e69d963d60e4  /tmp/$KR" | sha256sum -c --quiet &&
+    dpkg -i "/tmp/$KR" > /dev/null || exit 1
+echo "deb [signed-by=/usr/share/keyrings/raspberrypi-archive-keyring.pgp] http://archive.raspberrypi.com/debian/ trixie main" > /etc/apt/sources.list.d/rpi.list
 warn() { echo "!! $*"; }
 # shellcheck disable=SC1090  # a setup.sh saját függvényei
 . <(sed -n '/^retry_net() {/,/^}/p; /^setup_waydroid_repo() {/,/^}/p' "$R/setup.sh")
