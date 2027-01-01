@@ -23,6 +23,7 @@ import time
 import audio as pth_audio
 import design as pth_design
 import display_brightness as pth_bright
+import event_log as pth_event_log
 import fullscreen_edge as pth_edge
 import mpris as pth_mpris
 import netops as pth_netops
@@ -78,11 +79,13 @@ def brightness_method_label(method):
     return pth_bright.method_label(method)
 
 
-def wifi_tile_subtitle(enabled, ssid=None, signal=0):
+def wifi_tile_subtitle(enabled, ssid=None, signal=0, connecting=False):
     if not enabled:
         return "Kikapcsolva"
     if ssid:
         return str(ssid)
+    if connecting:
+        return "Kapcsolódás…"
     return "Nincs hálózat"
 
 
@@ -121,6 +124,7 @@ class QuickSettingsPanel:
         self.wifi_enabled = True
         self.wifi_ssid = None
         self.wifi_signal = 0
+        self.wifi_connecting = False
         self.bt_powered = False
         self.bt_device = ""
         self.muted = False
@@ -644,6 +648,8 @@ class QuickSettingsPanel:
             bars = pth_netops.signal_bars(self.wifi_signal)
             ic = {0: "wifi_0", 1: "wifi_1", 2: "wifi_2", 3: "wifi_3", 4: "halozat"}.get(bars, "halozat")
             self._set_tile_state(self.wifi_tile, "on", self.wifi_ssid, icon_name=ic)
+        elif self.wifi_enabled and self.wifi_connecting:
+            self._set_tile_state(self.wifi_tile, "on", "Kapcsolódás…", icon_name="wifi_0")
         elif self.wifi_enabled:
             self._set_tile_state(self.wifi_tile, "on", "Nincs hálózat", icon_name="wifi_0")
         else:
@@ -723,7 +729,8 @@ class QuickSettingsPanel:
 
     def set_media(self, media_dict):
         self.media = dict(media_dict) if media_dict else None
-        self._sync_ui(update_sliders=False)
+        if self.visible:
+            self._sync_ui(update_sliders=False)
 
     def on_volume(self):
         """Külső hangerő-frissítés (húzás közben és röviddel utána védi a csúszkát)."""
@@ -820,7 +827,11 @@ class QuickSettingsPanel:
         self.sound_spin.start()
 
         def work():
-            res = pth_audio.get_output_choices()
+            try:
+                res = pth_audio.get_output_choices()
+            except Exception as e:  # noqa: BLE001  # a forgó jelző nem ragadhat be
+                pth_event_log.log_event("audio", "outputs_err", "quick_settings", ok=False, err=f"{type(e).__name__}: {e}")
+                res = None
             GLib.idle_add(self._apply_sound_outputs, res)
 
         threading.Thread(target=work, daemon=True).start()
@@ -833,7 +844,8 @@ class QuickSettingsPanel:
         if not self._sound_switching:
             self.sound_spin.stop()
             self.sound_spin.set_visible(False)
-        self._render_sound_outputs(data)
+        if data is not None:
+            self._render_sound_outputs(data)
         return False
 
     def _render_sound_outputs(self, data):
@@ -905,8 +917,12 @@ class QuickSettingsPanel:
             return
 
         def work():
-            ok, msg, new_st = pth_audio.switch_output(kind, bt_mac=bt_mac)
-            choices = pth_audio.get_output_choices(state=new_st)
+            try:
+                ok, msg, new_st = pth_audio.switch_output(kind, bt_mac=bt_mac)
+                choices = pth_audio.get_output_choices(state=new_st)
+            except Exception as e:  # noqa: BLE001  # a kimenetváltás állapota nem ragadhat be
+                pth_event_log.log_event("audio", "switch_err", "quick_settings", ok=False, err=f"{type(e).__name__}: {e}")
+                ok, msg, choices = False, "A kimenetváltás nem sikerült", None
             GLib.idle_add(self._after_output_switch, ok, msg, choices)
 
         threading.Thread(target=work, daemon=True).start()
@@ -915,13 +931,20 @@ class QuickSettingsPanel:
         self._sound_switching = False
         self.sound_spin.stop()
         self.sound_spin.set_visible(False)
-        self.output_label = pth_audio.active_output_label(choices.get("state"))
+        if choices is not None:
+            self.output_label = pth_audio.active_output_label(choices.get("state"))
         if ok:
             self._set_sound_status("")
         else:
             self._set_sound_status(msg or "A kimenetváltás nem sikerült")
         if self.visible:
-            self._render_sound_outputs(choices)
+            if choices is not None:
+                self._render_sound_outputs(choices)
+            elif self._sound_choices is not None:
+                self._render_sound_outputs(self._sound_choices)
+            else:
+                for rr in self._sound_rows.values():
+                    rr.widget.set_sensitive(True)
             self._sync_ui(update_sliders=False)
         self.app._vol_read()
         return False
@@ -967,22 +990,40 @@ class QuickSettingsPanel:
             btn.set_sensitive(self.power_actions.sensitive_for(key))
 
     # ------------------------------------------------------------ élő frissítés
-    def _refresh_live_async(self):
+    def _refresh_output_async(self):
         if os.environ.get("PTH_TEST") or self._out_loading:
             return
         self._out_loading = True
 
         def apply(out_lbl):
             self._out_loading = False
-            self.output_label = out_lbl
+            if out_lbl is not None:
+                self.output_label = out_lbl
             if self.visible:
                 self._sync_ui(update_sliders=False)
             return False
 
         def work():
-            GLib.idle_add(apply, pth_audio.active_output_label(pth_audio.get_audio_state()))
+            try:
+                lbl = pth_audio.active_output_label(pth_audio.get_audio_state())
+            except Exception as e:  # noqa: BLE001  # a frissítés jelzője nem ragadhat be
+                pth_event_log.log_event("audio", "state_err", "quick_settings", ok=False, err=f"{type(e).__name__}: {e}")
+                lbl = None
+            GLib.idle_add(apply, lbl)
         threading.Thread(target=work, daemon=True).start()
-        self.app.net.refresh_radios()
+
+    def _refresh_live_async(self):
+        self._refresh_output_async()
+        if not os.environ.get("PTH_TEST"):
+            self.app.net.refresh_radios()
+
+    def on_audio_event(self):
+        """Hangkimenet változott (pl. Bluetooth hangszóró le- vagy felcsatlakozott)."""
+        if not self.visible:
+            return
+        self._refresh_output_async()
+        if self.nav.current() == "sound":
+            self._load_sound_outputs_async()
 
     def on_radio(self, kind, on):
         """Ki- vagy bekapcsolták a WiFi-t vagy a Bluetoothot, itt, a Beállításokban vagy máshol."""
@@ -990,6 +1031,7 @@ class QuickSettingsPanel:
             self.wifi_enabled = bool(on)
             if not on:
                 self.wifi_ssid = None
+                self.wifi_connecting = False
         else:
             self.bt_powered = bool(on)
             if not on:
@@ -1007,10 +1049,17 @@ class QuickSettingsPanel:
             self.brightness = clamp_brightness(bctl.brightness)
             self.bright_method = bctl.method
             self.bright_supported = bool(bctl.supports_brightness())
+        net = getattr(self.app, "net", None)
+        if net is not None:
+            if net.wifi.on is not None:
+                self.wifi_enabled = bool(net.wifi.on)
+            if net.bt.on is not None:
+                self.bt_powered = bool(net.bt.on)
+        self.wifi_connecting = bool(getattr(self.app, "_wifi_connecting", False))
         ws = getattr(self.app, "wifi_state", None)
         if ws:
             self.wifi_ssid, self.wifi_signal = ws[0], int(ws[1] or 0)
-            if ws[0]:
+            if ws[0] or self.wifi_connecting:
                 self.wifi_enabled = True
         bt_lbl = self.app.st_bt.get_label() if hasattr(self.app, "st_bt") else ""
         if bt_lbl and bt_lbl not in ("Nincs csatlakoztatva", "…"):

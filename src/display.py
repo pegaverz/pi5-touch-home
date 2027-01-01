@@ -301,56 +301,83 @@ def android_keybinds_xml(w, h, dock_h, bar_h=54, border_px=1, settings_path=None
     return ""
 
 
+def resize_xml(w, h, bar_h, border, bare_w=None):
+    """A méretezés, hogy az ablak a keretével együtt pontosan kitöltse a helyét. w, h: a labwc-
+    fejléces ablak tartalma; bare_w: a keret nélküli ablak szélessége (alap: w + a két keret).
+
+    A saját fejlécet rajzoló appok (GNOME: Fájlok, Szövegszerkesztő, Számológép) körül nincs
+    labwc-fejléc és -keret, náluk ezek helyét is a tartalom kapja; ezt a labwc a billentyű
+    lenyomásakor, ablakonként dönti el.
+    """
+    def act(ww, hh):
+        return f'<action name="ResizeTo" width="{ww}" height="{hh}" />'
+    return (
+        '      <action name="If">\n'
+        '        <query decoration="none" />\n'
+        f'        <then>{act(w + 2 * border if bare_w is None else bare_w, h + bar_h + 2 * border)}</then>\n'
+        '        <else>\n'
+        '          <action name="If">\n'
+        '            <query decoration="border" />\n'
+        f'            <then>{act(w, h + bar_h)}</then>\n'
+        f'            <else>{act(w, h)}</else>\n'
+        '          </action>\n'
+        '        </else>\n'
+        '      </action>\n'
+    )
+
+
+# A billentyűzet fölé kerülő ablakok: (honnan: a labwc lekérdezése, a régió, hova vissza). A felső negyed fölötte elfér
+OSK_MOVES = (
+    ('maximized="both"', "pth-osk", '<action name="Maximize" />'),
+    *((f'tiled="{edge}"', f"pth-osk-{edge}", f'<action name="SnapToEdge" direction="{edge}" />')
+      for edge in ("left", "right", "down-left", "down-right")),
+)
+
+
 def osk_keybinds_xml(s, w, h, dock_h, bar_h):
-    """labwc billentyűparancsok normál Linux/Chromium ablak átméretezéséhez az OSK fölé (W-C-A-k / j)."""
+    """A Linux-ablak a billentyűzet fölé (W-C-A-k) és vissza a helyére (W-C-A-j).
+
+    A félre vagy negyedbe tett ablak a saját szélességében és oldalán megy föl. A régió jelzi, hogy mi tettük oda és
+    honnan: a visszatérő parancs minden ilyen ablakra hat (a lerakottra és a hátul lévőre is), másra nem."""
     border = pth_design.wm_metrics(s)["border"] if pth_design is not None else 1
     usable_h = max(200, int(h) - int(dock_h))
     factor = pth_settings.snap_size(s * BASE_W / int(w)) if pth_settings is not None else 1.0
     kb_h = pth_osk_layout.kb_height(h, factor) if pth_osk_layout is not None else int(h) // 3
-    osk_client_h = max(120, usable_h - kb_h - max(0, int(bar_h)) - 2 * border)
-    ww = max(240, int(w))
-    try:                              # a saját fejlécű (GNOME) appok a labwc-fejléc helyét is kapják
-        import splitter as pth_splitter
-        size = pth_splitter.resize_xml(ww, osk_client_h, max(0, int(bar_h)), border, bare_w=ww)
-    except Exception:
-        size = f'          <action name="ResizeTo" width="{ww}" height="{osk_client_h}" />\n'
+    bar, full, half = max(0, int(bar_h)), max(240, int(w)), max(120, int(w) // 2)
+    client_h = max(120, usable_h - kb_h - bar - 2 * border)
+    ups, downs = [], []
+    for query, region, back in OSK_MOVES:
+        x = full - half if region.endswith("right") else 0
+        size = (resize_xml(full, client_h, bar, border, bare_w=full) if region == "pth-osk"
+                else resize_xml(half - 2 * border, client_h, bar, border))
+        ups.append(f'      <action name="If">\n        <query {query} />\n        <then>\n'
+                   f'      <action name="SnapToRegion" region="{region}" />\n'
+                   f'      <action name="MoveTo" x="{x}" y="0" />\n'
+                   f'{size}        </then>\n      </action>\n')
+        downs.append(f'      <action name="ForEach">\n        <query tiled_region="{region}" />\n'
+                     f'        <then>{back}</then>\n      </action>\n')
     return (
         '    <keybind key="W-C-A-k" overrideInhibition="yes">\n'
         '      <action name="If">\n'
         '        <query identifier="io.pi5touchhome.Launcher" />\n'
         '        <query identifier="waydroid*" />\n'
         '        <else>\n'
-        '          <action name="SnapToRegion" region="pth-osk" />\n'
-        '          <action name="MoveTo" x="0" y="0" />\n'
-        f'{size}'
+        f'{"".join(ups)}'
         '        </else>\n'
         '      </action>\n'
         '    </keybind>\n'
         '    <keybind key="W-C-A-j" overrideInhibition="yes">\n'
-        '      <action name="If">\n'
-        '        <query identifier="io.pi5touchhome.Launcher" />\n'
-        '        <query identifier="waydroid*" />\n'
-        '        <else><action name="Maximize" /></else>\n'
-        '      </action>\n'
+        f'{"".join(downs)}'
         '    </keybind>'
     )
 
 
-def osk_region_percent(osk_xml, h, dock_h, bar_h):
-    """A `pth-osk` régió magassága: ha a labwc újraszámolja a régiókat, az ablak ekkor se nyúljon a billentyűzet alá."""
-    client = min((int(v) for v in re.findall(r'name="ResizeTo" width="\d+" height="(\d+)"', osk_xml)), default=0)
-    return max(1, min(100, (client + int(bar_h)) * 100 // max(1, int(h) - int(dock_h)))) if client else 50
-
-
-def split_keybinds_xml(s, w, h, dock_h, bar_h):
-    """Az osztó (splitter.py) rejtett elhelyezési billentyűi; üres, ha a modul nem tölthető be."""
-    try:
-        import splitter as pth_splitter
-    except Exception:
-        return ""
-    border = pth_design.wm_metrics(s)["border"] if pth_design is not None else 1
-    div_w = pth_design.dp(pth_splitter.DIV_DP, s) if pth_design is not None else 24
-    return pth_splitter.keybinds_xml(w, h, dock_h, bar_h, border, div_w)
+def osk_region_percent(osk_xml, h, dock_h):
+    """A `pth-osk*` régiók magassága: ha a labwc újraszámolja a régiókat, az ablak a helyén maradjon (a `kb_height` ehhez
+    igazodik), és semmiképp se nyúljon a billentyűzet alá."""
+    outer = max((int(v) for v in re.findall(r'name="ResizeTo" width="\d+" height="(\d+)"', osk_xml)), default=0)
+    usable = max(1, int(h) - int(dock_h))
+    return max((pct for pct in range(1, 101) if usable * pct // 100 <= outer), default=1) if outer else 50
 
 
 def android_window_rules_xml(w=None, h=None, dock_h=None, bar_h=54, border_px=1, settings_path=None):
@@ -480,6 +507,9 @@ def sync_labwc_style(s, theme_name=None):
         return changed
     for fname, svg in files.items():
         changed |= write(os.path.join(tdir, fname), svg)
+    for fname in os.listdir(tdir):              # egy korábbi változat gombjai
+        if fname.endswith(".svg") and fname not in files:
+            os.unlink(os.path.join(tdir, fname))
     return changed
 
 
@@ -714,14 +744,11 @@ def generate(s, factor, width=None, height=None):
                         rc_xml)
         border_px = pth_design.wm_metrics(s)["border"] if pth_design is not None else 1
         android_kb = android_keybinds_xml(w, h, dock_h, bar_h=bar_h, border_px=border_px)
-        split_kb = split_keybinds_xml(s, w, h, dock_h, bar_h)
-        if split_kb:
-            android_kb = android_kb + "\n" + split_kb
         osk_kb = osk_keybinds_xml(s, w, h, dock_h, bar_h)
         if osk_kb:
             android_kb = android_kb + "\n" + osk_kb
-        rc_xml = re.sub(r'(<region name="pth-osk"[^>]* height=")\d+%',
-                        rf"\g<1>{osk_region_percent(osk_kb, h, dock_h, bar_h)}%", rc_xml)
+        rc_xml = re.sub(r'(<region name="pth-osk[^"]*"[^>]* height=")\d+%',
+                        rf"\g<1>{osk_region_percent(osk_kb, h, dock_h)}%", rc_xml)
         if "<!--ANDROID-KEYBINDS-->" in rc_xml:
             rc_xml = rc_xml.replace("<!--ANDROID-KEYBINDS-->", android_kb)
         android_rules = android_window_rules_xml(w, h, dock_h, bar_h=bar_h, border_px=border_px)
@@ -791,11 +818,6 @@ def reconfigure_labwc():
                                env=dict(os.environ, LC_ALL="C", LANG="C", LABWC_PID=pid))
         except (OSError, subprocess.TimeoutExpired):
             return False
-        try:
-            import splitter as pth_splitter
-            pth_splitter.recolor(place=True)
-        except Exception as e:
-            log(f"osztó: {e}")
         return r.returncode == 0
     return False
 

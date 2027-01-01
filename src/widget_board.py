@@ -25,7 +25,6 @@ import event_log as pth_event_log  # noqa: E402
 import toplevels as pth_toplevels  # noqa: E402
 import widget_life as life  # noqa: E402
 import widget_list  # noqa: E402
-import window_pairs as pth_pairs  # noqa: E402
 from widget_base import AWAY, RADIUS, Card, Widget, card_shadow, faded, moved, rect, rgba, rounded  # noqa: E402
 from widget_layout import COLS, ROWS, Grid, Store, inside, solve  # noqa: E402
 from widget_scene import BIG, NEAR, SEEN, Studio  # noqa: E402
@@ -214,16 +213,14 @@ class Board(Gtk.Widget):
         return self._alive
 
     def covered(self):
-        """Biztosan takarja valami: teljes méretű app, osztott képernyő vagy a képkeret. Amit innen nem látni, azt a
+        """Biztosan takarja valami: teljes méretű app vagy a képkeret. Amit innen nem látni (például két félre tett ablak), azt a
         kompozitor mondja meg (life.Sight)."""
         frame = getattr(self.app, "photo_frame", None)
         if frame is not None and frame.is_open():
             return True
         wins = [w for w in getattr(self.app, "_toplevel_monitor_wins", None) or ()
                 if not w.get("minimized") and not pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title"))]
-        if any(w.get("maximized") or w.get("fullscreen") for w in wins):
-            return True
-        return len(wins) > 1 and any(sum(bool(pth_pairs.pair_matches_window(p, w)) for w in wins) > 1 for p in pth_pairs.load_pairs())
+        return any(w.get("maximized") or w.get("fullscreen") for w in wins)
 
     def tick(self, now):
         """A launcher másodperces órája; az új perc, hely vagy időzóna elavulttá teszi a képeket."""

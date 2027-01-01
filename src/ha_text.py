@@ -30,6 +30,77 @@ ICONS = {
     "button": "ha_run", "input_button": "ha_run",
 }
 
+ROOM_ICONS = {
+    "mdi:sofa": "room_sofa", "mdi:sofa-single": "room_sofa", "mdi:couch": "room_sofa", "mdi:loveseat": "room_sofa",
+    "mdi:television": "room_tv", "mdi:television-classic": "room_tv", "mdi:monitor": "room_tv",
+    "mdi:bed": "room_bed", "mdi:bed-empty": "room_bed", "mdi:bed-king": "room_bed",
+    "mdi:bed-queen": "room_bed", "mdi:bed-double": "room_bed", "mdi:bed-single": "room_bed", "mdi:bunk-bed": "room_bed",
+    "mdi:stove": "room_stove", "mdi:oven": "room_stove", "mdi:fireplace": "room_stove", "mdi:microwave": "room_stove",
+    "mdi:silverware": "room_kitchen", "mdi:silverware-fork-knife": "room_kitchen", "mdi:chef-hat": "room_kitchen",
+    "mdi:pot-steam": "room_kitchen", "mdi:countertop": "room_kitchen", "mdi:fridge": "room_kitchen",
+    "mdi:spoon-sugar": "room_spoon", "mdi:food": "room_spoon", "mdi:coffee": "room_spoon", "mdi:kettle": "room_spoon",
+    "mdi:bathtub": "room_bath", "mdi:hot-tub": "room_bath",
+    "mdi:shower": "room_shower", "mdi:shower-head": "room_shower", "mdi:water": "room_shower",
+    "mdi:toilet": "room_toilet", "mdi:paper-roll": "room_toilet",
+    "mdi:sink": "room_sink", "mdi:faucet": "room_sink", "mdi:hand-wash": "room_sink",
+    "mdi:door": "room_door", "mdi:door-open": "room_door", "mdi:door-closed": "room_door", "mdi:door-sliding": "room_door",
+    "mdi:door-sliding-lock": "room_door_lock", "mdi:door-closed-lock": "room_door_lock", "mdi:lock": "room_door_lock",
+    "mdi:human-child": "room_child", "mdi:baby": "room_child", "mdi:baby-carriage": "room_child",
+    "mdi:teddy-bear": "room_child", "mdi:toy-brick": "room_child",
+    "mdi:human-male-female": "room_people", "mdi:account-group": "room_people", "mdi:account-multiple": "room_people",
+    "mdi:home-group": "room_people",
+    "mdi:account": "room_person", "mdi:human-male": "room_person", "mdi:human-female": "room_person", "mdi:human": "room_person",
+    "mdi:google-street-view": "room_street", "mdi:walk": "room_street", "mdi:map-marker": "room_street", "mdi:compass": "room_street",
+    "mdi:server": "room_server", "mdi:server-network": "room_server", "mdi:nas": "room_server",
+    "mdi:router-wireless": "room_server", "mdi:rack": "room_server", "mdi:lan": "room_server",
+    "mdi:debug-step-over": "room_step", "mdi:stairs": "room_step", "mdi:stairs-up": "room_step",
+    "mdi:stairs-down": "room_step", "mdi:ladder": "room_step",
+    "mdi:ab-testing": "room_lab", "mdi:flask": "room_lab", "mdi:test-tube": "room_lab", "mdi:beaker": "room_lab",
+    "mdi:table-chair": "room_dining", "mdi:table-furniture": "room_dining", "mdi:chair-school": "room_dining",
+    "mdi:desk": "room_desk", "mdi:laptop": "room_desk", "mdi:briefcase": "room_desk",
+    "mdi:desktop-classic": "room_desk", "mdi:chair-rolling": "room_desk",
+    "mdi:garage": "room_garage", "mdi:garage-variant": "room_garage", "mdi:garage-open": "room_garage",
+    "mdi:car": "room_car", "mdi:car-side": "room_car", "mdi:bike": "room_car", "mdi:moped": "room_car",
+    "mdi:flower": "room_garden", "mdi:tree": "room_garden", "mdi:pine-tree": "room_garden",
+    "mdi:grass": "room_garden", "mdi:sprout": "room_garden", "mdi:leaf": "room_garden", "mdi:yard": "room_garden",
+    "mdi:balcony": "room_balcony", "mdi:fence": "room_balcony", "mdi:gate": "room_balcony", "mdi:patio-heater": "room_balcony",
+    "mdi:sun-umbrella": "room_terrace", "mdi:grill": "room_terrace", "mdi:campfire": "room_terrace", "mdi:table-picnic": "room_terrace",
+    "mdi:pool": "room_pool", "mdi:waves": "room_pool", "mdi:sauna": "room_pool",
+    "mdi:washing-machine": "room_laundry", "mdi:tumble-dryer": "room_laundry", "mdi:iron": "room_laundry",
+    "mdi:wardrobe": "room_closet", "mdi:hanger": "room_closet", "mdi:dresser": "room_closet", "mdi:closet": "room_closet",
+    "mdi:archive": "room_storage", "mdi:package-variant": "room_storage", "mdi:warehouse": "room_storage",
+    "mdi:shelves": "room_storage",
+    "mdi:home-roof": "room_attic", "mdi:roofing": "room_attic", "mdi:home-floor-a": "room_attic",
+    "mdi:home-floor-b": "room_basement", "mdi:home-floor-negative-1": "room_basement",
+    "mdi:tools": "room_tools", "mdi:hammer-wrench": "room_tools", "mdi:hammer-screwdriver": "room_tools",
+    "mdi:wrench": "room_tools", "mdi:screwdriver": "room_tools", "mdi:saw-blade": "room_tools",
+    "mdi:dumbbell": "room_gym", "mdi:weight-lifter": "room_gym", "mdi:run": "room_gym", "mdi:yoga": "room_gym",
+    "mdi:book-open-page-variant": "room_book", "mdi:bookshelf": "room_book", "mdi:library": "room_book", "mdi:book": "room_book",
+    "mdi:music": "room_music", "mdi:piano": "room_music", "mdi:guitar-acoustic": "room_music", "mdi:speaker": "room_music",
+    "mdi:gamepad-variant": "room_game", "mdi:controller": "room_game", "mdi:dice-multiple": "room_game",
+    "mdi:paw": "room_pet", "mdi:dog": "room_pet", "mdi:cat": "room_pet", "mdi:fish": "room_pet",
+    "mdi:weather-sunny": "room_sun", "mdi:window-open-variant": "room_sun", "mdi:blinds": "room_sun", "mdi:lightbulb": "room_sun",
+    "mdi:home": "room_home", "mdi:home-floor-0": "room_home", "mdi:home-floor-1": "room_home",
+    "mdi:home-floor-2": "room_home", "mdi:floor-plan": "room_home",
+}
+
+
+def room_icon(mdi_name):
+    """A HA-ban a szobához beállított ikon neve; hiányzó vagy ismeretlen esetén semleges szobaikon (névből nem találgat)."""
+    if not isinstance(mdi_name, str):
+        return "room_default"
+    key = mdi_name.strip().casefold()
+    if not key:
+        return "room_default"
+    hit = ROOM_ICONS.get(key)
+    if hit is not None:
+        return hit
+    if key.endswith("-outline"):
+        hit = ROOM_ICONS.get(key[:-8])
+        if hit is not None:
+            return hit
+    return "room_default"
+
 FAILED = {
     "offline": NO_LINK_LONG,
     "rejected": "{name}: a Home Assistant elutasította",

@@ -22,6 +22,7 @@ ROOT_HELPER = "/opt/pi5-touch-home/pi5-touch-home-root"
 IDLE_POLL_S = 15.0
 FROZEN_POLL_S = 20.0
 PLAYING_GRACE_S = 30.0
+PLAYBACK_UNKNOWN_LIMIT = 3
 NET_CHECK_INTERVAL_S = 300.0
 CRASH_CHECK_INTERVAL_S = 300.0
 NETD_CONFIRM_COUNT = 3
@@ -179,6 +180,7 @@ class AndroidSleepManager:
         sleep_fn=None,
         netd_confirm_count=NETD_CONFIRM_COUNT,
         netd_confirm_gap_s=NETD_CONFIRM_GAP_S,
+        playback_unknown_limit=PLAYBACK_UNKNOWN_LIMIT,
     ):
         self._get_sleep_minutes = get_sleep_minutes
         self._on_state_change = on_state_change
@@ -216,6 +218,8 @@ class AndroidSleepManager:
         self._sleep_fn = sleep_fn
         self._netd_confirm_count = max(1, int(netd_confirm_count))
         self._netd_confirm_gap_s = max(0.0, float(netd_confirm_gap_s))
+        self._playback_unknown_limit = max(1, int(playback_unknown_limit))
+        self._playback_unknown_count = 0
 
         self._lock = threading.Lock()
         self._heal_lock = threading.Lock()
@@ -496,6 +500,7 @@ class AndroidSleepManager:
         with self._lock:
             self.last_fg_ts = self._now()
             self._playing_grace_until = 0.0
+            self._playback_unknown_count = 0
 
     def step(self):
         """Egy ellenőrzési lépés. Visszaadja az állapotot (tesztelhető)."""
@@ -512,6 +517,7 @@ class AndroidSleepManager:
             if pth_nav.is_android_app_id(active_aid):
                 self.last_fg_ts = now
                 self._playing_grace_until = 0.0
+                self._playback_unknown_count = 0
                 if self._assumed_frozen or self._container_state_fn() == "FROZEN":
                     if self._unfreeze_fn():
                         self._assumed_frozen = False
@@ -532,10 +538,12 @@ class AndroidSleepManager:
             if st == "STOPPED":
                 self._assumed_frozen = False
                 self._pending_netd_restart = False
+                self._playback_unknown_count = 0
                 self.last_fg_ts = now
                 return "stopped"
             if st == "FROZEN":
                 self._assumed_frozen = True
+                self._playback_unknown_count = 0
                 return "frozen"
             if st != "RUNNING":
                 return "unknown"
@@ -571,7 +579,24 @@ class AndroidSleepManager:
             if now < self._playing_grace_until:
                 return "playing_grace"
 
-            if self._is_playing_fn():
+            if self._playback_state_fn is not None:
+                try:
+                    pb = self._playback_state_fn()
+                except Exception:  # noqa: BLE001
+                    pb = "unknown"
+                if pb == "playing":
+                    self._playback_unknown_count = 0
+                    self._playing_grace_until = now + PLAYING_GRACE_S
+                    return "playing"
+                if pb == "idle":
+                    self._playback_unknown_count = 0
+                else:
+                    self._playback_unknown_count += 1
+                    if self._playback_unknown_count < self._playback_unknown_limit:
+                        self._playing_grace_until = now + PLAYING_GRACE_S
+                        return "playing_unknown"
+                    self._playback_unknown_count = 0
+            elif self._is_playing_fn():
                 self._playing_grace_until = now + PLAYING_GRACE_S
                 return "playing"
 

@@ -95,10 +95,6 @@ def wp_card_dp(factor):
     return min(156, int((1280 / pth_settings.snap_size(factor) - 458) / 4 - 15))
 
 
-def _pct(v):
-    return f"{int(v)}%"
-
-
 def _note_clean_lock(frame):
     """A takarítási zár elindult vagy véget ért: a bemondás felirata közben nem érinthető."""
     card = getattr(getattr(frame, "app", None), "announce", None)
@@ -513,7 +509,7 @@ class SettingsFrame:
             return w.get_label() if w is not None else "…"
 
         ws = getattr(app, "wifi_state", None)
-        wifi = "…" if ws is None else netops.wifi_summary(*ws)
+        wifi = "…" if ws is None else netops.wifi_summary(*ws, connecting=bool(getattr(app, "_wifi_connecting", False)))
         bt = lbl("st_bt")
         net = wifi if bt in ("…", "Nincs csatlakoztatva", "nincs csatlakoztatva", "") else f"{wifi}, {bt}"
         ds_ = self.m.display_state()
@@ -537,7 +533,7 @@ class SettingsFrame:
             "kijelzo": f"{mode}, méret: {pth_settings.size_name(ds_.get('scale_factor'))}",
             "hang": vol_txt + ", " + (
                 f"billentyűhang {aud.get('keyclick_volume', 10)}%"
-                if aud.get("keyclick_enabled", True) else "billentyűhang ki"),
+                if pth_settings.keyclick_mode(cfg) != "off" else "billentyűhang ki"),
             "megjelenes": f"{mode_name}, {self._wp_title()}",
             "kezdolap": f"{tiles} csempe",
             "hely_ido": self._place_summary(loc),
@@ -899,7 +895,8 @@ class SettingsFrame:
         self.kb_choice = ds.Choice(pth_osk_layout.VARIANT_NAMES, pth_osk_layout.variant(), self._kb_set)
         cell.append(self.kb_choice.widget)
         cell.append(ds.text(
-            "Széles: a gombok kitöltik a kijelzőt. Középső: laptopnyi gombok középen. "
+            "Ötsoros magyar kiosztás számokkal, írásjelekkel, Tab, nyilak és beépített "
+            "emodzsival. Széles: kitölti a kijelzőt. Középső: laptopnyi gombok középen. "
             "Az alsó sáv billentyűzet-gombjának hosszú nyomása is ezt váltja.", ("ds-row-sub",)))
         plate.append(cell)
         # A sáv gombjával váltva a nyitott oldal is kövesse

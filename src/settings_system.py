@@ -228,8 +228,15 @@ class SystemCategory:
         else:
             self.fan_cell.slider.set_passive(True, pct if pct is not None else 0, 0, 100)
 
+    def cancel_pending_fan(self):
+        if self._fan_src:
+            GLib.source_remove(self._fan_src)
+            self._fan_src = 0
+        self._fan_pending = None
+
     def _fan_auto(self, on):
         if on:
+            self.cancel_pending_fan()
             self.app._fan_set("auto", "Ventilátor: automatikus")
         else:
             pct = self.m.fan_state()[2]         # onnan induljon, ahol most jár: ne legyen hirtelen hangos

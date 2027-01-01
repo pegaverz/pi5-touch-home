@@ -30,9 +30,10 @@ class TestKeyboardAfterPanel(unittest.TestCase):
             g.on_touch_down(overlay=True)
             self.assertEqual(g.on_tap(now=10.0), "ignored_overlay")
             self.assertEqual(g.decide_open(now=10.2, is_android=android), (False, "overlay_focus_return"))
-            # a mezőbe koppintás ezután is azonnal kihozza
+            # a mezőbe koppintás ezután is kihozza (ellenőrzés után)
             g.on_touch_down()
-            self.assertEqual(g.on_tap(now=12.0), "reveal_suppressed")
+            self.assertEqual(g.on_tap(now=12.0), "pending_suppressed")
+            self.assertEqual(g.resolve_pending_reveal(has_field=True, now=12.3), "reveal_suppressed")
 
     def test_field_tap_and_android_still_open(self):
         g = self.gate()

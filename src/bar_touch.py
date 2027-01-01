@@ -24,6 +24,11 @@ import struct
 import threading
 import time
 
+try:
+    import event_log as pth_event_log
+except Exception:  # pragma: no cover
+    pth_event_log = None
+
 MOVE_LIMIT = 24.0      # ennyi elmozdulásig koppintás (720 egység magas képen, kb. 6 mm)
 MATCH_AFTER_S = 0.5    # a terhelt gépen később induló parancs is a már felengedett érintéshez tartozzon
 START_SLACK_S = 0.03   # a folyamat indulási ideje századmásodpercre kerekített
@@ -32,6 +37,8 @@ GESTURE_ZONE = 50.0    # a lisgd szélsávja; a sáv ennél magasabb, a fölső 
 GESTURE_MIN = 70.0
 GESTURE_MAX_S = 2.0
 SPENT_S = 0.3          # az elengedés után ennyi idővel még elindulhat az elhasznált mozdulat parancsa
+ERR_SLEEP_S = 0.5      # ismétlődő hiba esetén ennyi szünet, hogy a szál ne pörögjön
+ERR_LOG_INTERVAL_S = 60.0  # a naplóba percenként legfeljebb egy sor
 LIVE_HELLO = b"live\n"
 BAR_HELLO = b"bar\n"
 
@@ -361,7 +368,11 @@ class BarTouch:
             self._drop_bar(conn)
         for cmd in data.decode("ascii", "replace").split():
             if cmd in ("kb", "hold") and self.on_bar is not None:
-                self.on_bar(cmd)
+                try:
+                    self.on_bar(cmd)
+                except Exception as e:  # noqa: BLE001  # egy hibás parancs nem ölheti meg az olvasószálat
+                    if pth_event_log is not None:
+                        pth_event_log.log_event("bar", "touch_err", "bar_touch", ok=False, err=f"{type(e).__name__}: {e}")
 
     def rescan(self):
         """Új beviteli eszköz jelent meg (a hívó szálából)."""
@@ -392,43 +403,61 @@ class BarTouch:
         self._open()
         threading.Thread(target=self._run, args=(srv,), name="bar-touch", daemon=True).start()
 
-    def _run(self, srv):
-        while True:
-            rd, _, _ = select.select(
-                [srv, self._wake_r, *self.devs, *self.subs, *self.bars, *(c for c, _ in self.waiting)], [], [])
-            if self._wake_r in rd and b"k" in os.read(self._wake_r, 64):
-                self._tell(self.bars[:])
-            if self._rescan:
-                self._open()
-            for fd in list(self.devs):
-                self._read(fd)
-            # A kérdező közben kilépett (lejárt a türelmi ideje)
-            for conn, _t in [w for w in self.waiting if w[0] in rd]:
-                conn.close()
-            self.waiting = [w for w in self.waiting if w[0].fileno() >= 0]
-            for conn in [c for c in self.subs if c in rd]:      # a feliratkozó nem küld semmit: bontotta
-                self.subs.remove(conn)
-                conn.close()
-            for conn in [c for c in self.bars if c in rd]:
-                self._from_bar(conn)
-            if srv in rd:
+    def _step(self, srv):
+        rd, _, _ = select.select(
+            [srv, self._wake_r, *self.devs, *self.subs, *self.bars, *(c for c, _ in self.waiting)], [], [])
+        if self._wake_r in rd:
+            try:
+                if b"k" in os.read(self._wake_r, 64):
+                    self._tell(self.bars[:])
+            except BlockingIOError:
+                pass
+        if self._rescan:
+            self._open()
+        for fd in list(self.devs):
+            self._read(fd)
+        # A kérdező közben kilépett (lejárt a türelmi ideje)
+        for conn, _t in [w for w in self.waiting if w[0] in rd]:
+            conn.close()
+        self.waiting = [w for w in self.waiting if w[0].fileno() >= 0]
+        for conn in [c for c in self.subs if c in rd]:      # a feliratkozó nem küld semmit: bontotta
+            self.subs.remove(conn)
+            conn.close()
+        for conn in [c for c in self.bars if c in rd]:
+            self._from_bar(conn)
+        if srv in rd:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                conn = None
+            if conn is not None:
                 try:
-                    conn, _ = srv.accept()
-                except OSError:
-                    conn = None
-                if conn is not None:
-                    try:
-                        conn.settimeout(0.2)
-                        ask = conn.recv(64)
-                        if ask == LIVE_HELLO:
-                            conn.setblocking(False)
-                            self.subs.append(conn)
-                        elif ask == BAR_HELLO:
-                            conn.setblocking(False)
-                            self.bars.append(conn)
-                            self._tell([conn])
-                        else:
-                            self.waiting.append((conn, self.lookup(float(ask))))
-                    except (OSError, ValueError):
-                        conn.close()
-            self._answer()
+                    conn.settimeout(0.2)
+                    ask = conn.recv(64)
+                    if ask == LIVE_HELLO:
+                        conn.setblocking(False)
+                        self.subs.append(conn)
+                    elif ask == BAR_HELLO:
+                        conn.setblocking(False)
+                        self.bars.append(conn)
+                        self._tell([conn])
+                    else:
+                        self.waiting.append((conn, self.lookup(float(ask))))
+                except (OSError, ValueError):
+                    conn.close()
+        self._answer()
+
+    def _run(self, srv):
+        last_log = -ERR_LOG_INTERVAL_S
+        while True:
+            try:
+                self._step(srv)
+            except Exception as e:  # noqa: BLE001  # az érintésolvasó szál nem halhat meg
+                now = time.monotonic()
+                if pth_event_log is not None and now - last_log >= ERR_LOG_INTERVAL_S:
+                    last_log = now
+                    pth_event_log.log_event("bar", "touch_loop_err", "bar_touch", ok=False, err=f"{type(e).__name__}: {e}")
+                self.subs = [c for c in self.subs if c.fileno() >= 0]
+                self.bars = [c for c in self.bars if c.fileno() >= 0]
+                self.waiting = [w for w in self.waiting if w[0].fileno() >= 0]
+                time.sleep(ERR_SLEEP_S)

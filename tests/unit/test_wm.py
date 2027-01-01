@@ -66,12 +66,13 @@ class TestWmTheme(unittest.TestCase):
             # nincs beragadó (érintés utáni) kiemelés a gombokon
             self.assertEqual(t["window.button.hover.bg.color"], "#00000000")
             for k, v in t.items():
-                if k.endswith(".color") and k != "window.button.hover.bg.color":
+                if k.endswith(".color") and k not in ("window.button.hover.bg.color", "snapping.overlay.edge.bg.color",
+                                                     "snapping.overlay.edge.border.color"):
                     self.assertRegex(v, r"^#[0-9a-f]{6}$", k)
             act, ina = t["window.active.title.bg.color"], t["window.inactive.title.bg.color"]
             self.assertGreaterEqual(design.contrast(t["window.active.label.text.color"], act), 7.0)
             self.assertGreaterEqual(design.contrast(t["window.inactive.label.text.color"], ina), 4.5)
-            # félképernyőn a keret és a felirat mutatja a fókuszt
+            # egymás mellett álló ablakoknál a keret és a felirat mutatja a fókuszt
             self.assertGreaterEqual(design.contrast(t["window.active.border.color"], act), 3.0)
             self.assertGreaterEqual(design.contrast(t["window.active.border.color"], t["window.inactive.border.color"]), 3.0)
             # ikon (nem szöveg) az aktív fejlécen ≥ 3:1 (WCAG 1.4.11)
@@ -142,10 +143,7 @@ class TestWmTemplates(unittest.TestCase):
         self.assertIn("/opt/pi5-touch-home/window-size.sh full", cmds(self._ctx("Shade")))
         self.assertIn("ToggleFullscreen", acts(self._key("W-C-A-f")), "ha a felület nem fut")
         self.assertIn("Maximize", acts(self._key("W-C-A-m")))
-        half = self._ctx("AllDesktops")
-        self.assertEqual(acts(half), ["If", "None", "Execute"])
-        exec_act = next(a for a in half.iter("action") if a.get("name") == "Execute")
-        self.assertIn("window-size.sh split", exec_act.get("command"))
+        self.assertEqual([c.get("name") for c in self._rc().iter("context") if c.get("name") == "AllDesktops"], [])
         self.assertEqual(set(acts(self._ctx("WindowMenu"))), {"None"})
         self.assertIn("ShowMenu", acts(self._ctx("Icon")))
         # a meglévő működés marad: címsor húzás + duplakopp, Android ▢ = álló / fekvő
@@ -268,137 +266,17 @@ class TestWaybarNoRotate(unittest.TestCase):
         self.assertNotIn("nav_rotate.svg", css)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-class TestSplitterColors(unittest.TestCase):
-    def test_takes_the_new_accent_while_running(self):
-        from types import SimpleNamespace
-        from unittest import mock
-
-        import design
-        import settings
-        import splitter
-        self.addCleanup(design.use_accent, {})
-        disp = SimpleNamespace(get_monitor=lambda _i: None)
-        gdk = SimpleNamespace(Display=SimpleNamespace(get_default=lambda: disp))
-        with mock.patch.object(splitter.pth_toplevels, "WaylandToplevelClient"):
-            sp = splitter.Splitter(None, None, gdk, design, "light")
-        self.assertEqual(sp.col_drag, design.palette("light")["on"])
-        sp.area, sp.pump = mock.Mock(), lambda: None
-        with tempfile.TemporaryDirectory() as d:
-            req = os.path.join(d, "keres.json")
-            with open(req, "w", encoding="utf-8") as f:
-                f.write('{"cmd": "colors"}')
-            with mock.patch.object(splitter, "req_path", lambda: req), mock.patch.object(
-                    settings, "load", lambda: {"display": {"theme": "dark", "accent": "cobalt"}}):
-                self.assertTrue(sp.on_request())
-        self.assertEqual((sp.col_bg, sp.col_drag), ("#131516", "#4b62f7"))
-        sp.area.queue_draw.assert_called_once()
-
-
-class TestSplitter(unittest.TestCase):
-    def setUp(self):
-        import splitter
-        self.sp = splitter
-
-    def test_nearest_ratio_snaps(self):
-        self.assertEqual(self.sp.nearest_ratio(100, 1280), 0.3)
-        self.assertEqual(self.sp.nearest_ratio(700, 1280), 0.5)
-        self.assertEqual(self.sp.nearest_ratio(1200, 1280), 0.7)
-
-    def test_layout_no_overlap_and_portrait_fits(self):
-        import display
-        for (w, h, dock), s in (((1280, 720, 59), 2 / 3), ((1920, 1080, 88), 1.0)):
-            m = design.wm_metrics(s)
-            div = design.dp(self.sp.DIV_DP, s)
-            geo = self.sp.layout(w, h, dock, m["bar"], m["border"], div)
-            for _r, g in geo.items():
-                lx, _, lw, _ = g["left"]
-                dx, _, dw, dh = g["div"]
-                rx, _, rw, _ = g["right"]
-                self.assertLessEqual(lx + lw + 2 * m["border"], dx)
-                self.assertEqual(dx + dw, rx)
-                self.assertLessEqual(rx + rw + 2 * m["border"], w)
-                self.assertEqual(dh, h - dock)
-            # álló Android 30%-on: a bal oldali hely nem keskenyebb, mint az álló ablak
-            pw = display.portrait_geometry(w, h, dock, bar_h=m["bar"])[0]
-            self.assertGreaterEqual(geo[0.3]["left"][2] + 2 * m["border"] + div // 2, pw)
-
-    def test_keybinds_xml_valid_and_unique(self):
-        xml = self.sp.keybinds_xml(1280, 720, 59, 44, 1, 24)
-        root = ET.fromstring("<k>" + xml + "</k>")
-        keys = [k.get("key") for k in root.iter("keybind")]
-        self.assertEqual(len(keys), 9)
-        self.assertEqual(len(set(keys)), 9)
-        self.assertTrue(all(k.startswith("W-C-A-") for k in keys))
-
-    def test_pick_partner_and_broken_pair(self):
-        wins = [{"id": 1, "app_id": "a"}, {"id": 2, "app_id": "b", "minimized": True},
-                {"id": 3, "app_id": "c"}, {"id": 4, "app_id": "io.pi5touchhome.Splitter"}]
-        self.assertEqual(self.sp.pick_partner(wins, 1)["id"], 3)
-        self.assertIsNone(self.sp.pick_partner(wins[:2], 1))
-        h = {1: {"ready": True}, 3: {"ready": True}}
-        self.assertFalse(self.sp.broken_pair(h, 1, 3))
-        self.assertTrue(self.sp.broken_pair({1: {}, 3: {"maximized": True}}, 1, 3))
-        self.assertTrue(self.sp.broken_pair({1: {}}, 1, 3))
-
-    def test_third_app_ends_split(self):
-        h = {1: {"active": False, "app_id": "a"}, 3: {"active": False, "app_id": "c"},
-             9: {"active": True, "app_id": "io.pi5touchhome.Launcher", "title": "Appváltó"}}
-        self.assertIsNone(self.sp.third_app_active(h, 1, 3))
-        # Rendszer-kérdésablak (portal / polkit) nem szünteti meg az osztást
-        h[9] = {"active": True, "app_id": "xdg-desktop-portal-gtk", "title": "Fájl megnyitása"}
-        self.assertIsNone(self.sp.third_app_active(h, 1, 3))
-        # A pár saját párbeszédablaka (parent hivatkozással) sem szünteti meg
-        h[9] = {"active": True, "app_id": "custom-dialog", "title": "Kérdés", "parent": 1}
-        self.assertIsNone(self.sp.third_app_active(h, 1, 3))
-        # Valódi másik app előtérbe kerülésekor véget ér az osztás
-        h[9] = {"active": True, "app_id": "chromium"}
-        self.assertEqual(self.sp.third_app_active(h, 1, 3), "chromium")
-
-    def test_record_half_and_pick_pair(self):
-        wins = [
-            {"id": 1, "identifier": "ext-naut", "app_id": "org.gnome.Nautilus", "title": "Fájlok", "minimized": False, "maximized": False, "fullscreen": False},
-            {"id": 2, "identifier": "ext-calc", "app_id": "org.gnome.Calculator", "title": "Számológép", "minimized": False, "maximized": False, "fullscreen": False},
-        ]
-        # Első ablak balra -> nincs pár (elválasztó nem kell)
-        pair1, saved1 = self.sp.record_half_and_pick_pair(wins, wins[0], "left", {}, now=10.0)
-        self.assertIsNone(pair1)
-        # Nyers wlr objektum-ID NEM kerülhet a mentett fájlba (A2)!
-        self.assertTrue(all("id" not in v for v in saved1.values()))
-        # Második kapcsolat teljesen más wlr ID-kkal: a stabil identifier megtalálja!
-        wins_conn2 = [
-            {"id": 42, "identifier": "ext-naut", "app_id": "org.gnome.Nautilus", "title": "Fájlok", "minimized": False, "maximized": False, "fullscreen": False},
-            {"id": 99, "identifier": "ext-calc", "app_id": "org.gnome.Calculator", "title": "Számológép", "minimized": False, "maximized": False, "fullscreen": False},
-        ]
-        pair2, _saved2 = self.sp.record_half_and_pick_pair(wins_conn2, wins_conn2[1], "right", saved1, now=12.0)
-        self.assertIsNotNone(pair2)
-        self.assertEqual((pair2[0]["identifier"], pair2[1]["identifier"]), ("ext-naut", "ext-calc"))
-        # Fordított sorrendben: ha 1 jobb, 2 bal -> (2 bal, 1 jobb)
-        p_a, s_a = self.sp.record_half_and_pick_pair(wins, wins[0], "right", {}, now=10.0)
-        self.assertIsNone(p_a)
-        p_b, _s_b = self.sp.record_half_and_pick_pair(wins_conn2, wins_conn2[1], "left", s_a, now=11.0)
-        self.assertEqual((p_b[0]["identifier"], p_b[1]["identifier"]), ("ext-calc", "ext-naut"))
-
+class TestWindowIdentifiers(unittest.TestCase):
     def test_two_chromium_windows_distinguished_by_identifier(self):
         import toplevels
-        w1 = {"id": 10, "identifier": "ext-chr-a", "app_id": "chromium", "title": "Új lap", "ready": True, "minimized": False, "maximized": False, "fullscreen": False, "active": True}
-        w2 = {"id": 11, "identifier": "ext-chr-b", "app_id": "chromium", "title": "Új lap", "ready": True, "minimized": False, "maximized": False, "fullscreen": False, "active": False}
-        # Két különböző kapcsolat eltérő wlr ID-kkal
-        pair1, saved1 = self.sp.record_half_and_pick_pair([w1, w2], w1, "left", {}, now=1.0)
-        self.assertIsNone(pair1)
-        w1_b = dict(w1, id=77, active=False)
-        w2_b = dict(w2, id=55, active=True)
-        pair2, _ = self.sp.record_half_and_pick_pair([w1_b, w2_b], w2_b, "right", saved1, now=2.0)
-        self.assertEqual((pair2[0]["identifier"], pair2[1]["identifier"]), ("ext-chr-a", "ext-chr-b"))
 
         class _FakeCli:
-            handles = {55: w2_b, 77: w1_b}
+            """Egy másik kapcsolat, eltérő wlr-azonosítókkal."""
+            handles = {n: {"identifier": i, "app_id": "chromium", "title": "Új lap", "ready": True} for n, i in
+                       ((55, "ext-chr-b"), (77, "ext-chr-a"))}
 
-        self.assertEqual(toplevels.find_handle_by_ref(_FakeCli(), pair2[0]), 77)
-        self.assertEqual(toplevels.find_handle_by_ref(_FakeCli(), pair2[1]), 55)
+        for ident, want in (("ext-chr-a", 77), ("ext-chr-b", 55)):
+            self.assertEqual(toplevels.find_handle_by_ref(_FakeCli(), {"identifier": ident, "app_id": "chromium"}), want)
         self.assertEqual(toplevels._find_handle_id(_FakeCli(), {"id": 10, "identifier": "ext-chr-b", "app_id": "chromium"}), 55)
         # Hiányzó identifier esetén NEM szabad a másik Chromiumot eltalálni!
         self.assertIsNone(toplevels._find_handle_id(_FakeCli(), {"id": 77, "identifier": "ext-chr-gone", "app_id": "chromium"}))
@@ -418,17 +296,6 @@ class TestSplitter(unittest.TestCase):
         # Az első ablak bezárul: a második megtartja a saját azonosítóját
         m2 = toplevels.correlate_ext_identifiers([wlr[1]], [ext[1]], sticky=m1)
         self.assertEqual(m2, {2: "id-2"})
-
-    def test_placement_steps_restores_requested_focus(self):
-        steps = self.sp.placement_steps({}, 1, 2, 9, 0.5, focus_id=2)
-        self.assertEqual(steps[-1], (2, None, 0))
-        steps_def = self.sp.placement_steps({}, 1, 2, 9, 0.5, focus_id=99)
-        self.assertEqual(steps_def[-1], (1, None, 0))
-
-    def test_generated_rc_has_split_keys(self):
-        import display
-        xml = display.split_keybinds_xml(2 / 3, 1280, 720, 59, 44)
-        self.assertIn('key="W-C-A-9"', xml)
 
 
 class TestCardSwitcherHelpers(unittest.TestCase):
@@ -473,3 +340,7 @@ class TestCardSwitcherHelpers(unittest.TestCase):
         self.assertEqual(self.sw.restart_plan("waydroid.com.android.vending"), ("android", "com.android.vending"))
         self.assertEqual(self.sw.restart_plan("org.gnome.TextEditor"), ("desktop", "org.gnome.TextEditor"))
         self.assertEqual(self.sw.restart_plan(""), (None, None))
+
+
+if __name__ == "__main__":
+    unittest.main()

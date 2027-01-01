@@ -4,14 +4,11 @@ import re
 import socket
 import struct
 import unittest
-import xml.etree.ElementTree as ET
+from unittest import mock
 
 import _helpers  # noqa: F401
-import design
-import display
 import osk_layout
 import osk_proxy
-import settings
 
 
 class TestOskProxyWire(unittest.TestCase):
@@ -68,8 +65,9 @@ class TestOskAvoidanceAndKeybinds(unittest.TestCase):
         self.assertFalse(osk_proxy.should_avoid_window(
             {"app_id": "io.pi5touchhome.Launcher", "maximized": True, "minimized": False, "fullscreen": False}
         ))
-        self.assertFalse(osk_proxy.should_avoid_window(
-            {"app_id": "io.pi5touchhome.Splitter", "maximized": False, "minimized": False, "fullscreen": False}
+        # Félre vagy negyedbe tett ablak: hogy az-e, azt a labwc dönti el
+        self.assertTrue(osk_proxy.should_avoid_window(
+            {"app_id": "chromium", "maximized": False, "minimized": False, "fullscreen": False}
         ))
         self.assertFalse(osk_proxy.should_avoid_window(
             {"app_id": "waydroid.com.android.vending", "maximized": True, "minimized": False, "fullscreen": False}
@@ -89,57 +87,6 @@ class TestOskAvoidanceAndKeybinds(unittest.TestCase):
         self.assertTrue(osk_proxy.should_avoid_window(
             {"app_id": "org.gnome.TextEditor", "maximized": True, "minimized": False, "fullscreen": False}
         ))
-
-    def test_osk_keybinds_valid_xml_and_heights(self):
-        kb = display.osk_keybinds_xml(1.0, 1280, 720, 56, 44)
-        root = ET.fromstring(f"<keyboard>{kb}</keyboard>")
-        keys = [el.get("key") for el in root.findall("keybind")]
-        self.assertEqual(keys, ["W-C-A-k", "W-C-A-j"])
-        sizes = root.findall(".//action[@name='ResizeTo']")
-        self.assertEqual(len(sizes), 3, "saját fejlécű, csak keretes és labwc-fejléces ablak")
-        for resize in sizes:
-            self.assertEqual(resize.get("width"), "1280")
-            self.assertTrue(320 <= int(resize.get("height")) <= 460)
-
-    def test_window_ends_exactly_above_the_keyboard_at_every_size(self):
-        """A billentyűzet tényleges magasságáig ér: se rés, se takarás egyik méretfokozatnál sem."""
-        for f, _name in settings.SIZE_STEPS:
-            for w, h in ((1280, 720), (1920, 1080)):
-                s = display.ui_scale(w, f)
-                m = design.wm_metrics(s)
-                bar, dock = m["bar"], design.dp(design.SIZE["wb_height"], s)
-                root = ET.fromstring(f"<k>{display.osk_keybinds_xml(s, w, h, dock, bar)}</k>")
-                bare, framed, full = (int(a.get("height")) for a in root.findall(".//action[@name='ResizeTo']"))
-                b2 = 2 * m["border"]
-                for kind, outer in (("saját fejlécű", bare), ("keretes", framed + b2), ("fejléces", full + bar + b2)):
-                    self.assertEqual(outer + osk_layout.kb_height(h, f) + dock, h, (kind, f, w))
-
-    def test_window_avoider_restores_only_after_the_keyboard(self):
-        av = osk_proxy.WindowAvoider()
-        sent = []
-        av._run_wtype_key = lambda k: sent.append(k)
-        orig_tp = osk_proxy.pth_toplevels
-        class _FakeTop:
-            def __init__(self, wins):
-                self._wins = wins
-            def list_windows(self):
-                return self._wins
-            def query_toplevel_size(self, **_kw):
-                return None
-            def set_window_maximized(self, w, on=True):
-                sent.append((w["app_id"], on))
-        try:
-            # A lerakott ablak sem marad alacsony: közvetlenül, az azonosítója alapján nő vissza
-            av.shrunk_app_id, av.orig_w, av.orig_h = "chromium", 1280, 621
-            osk_proxy.pth_toplevels = _FakeTop([
-                {"app_id": "chromium", "active": False, "minimized": True, "maximized": False}
-            ])
-            self.assertFalse(av.start_restore(), "a lerakott ablakra nem kell várni")
-            self.assertTrue(av.restore_done_ev.wait(1))
-            self.assertEqual(sent, [("chromium", True)])
-            self.assertFalse(av.start_restore(), "csak egyszer")
-        finally:
-            osk_proxy.pth_toplevels = orig_tp
 
     def test_session_next_timeout_idle(self):
         import socket
@@ -247,62 +194,6 @@ class TestOskProxyRound2Fixes(unittest.TestCase):
         self.assertFalse(anim.maybe_reconnect(now=100.6))
         self.assertAlmostEqual(anim._retry_after, 101.6)
         self.assertAlmostEqual(anim._retry_delay, 2.0)
-
-    def test_ko12_fast_close_cancels_90ms_open_retry(self):
-        import threading
-        import time
-
-        av = osk_proxy.WindowAvoider()
-        sent = []
-        first_k = threading.Event()
-
-        def fake_wtype(k):
-            sent.append(k)
-            if k == "k":
-                first_k.set()
-
-        av._run_wtype_key = fake_wtype
-        orig_tp = osk_proxy.pth_toplevels
-        orig_sp = osk_proxy.splitter_running
-
-        class _FakeTop:
-            def __init__(self):
-                self.maximized = True
-                self.h = 621
-
-            def list_windows(self):
-                return [{"app_id": "chromium", "active": True, "minimized": False,
-                         "fullscreen": False, "maximized": self.maximized}]
-
-            def active_window(self, wins):
-                return wins[0] if wins else None
-
-            def is_android_app_id(self, aid):
-                return False
-
-            def query_toplevel_size(self, app_id=None, timeout=0.2):
-                return (1280, self.h)
-
-            def set_window_maximized(self, _w):
-                sent.append("max")
-
-        ft = _FakeTop()
-        try:
-            osk_proxy.pth_toplevels = ft
-            osk_proxy.splitter_running = lambda: False
-            av.on_osk_opened()
-            self.assertTrue(first_k.wait(timeout=1.0), "első 'k' elküldve")
-            # Gyors bezárás (<90 ms): a window már nem maximized (zsugorított)
-            ft.maximized = False
-            ft.h = 280
-            self.assertTrue(av.start_restore())
-            time.sleep(0.18)  # hosszabb, mint a 90 ms-os újrapróbálkozás
-            self.assertEqual(sent.count("k"), 1, f"nem szabad másodszor 'k'-t küldeni restore után: {sent}")
-            self.assertIn("max", sent)
-        finally:
-            av.cancel_open()
-            osk_proxy.pth_toplevels = orig_tp
-            osk_proxy.splitter_running = orig_sp
 
     def test_ko2_ds_keep_above_keyboard_retains_all_entry_callbacks(self):
         import gc
@@ -416,10 +307,147 @@ class TestOskTapGate(unittest.TestCase):
         self.assertEqual(g.on_tap(now=10.2), "ignored_switch_tap")
         self.assertTrue(g.suppressed_pending)
 
-        # Koppintás a már fókuszban lévő mezőre -> azonnal megjeleníti a visszatartott OSK-t!
-        self.assertEqual(g.on_tap(now=11.5), "reveal_suppressed")
+        # Koppintás a már fókuszban lévő mezőre -> rövid ellenőrzés után felfedi a visszatartott OSK-t!
+        self.assertEqual(g.on_tap(now=11.5, has_field=True), "pending_suppressed")
+        self.assertIsNotNone(g.pending_reveal_timeout(now=11.5))
+        self.assertIsNone(g.resolve_pending_reveal(has_field=True, now=11.52))
+        self.assertEqual(g.resolve_pending_reveal(has_field=True, now=11.8), "reveal_suppressed")
+        self.assertIsNone(g.pending_reveal_timeout(now=11.8))
         self.assertFalse(g.suppressed_pending)
         self.assertTrue(g.was_open_in_this_window)
+
+    def test_suppressed_tap_focus_loss_blocks_without_reveal(self):
+        g = osk_proxy.OskTapGate(gate_enabled=True, allow_window_s=1.2, switch_grace_s=0.35, suppressed_settle_s=0.06)
+        g.on_window_changed("chromium:ext-1", now=10.0)
+        self.assertEqual(g.decide_open(now=10.6), (False, "auto_focus_blocked"))
+
+        # 1. Fókuszvesztés már az érintés közben (pl. Chromium üres oldal/link down+2..5 ms) -> azonnal tiltva
+        g.on_touch_down()
+        self.assertEqual(g.on_tap(now=11.0, has_field=False), "ignored_focus_lost")
+        self.assertIsNone(g.pending_reveal_timeout(now=11.0))
+        self.assertTrue(g.suppressed_pending)
+        self.assertFalse(g.was_open_in_this_window)
+        # A lejárt koppintás nem szólhat egy későbbi auto-fókusznak
+        self.assertFalse(g.on_late_field(now=12.3))
+        self.assertEqual(g.decide_open(now=12.3, has_field=True), (False, "auto_focus_blocked"))
+
+        # 2. Fókuszvesztés a felengedés után (pl. webapp üres rész/link up+2..18 ms, Reload up+25 ms) -> nem jelenik meg!
+        g.on_touch_down()
+        self.assertEqual(g.on_tap(now=14.0, has_field=True), "pending_suppressed")
+        self.assertEqual(g.resolve_pending_reveal(has_field=False, now=14.07), "focus_lost")
+        self.assertTrue(g.suppressed_pending)
+        self.assertFalse(g.was_open_in_this_window)
+        self.assertEqual(g.decide_open(now=15.3, has_field=True), (False, "auto_focus_blocked"))
+
+        # 3. Ezután egy valódi mezőre koppintva (pl. squeekboard még nem csukta le a felületet) -> elsőre nyit!
+        g.on_touch_down()
+        self.assertEqual(g.on_tap(now=15.4, has_field=True), "pending_suppressed")
+        self.assertEqual(g.resolve_pending_reveal(has_field=True, now=15.47), "reveal_suppressed")
+        self.assertFalse(g.suppressed_pending)
+        self.assertTrue(g.was_open_in_this_window)
+
+    def test_late_field_keeps_the_tap_valid(self):
+        # Hideg indulás, nehéz oldal: a megkoppintott mező csak 150 vagy 500 ms múlva kap fókuszt
+        for lost_while_down in (True, False):
+            for late in (0.15, 0.5):
+                with self.subTest(lost_while_down=lost_while_down, late=late):
+                    g = osk_proxy.OskTapGate(gate_enabled=True, allow_window_s=1.2, suppressed_settle_s=0.06)
+                    g.on_window_changed("chromium:ext-1", now=10.0)
+                    self.assertEqual(g.decide_open(now=10.6), (False, "auto_focus_blocked"))
+                    g.on_touch_down()
+                    g.on_tap(now=11.0, has_field=not lost_while_down)
+                    if not lost_while_down:
+                        self.assertEqual(g.resolve_pending_reveal(has_field=False, now=11.06), "focus_lost")
+                    self.assertTrue(g.on_late_field(now=11.0 + late))
+                    self.assertFalse(g.suppressed_pending)
+                    self.assertFalse(g.on_late_field(now=11.0 + late), "egy koppintás egyszer nyit")
+
+    def test_late_field_after_squeekboard_reopens(self):
+        # A squeekboard közben bezárt, és a késő mezőre új megjelenítést kezd: az is ennek a koppintásnak szól
+        g = osk_proxy.OskTapGate(gate_enabled=True, allow_window_s=1.2, suppressed_settle_s=0.06)
+        g.on_window_changed("chromium:ext-1", now=10.0)
+        g.decide_open(now=10.6)
+        g.on_touch_down()
+        g.on_tap(now=11.0, has_field=True)
+        g.resolve_pending_reveal(has_field=False, now=11.06)
+        g.on_osk_closed(by_focus_loss=True)
+        self.assertEqual(g.decide_open(now=11.5), (True, "user_tap"))
+
+    def test_late_field_is_not_for_someone_else(self):
+        def _tapped():
+            g = osk_proxy.OskTapGate(gate_enabled=True, allow_window_s=1.2, suppressed_settle_s=0.06)
+            g.on_window_changed("chromium:ext-1", now=10.0)
+            g.decide_open(now=10.6)
+            g.on_touch_down()
+            g.on_tap(now=11.0, has_field=True)
+            g.resolve_pending_reveal(has_field=False, now=11.06)
+            return g
+        for name, step in (("új érintés", lambda g: g.on_touch_down()),
+                           ("ablakváltás", lambda g: g.on_window_changed("firefox:ext-2", now=11.1)),
+                           ("kézi bezárás", lambda g: g.on_manual_close(now=11.1)),
+                           ("panel", lambda g: g.on_panel_open())):
+            with self.subTest(name):
+                g = _tapped()
+                step(g)
+                self.assertFalse(g.on_late_field(now=11.2))
+
+    def test_session_reveals_on_late_field(self):
+        s1, s2 = socket.socketpair()
+        try:
+            for late, shown in ((0.15, True), (0.5, True), (1.5, False)):
+                with self.subTest(late=late):
+                    gate = osk_proxy.OskTapGate(gate_enabled=True, suppressed_settle_s=0.06)
+                    sess = osk_proxy.SqueekboardProxySession(s1, s2, anim=None, tap_gate=gate)
+                    sess._begin_open_anim = mock.Mock()
+                    sess.state = "SUPPRESSED"
+                    gate.on_window_changed("chromium:ext-1", now=1.0)
+                    gate.decide_open(now=1.5)
+                    gate.on_touch_down()
+                    gate.on_tap(now=2.0, has_field=True)
+                    sess._on_input_method_event(osk_proxy.IM_EV_DEACTIVATE, now=2.01)
+                    sess._on_input_method_event(osk_proxy.IM_EV_DONE, now=2.01)
+                    self.assertIsNone(gate.pending_reveal_timeout(now=2.02))        # a fókuszvesztés lezárja a várakozást
+                    sess._begin_open_anim.assert_not_called()       # üres hely, link: nem villan fel
+                    sess._on_input_method_event(osk_proxy.IM_EV_ACTIVATE, now=2.0 + late)
+                    sess._on_input_method_event(osk_proxy.IM_EV_DONE, now=2.0 + late)
+                    self.assertEqual(sess._begin_open_anim.called, shown)
+        finally:
+            s1.close()
+            s2.close()
+
+    def test_suppressed_tap_im_field_update_reveals_immediately(self):
+        # GTK4 fókuszált Entry: az érintés alatt friss surrounding_text/content_type+done érkezik -> 0 ms késés!
+        g = osk_proxy.OskTapGate(gate_enabled=True, suppressed_settle_s=0.06)
+        g.on_window_changed("org.gnome.TextEditor:ext-1", now=1.0)
+        self.assertEqual(g.decide_open(now=1.5), (False, "auto_focus_blocked"))
+        g.on_touch_down()
+        g.on_im_commit(True, field_update=True)
+        self.assertEqual(g.on_tap(now=2.0, has_field=True), "reveal_suppressed")
+        self.assertIsNone(g.pending_reveal_timeout(now=2.0))
+        self.assertFalse(g.suppressed_pending)
+
+    def test_session_im_commit_marks_field_update_and_focus_loss(self):
+        s1, s2 = socket.socketpair()
+        try:
+            gate = osk_proxy.OskTapGate(gate_enabled=True, suppressed_settle_s=0.06)
+            sess = osk_proxy.SqueekboardProxySession(s1, s2, anim=None, tap_gate=gate)
+            sess._on_input_method_event(osk_proxy.IM_EV_ACTIVATE, now=1.0)
+            sess._on_input_method_event(osk_proxy.IM_EV_DONE, now=1.0)
+            self.assertTrue(sess.has_field)
+            gate.on_window_changed("org.gnome.TextEditor:ext-1", now=1.0)
+            self.assertEqual(gate.decide_open(now=1.5), (False, "auto_focus_blocked"))
+            # Érintés közben surrounding_text + done -> azonnali felfedés
+            gate.on_touch_down()
+            sess._on_input_method_event(osk_proxy.IM_EV_SURROUNDING_TEXT, now=2.0)
+            sess._on_input_method_event(osk_proxy.IM_EV_DONE, now=2.0)
+            self.assertEqual(gate.on_tap(now=2.05, has_field=sess.has_field), "reveal_suppressed")
+            # Fókuszvesztés (deactivate + done)
+            sess._on_input_method_event(osk_proxy.IM_EV_DEACTIVATE, now=3.0)
+            sess._on_input_method_event(osk_proxy.IM_EV_DONE, now=3.0)
+            self.assertFalse(sess.has_field)
+        finally:
+            s1.close()
+            s2.close()
 
     def test_typing_next_field_stays_open_and_focus_loss_resets(self):
         g = osk_proxy.OskTapGate(gate_enabled=True)
@@ -526,15 +554,22 @@ class TestOskTapGate(unittest.TestCase):
             ("ignore", "ignored_osk"),
         )
 
-    def test_split_view_first_tap_and_tile_launch_grace(self):
+    def test_window_beside_first_tap_and_tile_launch_grace(self):
         g = osk_proxy.OskTapGate(gate_enabled=True, switch_grace_s=0.35)
         g.on_window_changed("chromium:win1", now=1.0)
         # Osztott nézet: ujj lenn van, miközben az ablakfókusz átvált win2-re
         g.on_touch_down()
         g.on_window_changed("chromium:win2", now=2.0)
         self.assertEqual(g.decide_open(now=2.02), (False, "auto_focus_blocked"))
-        # Ujj felengedése 80 ms után (grace-en belül!) -> ELSŐ koppintásra feljön!
-        self.assertEqual(g.on_tap(now=2.08), "reveal_suppressed")
+        # Ujj felengedése 80 ms után (grace-en belül!) -> ellenőrzés után ELSŐ koppintásra feljön!
+        self.assertEqual(g.on_tap(now=2.08, has_field=True), "pending_suppressed")
+        self.assertEqual(g.resolve_pending_reveal(has_field=True, now=2.4), "reveal_suppressed")
+        # Másik ablak üres részére koppintva (fókuszvesztés) viszont nem jön fel!
+        g.on_touch_down()
+        g.on_window_changed("chromium:win2b", now=3.0)
+        self.assertEqual(g.decide_open(now=3.02), (False, "auto_focus_blocked"))
+        self.assertEqual(g.on_tap(now=3.08, has_field=True), "pending_suppressed")
+        self.assertEqual(g.resolve_pending_reveal(has_field=False, now=3.4), "focus_lost")
 
         # Csempéről indítás: az ujj felengedése megelőzi az ablakváltást -> grace él!
         g.on_touch_down()
@@ -607,7 +642,8 @@ class TestOskTapGate(unittest.TestCase):
         )
         self.assertEqual(osk_proxy.parse_xkb_keysym_evdev_codes(km_other), set())
 
-        # Magyar kiosztás: minden nézetben ott a hide_kb közvetlenül Return után, és az alsó sor minden nézetben 13 gomb széles
+        # Magyar kiosztás: minden nézet 5 soros, nincs földgömb/menü, nincs numbers/eschars,
+        # az alsó sor jobb szélén a hide_kb áll, és minden sor pontosan COLS alapgomb széles.
         yaml_path = os.path.join(_helpers.SRC, "squeekboard-hu.yaml")
         with open(yaml_path, encoding="utf-8") as f:
             txt = f.read()
@@ -620,22 +656,27 @@ class TestOskTapGate(unittest.TestCase):
         buttons = data["buttons"]
         self.assertIn("hide_kb", buttons)
         self.assertEqual(buttons["hide_kb"]["keysym"], "F24")
+        self.assertEqual(buttons["hide_kb"]["icon"], "nav-keyboard-hide-symbolic")
+        self.assertNotIn("preferences", buttons)
+        self.assertNotIn("show_prefs", txt)
+        self.assertEqual(set(data["views"]), {"base", "upper", "symbols", "emoji_1", "emoji_2", "emoji_3"})
         for nm, o in outlines.items():
-            self.assertEqual(o["height"], 27, nm)
+            self.assertEqual(o["height"], 30, nm)
 
         def row_width(row_str):
             total = 0.0
             for k in row_str.split():
                 b = buttons.get(k)
-                oname = b["outline"] if b else "default"
-                total += float(outlines[oname]["width"])
+                oname = b["outline"] if b and "outline" in b else "default"
+                total += float(osk_layout.KEY_WIDTHS[oname])
             return total
 
         for view_name, rows in data["views"].items():
+            self.assertEqual(len(rows), osk_layout.ROWS, view_name)
             last_keys = rows[-1].split()
-            self.assertEqual(last_keys[-2:], ["Return", "hide_kb"], f"{view_name}: {last_keys}")
-            self.assertLessEqual(max(row_width(r) for r in rows), 13 * 44.8 + 0.01, view_name)
-            self.assertAlmostEqual(row_width(rows[-1]), 13 * 44.8, places=1, msg=view_name)
+            self.assertEqual(last_keys[-3:], ["Left", "Right", "hide_kb"], f"{view_name}: {last_keys}")
+            for i, r in enumerate(rows):
+                self.assertAlmostEqual(row_width(r), osk_layout.COLS, places=4, msg=f"{view_name} sor {i}")
 
     def test_hide_key_dropped_by_proxy_never_forwarded(self):
         import tempfile

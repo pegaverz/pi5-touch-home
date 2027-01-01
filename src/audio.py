@@ -381,10 +381,8 @@ class AudioMonitor:
 
     def _notify(self):
         if self._on_change:
-            now_t = time.monotonic()
-            if now_t - self._last_notify >= 0.25:
-                self._last_notify = now_t
-                self._on_change()
+            self._last_notify = time.monotonic()
+            self._on_change()
 
     def _check_transitions(self):
         st = get_audio_state()
@@ -407,6 +405,7 @@ class AudioMonitor:
         with self._lock:
             self._known_bt_sinks = {s["name"] for s in st0["sinks"] if s["kind"] == "bt"}
 
+        attempts = 0
         while not self._stop_evt.is_set():
             try:
                 p = subprocess.Popen(
@@ -418,6 +417,10 @@ class AudioMonitor:
                 if self._stop_evt.is_set():   # a stop() az indítás közben jött
                     _stop_proc(p)
                 self.restore_streams()        # ami a feliratkozásig indult vagy halk maradt
+                if attempts > 0:
+                    # Újrakapcsolódás után egyszer lekérdezi az állapotot és frissíti a felületet
+                    self._schedule(self._check_transitions)
+                attempts += 1
                 assert p.stdout is not None  # noqa: S101  # subprocess.PIPE garantálja p.stdout értékét
                 for raw in p.stdout:
                     if self._stop_evt.is_set():

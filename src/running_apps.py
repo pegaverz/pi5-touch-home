@@ -5,7 +5,6 @@ GTK nélkül is importálható, hogy unittesztek közvetlenül ellenőrizhessék
 """
 import fnmatch
 import os
-import subprocess
 
 import settings as pth_settings
 
@@ -23,22 +22,6 @@ def parse_toplevels(output):
         else:
             res.append((s, ""))
     return res
-
-
-def query_toplevels(wlrctl_bin=None, timeout=1.5):
-    """Lekérdezi az összes nyitott toplevel ablakot `wlrctl`-lel."""
-    bin_path = wlrctl_bin or os.environ.get("PTH_WLRCTL", "wlrctl")
-    try:
-        r = subprocess.run(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
-            [bin_path, "toplevel", "list"],
-            capture_output=True, text=True, timeout=timeout,
-            env=dict(os.environ, LC_ALL="C", LANG="C"),
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return []
-    if r.returncode != 0:
-        return []
-    return parse_toplevels(r.stdout)
 
 
 def demo_running_tokens():
@@ -141,6 +124,43 @@ def tile_rank(tile, cfg, app_id, android_active_pkg=None, loose=False):
         if loose and match and fnmatch.fnmatchcase(la, match):
             return PATTERN, _letters(match)
     return None
+
+
+def filter_android_toplevels(toplevels, open_packages=None, include_background=True):
+    """Kiszűri a már bezárt Android-appok hátramaradt Wayland-felületeit az egységes `open_packages` alapján.
+
+    Ha `open_packages` None, nem szűr (régi hívók / tesztek kompatibilitása).
+    Ha gyűjtemény (akár üres), csak a benne lévő Android-csomagok maradnak futónak; ha van élő
+    Waydroid-felület és `include_background` igaz, a háttérben futó nyitott csomagok is bekerülnek.
+    """
+    if open_packages is None:
+        return list(toplevels or ())
+    open_set = {str(p or "").strip().lower() for p in open_packages if str(p or "").strip()}
+    out = []
+    seen_android = set()
+    has_android_surface = False
+    for aid, title in toplevels or ():
+        la = str(aid or "").strip().lower()
+        if la == "waydroid":
+            has_android_surface = True
+            if open_set:
+                out.append((aid, title))
+        elif la.startswith("waydroid."):
+            has_android_surface = True
+            pkg = la.split(".", 1)[1].strip()
+            if pkg in open_set:
+                seen_android.add(pkg)
+                out.append((aid, title))
+        else:
+            out.append((aid, title))
+    if include_background and has_android_surface:
+        for p in open_packages:
+            ps = str(p or "").strip()
+            pl = ps.lower()
+            if pl and pl not in seen_android:
+                seen_android.add(pl)
+                out.append((f"waydroid.{ps}", ps))
+    return out
 
 
 def best_ranks(tiles, cfg, toplevels, android_active_pkg=None):

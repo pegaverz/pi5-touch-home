@@ -2,22 +2,21 @@
 """Pi5 Touch Home – az ablakok kisebb mérete (a fejléc ▢ gombja, duplakopp, lehúzás a fejlécnél).
 
 A kisebb méretet a labwc tárolja ablakonként, innen kapja vissza az ablak, amikor már nem teljes méretű. A `config.sh`
-ablakszabálya nyitáskor a `pth-small` régiót adja meg neki, a billentyűzet és az osztott nézet pedig régióba teszi az
-ablakot, az nem írja felül. Így a gombhoz nem kell program, és a gazda saját mérete megmarad.
+ablakszabálya nyitáskor a `pth-small` régiót adja meg neki, a billentyűzet pedig régióba, a szélre húzás félre teszi az
+ablakot, ezek nem írják felül. Így a gombhoz nem kell program, és a gazda saját mérete megmarad.
 
 Amit a labwc nem tud, azt itt, a kisebb méretre váltás után pótoljuk. Ha a tárolt méret szinte teljes (a gazda ekkorára
 húzta, vagy az ablak még a szabály előtt nyílt), a `pth-small` lép a helyére; ha az app legkisebb mérete miatt az első
-alkalommal kilógna, középre kerül. A saját fejlécű appok (GNOME) maguk váltanak, ott a labwc a legutóbbi régiót adná
-vissza: azokat ki is vesszük belőle. Ablakesemény nélkül itt semmi nem fut.
+alkalommal kilógna, középre kerül. A félre vagy negyedbe tett ablak a gazda választása, ahhoz nem nyúlunk. A saját
+fejlécű appok (GNOME) maguk váltanak, ott a labwc a legutóbbi régiót vagy felet adná vissza: azokat ki is vesszük belőle.
+Ablakesemény nélkül itt semmi nem fut.
 """
 import threading
 import time
 
 import event_log as pth_event_log
-import splitter as pth_splitter
 import toplevels as pth_toplevels
 import waybar_nav as pth_waybar_nav
-import window_pairs as pth_pairs
 
 # A pth-small régió (config.sh, rc.xml): a munkaterület ekkora része, középen
 EDGE, SHARE = 0.17, 0.66
@@ -44,6 +43,11 @@ def fix_for(outer, work, first):
     return None
 
 
+def is_tiled_size(size, work, bar_h):
+    """A labwc fejlécével rajzolt ablak mért mérete fél (szélre tett) vagy negyed (sarokba tett) helyé-e."""
+    return abs(size[0] - work[0] / 2) <= 4 and any(abs(size[1] + bar_h - part) <= 4 for part in (work[1], work[1] / 2))
+
+
 def settled_size(ident, old=None, wide=0):
     """Az ablak mérete, amikor az app már átrajzolta magát (kétszer ugyanaz, nem az `old`, és legalább `wide` széles), vagy
     ami WAIT_S után van."""
@@ -61,6 +65,8 @@ class SmallWindows:
         """`geometry()`: (szélesség, a sáv fölötti magasság, fejléc); `busy()`: a billentyűzet épp méretezi az ablakot;
         `on_settled(azonosító, teljes méretű-e)`: háttérszálból, amikor az ablak az új méretén megállapodott."""
         self.geometry, self.busy, self.on_settled = geometry, busy, on_settled or (lambda *_a: None)
+        self._lock = threading.Lock()
+        self._work = None
         self._max = {}          # azonosító -> teljes méretű-e
         self._full = {}         # azonosító -> a teljes méretű ablak mért mérete
         self._small = {}        # azonosító -> a kis ablak legutóbbi mért mérete
@@ -68,54 +74,78 @@ class SmallWindows:
 
     def on_windows(self, wins):
         """Az ablakfigyelő hívja; az átváltott ablakkal szál foglalkozik."""
-        now = {w["identifier"]: w for w in wins or () if w.get("identifier") and w.get("app_id") != pth_splitter.SPLIT_APP_ID
+        now = {w["identifier"]: w for w in wins or () if w.get("identifier")
                and not pth_toplevels.is_ignored_window(w.get("app_id"), w.get("title"))
                and not pth_toplevels.is_android_app_id(w.get("app_id"))}
-        before, self._max = self._max, {i: bool(w.get("maximized")) for i, w in now.items()}
-        for sizes in (self._full, self._small):
-            for ident in [i for i in sizes if i not in now]:
-                del sizes[ident]
-        self._seen &= now.keys()
-        for ident, full in self._max.items():
-            if full and not before.get(ident):
-                threading.Thread(target=self._grown, args=(ident,), daemon=True).start()
-            elif before.get(ident) and not full and not now[ident].get("fullscreen"):
-                threading.Thread(target=self._shrunk, args=(ident,), daemon=True).start()
+        grown, shrunk = [], []
+        with self._lock:
+            before, self._max = self._max, {i: bool(w.get("maximized")) for i, w in now.items()}
+            for sizes in (self._full, self._small):
+                for ident in [i for i in sizes if i not in now]:
+                    del sizes[ident]
+            self._seen &= now.keys()
+            for ident, full in self._max.items():
+                if full and not before.get(ident):
+                    grown.append(ident)
+                elif before.get(ident) and not full and not now[ident].get("fullscreen"):
+                    shrunk.append(ident)
+        if grown or shrunk or now:
+            geom = self.geometry()
+            with self._lock:
+                self._work = geom
+        else:
+            geom = None
+        for ident in grown:
+            threading.Thread(target=self._grown, args=(ident, geom), daemon=True).start()
+        for ident in shrunk:
+            threading.Thread(target=self._shrunk, args=(ident, geom), daemon=True).start()
 
-    def _grown(self, ident):
-        pth_splitter.forget_half(ident)
-        wide = NEAR_FULL * self.geometry()[0]       # osztott nézetből jőve a fele még nem az
-        size = settled_size(ident, self._small.get(ident), wide)
-        if size and size[0] >= wide and self._max.get(ident):
-            self._full[ident] = size
+    def _grown(self, ident, geom):
+        wide = NEAR_FULL * geom[0]                  # félről jőve a fele még nem az
+        with self._lock:
+            old_small = self._small.get(ident)
+        size = settled_size(ident, old_small, wide)
+        with self._lock:
+            if size and size[0] >= wide and self._max.get(ident):
+                self._full[ident] = size
         self.on_settled(ident, True)
 
-    def own_header(self, ident):
+    def own_header(self, ident, geom=None):
         """A saját fejlécű app teljes méretben a labwc fejlécének helyét is kitölti."""
-        _w, work_h, bar_h = self.geometry()
-        return ident in self._full and self._full[ident][1] > work_h - bar_h / 2
+        with self._lock:
+            g = geom if geom is not None else self._work
+            full = self._full.get(ident)
+        if g is None:
+            g = self.geometry()
+        _w, work_h, bar_h = g
+        return full is not None and full[1] > work_h - bar_h / 2
 
-    def _shrunk(self, ident):
-        size = self._fit(ident)
+    def _shrunk(self, ident, geom):
+        size = self._fit(ident, geom)
         if size:
-            self._small[ident] = size
+            with self._lock:
+                self._small[ident] = size
         self.on_settled(ident, False)
 
-    def _fit(self, ident):
+    def _fit(self, ident, geom):
         """A most kisebbre váltott ablak rendbe tétele; a megállapodott mérete, vagy None."""
-        first, old = ident not in self._seen, self._full.get(ident)
+        with self._lock:
+            first, old = ident not in self._seen, self._full.get(ident)
         for turn in range(2):       # a visszaállított kis méretnél is lehet nagyobb az app legkisebb mérete
             size = settled_size(ident, old)
-            if (self.busy() or pth_waybar_nav.read_osk_state().get("open")
-                    or pth_splitter.is_running() or pth_splitter.is_half(ident) or pth_pairs.is_member(ident)):
+            if self.busy() or pth_waybar_nav.read_osk_state().get("open"):
                 return None         # nem a gazda váltott kisebbre
-            if turn == 0 and self.own_header(ident) and self._press(ident, KEY_FREE):
+            own = self.own_header(ident, geom)
+            if size and not own and is_tiled_size(size, geom[:2], geom[2]):
+                return size         # félre vagy negyedbe tette
+            if turn == 0 and own and self._press(ident, KEY_FREE):
                 size = settled_size(ident)
-            work_w, work_h, bar_h = self.geometry()
-            if not size or self._max.get(ident, True):
-                return None
-            self._seen.add(ident)
-            key = fix_for(outer_size(size, bar_h, self.own_header(ident)), (work_w, work_h), first)
+            work_w, work_h, bar_h = geom
+            with self._lock:
+                if not size or self._max.get(ident, True):
+                    return None
+                self._seen.add(ident)
+            key = fix_for(outer_size(size, bar_h, self.own_header(ident, geom)), (work_w, work_h), first)
             if key is None or not self._press(ident, key) or key == KEY_CENTER:
                 return size
             pth_event_log.log_event("win", "small", "small_window", w=size[0], h=size[1])
@@ -128,5 +158,5 @@ class SmallWindows:
         act = pth_toplevels.active_window(pth_toplevels.list_windows())
         if not act or act.get("identifier") != ident or act.get("maximized"):
             return False
-        pth_splitter.press_key(key)
+        pth_toplevels.press_key(key)
         return True

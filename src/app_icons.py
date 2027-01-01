@@ -657,10 +657,6 @@ def webapp_fallback_idx(name="", url=""):
     return zlib.crc32(key.encode("utf-8")) % len(design.WEBAPP_FALLBACK_COLORS)
 
 
-def webapp_fallback_hex(name="", url=""):
-    return design.WEBAPP_FALLBACK_COLORS[webapp_fallback_idx(name, url)]
-
-
 def visible_content_bbox(im, alpha_thresh=32):
     """A kép ténylegesen látható pixeleinek határoló téglalapja (alpha > alpha_thresh)."""
     rgba = im.convert("RGBA")

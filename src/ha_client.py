@@ -32,6 +32,7 @@ import traceback
 from datetime import UTC, datetime
 
 import event_log
+import ha_cameras as cameras
 import ha_model as model
 import ha_store as store
 import ha_temps as temps
@@ -51,7 +52,7 @@ SUGGEST_S = 5
 PREFS_SAVE_S = 3
 HISTORY_S = 300               # nyitott hőmérséklet-oldalnál ennyi időnként kérjük le újra a napot
 REGISTRIES = ("area", "device", "entity")
-_CONTROL = model.SHOWN_DOMAINS | model.EXTRA_DOMAINS
+_CONTROL = model.SHOWN_DOMAINS | model.EXTRA_DOMAINS | {"camera"}
 _SENSOR_CLASSES = frozenset({"temperature", "humidity", "power", "energy", "battery"})
 _BINARY_CLASSES = frozenset(model.OPENING_CLASSES) | frozenset(model.ALARM_CLASSES)
 _SHAPE = ("friendly_name", "device_class", *model.GROUP_ATTRS)
@@ -61,6 +62,7 @@ EMPTY = {"status": "off", "reason": None, "stale": False, "rooms": [], "tiles": 
              "lights_on": 0, "lights_off": 0, "rooms": {}, "open": [], "alarms": [], "openings_total": 0},
          "catalog": {"rooms": [], "hidden": [], "areas": []}, "here": "", "arranged": [], "counts": {"rooms": 0, "devices": 0},
          "temps": {"unit": "°C", "items": {}, "page": [], "outside": None, "history": None, "loading": True},
+         "cameras": {"on": True, "items": [], "page": []},
          "weather": {"rows": [], "choice": "", "source": None, "name": "", "state": None, "lost": None, "forecast": {}},
          "entities": {}}
 
@@ -151,6 +153,8 @@ class _Core:
         self._live, self._dirty, self._room_dirty = {}, set(), False
         self._catalog = EMPTY["catalog"]
         self.unit = None                   # a ház hőmérséklet-egysége a HA beállításából
+        self._cams = []                    # kamerák a HA sorrendjében
+        self._cam_caps_supported = None    # None: még nem kérdeztük; False: régi HA (unknown_command)
         self._thermos, self._thermo_ids = [], frozenset()       # a hőmérők; amelyik értékének változása számít
         self._history, self._history_ids, self._history_at = None, frozenset(), 0.0
         self._history_on = self._history_busy = False
@@ -250,6 +254,7 @@ class _Core:
     async def _session(self):
         ws = self.ws = await _open(self.address, self._token)
         self._seq, self._last_rx, self._suggested = 0, time.monotonic(), None
+        self._cam_caps_supported = None
         jobs = [asyncio.create_task(self._read(ws)), asyncio.create_task(self._work())]
         try:
             done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
@@ -423,6 +428,17 @@ class _Core:
         self._note_color_cap(eid, st)
         if old is None or any(old["attributes"].get(k) != a.get(k) for k in _SHAPE):
             self._after("rebuild", REBUILD_GAP_S, self._rebuild)
+        elif model.domain_of(eid) == "camera":
+            new_feat = int(model.number(a.get("supported_features")) or 0)
+            new_stype = str(a.get("frontend_stream_type") or "").strip().lower()
+            new_state = str(st.get("state") or "")
+            for c in self._cams:
+                if c.id == eid:
+                    if (c.state, c.features, c.stream_type) != (new_state, new_feat, new_stype):
+                        c.state, c.features, c.stream_type = new_state, new_feat, new_stype
+                        self._room_dirty = True
+                        self._after("publish", FAST_S, self._refresh)
+                    break
         fast = old is None or old["state"] != st["state"]
         if eid in self.pending:
             fast = True
@@ -466,6 +482,7 @@ class _Core:
         self._make_catalog()
         self._thermos = temps.find(self.layout, self.states, self.reg["entity"], self.classes)
         self._mark_thermometers()
+        self._cams = cameras.find(self.reg["area"], self.reg["device"], self.reg["entity"], self.states)
         self._weather_rows = weather.sources(self.others, self.reg["entity"], self.reg["device"], self._home)
         self._check_favorites()
         if publish:
@@ -534,7 +551,8 @@ class _Core:
         for t in lay.visible():
             if t.area not in self.prefs.rooms_off:      # onnan a csillagozott csak a Kedvencekben látszik
                 rooms.setdefault(t.area, []).append(t.key)
-        rows = [{"id": a, "name": n, "tiles": self._arranged(a, rooms[a]), "lights_on": summary["rooms"].get(a, 0),
+        rows = [{"id": a, "name": n, "icon": lay.room_icons.get(a, ""),
+                 "tiles": self._arranged(a, rooms[a]), "lights_on": summary["rooms"].get(a, 0),
                  "temperature": model.room_temperature(lay, a, self.get)}
                 for a, n in [*lay.rooms, (model.OTHER, model.OTHER_NAME)] if a in rooms]
         self.o.publish(self, {
@@ -546,7 +564,7 @@ class _Core:
             "here": self.prefs.here, "arranged": list(self.prefs.order),
             "counts": {"rooms": sum(1 for r in rows if r["id"] != model.OTHER),
                        "devices": len(self._live)},
-            "temps": self._temps(), "weather": self._weather(),
+            "temps": self._temps(), "cameras": cameras.snapshot_data(self._cams, self.prefs), "weather": self._weather(),
             "entities": {i: self.get(i) or self.others.get(i) for i in self._followed}})
 
     # -------------------------------------------------------------- hőmérők és az elmúlt nap
@@ -648,6 +666,24 @@ class _Core:
     def _thermometers_changed(self):
         self._prefs_changed()
         self._mark_thermometers()
+        self._publish()
+
+    # -------------------------------------------------------------- kamerák
+    def set_cameras_on(self, on):
+        self.prefs.cameras_on = bool(on)
+        self._prefs_changed()
+        self._publish()
+
+    def set_camera_visible(self, key, on):
+        c = next((c for c in self._cams if c.key == key), None)
+        if c is not None:
+            self.prefs.set_camera_visible(c.key, on, c.default)
+            self._prefs_changed()
+            self._publish()
+
+    def set_camera_order(self, keys):
+        self.prefs.set_camera_order(keys)
+        self._prefs_changed()
         self._publish()
 
     # -------------------------------------------------------------- időjárás és külön kért entitások
@@ -1116,6 +1152,76 @@ class HomeAssistant:
     def set_outside(self, entity_id):
         """A kinti hőmérő; üres: nincs megadva."""
         self._post("set_outside", entity_id)
+
+    def set_cameras_on(self, on):
+        """A kamerák csoport közös kapcsolója. Csak helyi."""
+        self._post("set_cameras_on", bool(on))
+
+    def set_camera_visible(self, key, on):
+        """Egy kamera láthatósága (nyilvántartási kulccsal). Csak helyi."""
+        self._post("set_camera_visible", key, bool(on))
+
+    def set_camera_order(self, keys):
+        """Saját kamerasorrend (nyilvántartási kulcsokkal); None: vissza a HA sorrendjére."""
+        self._post("set_camera_order", list(keys) if keys else None)
+
+    def camera_credentials(self):
+        """(cím, kulcs) a kamerakép-letöltőnek; naplóba vagy pillanatképbe soha nem kerül."""
+        core = self._core
+        if core is None:
+            return "", ""
+        return core.address or "", core._token or ""
+
+    def request_camera_stream(self, entity_id, on_done, timeout=8.0):
+        """A kamera HLS-útvonalának lekérése a meglévő WebSocket-kapcsolaton: on_done(rel_url | None, err | None).
+
+        A visszaadott útvonal aláírt kulcsot tartalmaz: naplóba vagy pillanatképbe soha nem kerül.
+        Ha a HA szerint csak WebRTC érhető el, hiba nélkül 'webrtc_only' jelzéssel tér vissza.
+        """
+        core = self._core
+        if core is None or core.ws is None or core.status != "connected":
+            self._dispatch(lambda: on_done(None, "offline"))
+            return
+
+        async def _ask():
+            st = core.states.get(entity_id) or {}
+            attrs = model.attrs_of(st)
+            feat = int(model.number(attrs.get("supported_features")) or 0)
+            stype = str(attrs.get("frontend_stream_type") or "").strip().lower()
+            if cameras.stream_mode(feat, stype) == "webrtc":
+                self._dispatch(lambda: on_done(None, "webrtc_only"))
+                return
+            if not stype and core._cam_caps_supported is not False:
+                try:
+                    caps = await core._request("camera/capabilities", timeout=min(timeout, 3.0), entity_id=entity_id)
+                    core._cam_caps_supported = True
+                    types = (caps or {}).get("frontend_stream_types") if isinstance(caps, dict) else None
+                    if isinstance(types, list) and cameras.stream_mode(feat, stype, types) == "webrtc":
+                        self._dispatch(lambda: on_done(None, "webrtc_only"))
+                        return
+                except HaError as e:
+                    if e.args and str(e.args[0]) == "unknown_command":
+                        core._cam_caps_supported = False
+                except (TimeoutError, WsError):
+                    pass
+            try:
+                res = await core._request("camera/stream", timeout=timeout, entity_id=entity_id, format="hls")
+                rel = (res or {}).get("url") if isinstance(res, dict) else None
+                if isinstance(rel, str) and rel.strip():
+                    u = rel.strip()
+                    self._dispatch(lambda u=u: on_done(u, None))
+                else:
+                    self._dispatch(lambda: on_done(None, "no_stream"))
+            except (HaError, TimeoutError, WsError) as e:
+                if isinstance(e, WsError):
+                    code = e.reason
+                elif isinstance(e, HaError) and e.args:
+                    code = cameras.sanitize_gst_err(str(e.args[0]))
+                else:
+                    code = "stream_err"
+                self._dispatch(lambda c=code: on_done(None, c))
+
+        core.post(core._spawn, _ask())
 
     def watch_history(self, on):
         """Amíg be van kapcsolva, az elmúlt nap a pillanatképben van, és ötpercenként frissül."""

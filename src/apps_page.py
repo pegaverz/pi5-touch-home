@@ -379,6 +379,7 @@ class AppsPage:
         self._query = ""
         self._filter_btns = {}
         self._soon = 0
+        self._soon_then = []
         self._live = False        # a panel kint van
         self._build()
         self._connect_monitors()
@@ -479,14 +480,17 @@ class AppsPage:
     def refresh_soon(self, ms, then=None):
         """Csukott panelnél is most épül újra, ami változott: a következő nyitás így is azonnali."""
         self.dirty = True
+        if then is not None and then not in self._soon_then:
+            self._soon_then.append(then)
         if self._soon:
             GLib.source_remove(self._soon)
 
         def fire():
             self._soon = 0
+            cbs, self._soon_then = self._soon_then, []
             self.refresh()
-            if then is not None:
-                then()
+            for cb in cbs:
+                cb()
             return False
         self._soon = GLib.timeout_add(ms, fire)
 
@@ -567,13 +571,17 @@ class AppsPage:
 
     def on_gone(self):
         self._live = False
+        for it in self._items:
+            it["stand"].settle()
 
     def _sync_running(self):
         """A futó appok jele az ablakfigyelő mostani listájából, külön folyamat nélkül."""
         wins = getattr(self.app, "_toplevel_monitor_wins", None)
         if isinstance(wins, list):
             self.app._toplevels = [(str(w.get("app_id") or ""), str(w.get("title") or "")) for w in wins]
-            self.app._android_active_pkg = (pth_android.get_runtime_state() or {}).get("package")
+            apkg, open_pkgs = pth_android.read_running_state()
+            self.app._android_active_pkg = apkg or None
+            self.app._android_open_pkgs = open_pkgs
         self.app.apply_running_states(animate=False)
 
     # ------------------------------------------------------------ az appok
@@ -627,7 +635,7 @@ class AppsPage:
             out = {"id": aid, "name": name, "type": "webapp", "url": url,
                    "desktop_id": aid, "icon_path": icon_path}
         else:
-            if any(b in aid.lower() for b in ("chromium", "chrome", "firefox")):
+            if any(b in aid.lower() for b in ("chromium", "chrome")):
                 out = {"id": aid, "name": name, "type": "browser", "desktop_id": aid}
             else:
                 out = {"id": aid, "name": name, "type": "app", "desktop_id": aid}
@@ -637,6 +645,7 @@ class AppsPage:
 
     def _app_sig_item(self, a):
         aid = a.get_id() or ""
+        cmd = a.get_commandline() or "" if hasattr(a, "get_commandline") else ""
         ic_sig = ""
         if aid.startswith("waydroid.") and aid.count(".") > 1:
             pkg = aid[len("waydroid."):].removesuffix(".desktop")
@@ -646,7 +655,17 @@ class AppsPage:
                     ic_sig = f"{ic_p}:{os.stat(ic_p).st_mtime_ns}"
                 except OSError:
                     ic_sig = ic_p
-        return (aid, app_display_name(a), ic_sig)
+        elif hasattr(a, "get_icon"):
+            icon = a.get_icon()
+            if icon is not None:
+                raw_ic = icon.to_string() if hasattr(icon, "to_string") else str(icon)
+                ic_sig = raw_ic or ""
+                if ic_sig and os.path.isabs(ic_sig):
+                    try:
+                        ic_sig = f"{ic_sig}:{os.stat(ic_sig).st_mtime_ns}"
+                    except OSError:
+                        pass
+        return (aid, app_display_name(a), cmd, ic_sig)
 
     def refresh(self):
         self.dirty = False
@@ -726,14 +745,15 @@ class AppsPage:
         btn.connect("clicked", lambda *_: self._launch(it))
         return it
 
-    def update_running_states(self, toplevels, android_active_pkg=None, demo_tokens=None):
-        if not self._live:        # nyitáskor úgyis friss lesz
+    def update_running_states(self, toplevels, android_active_pkg=None, demo_tokens=None, animate=False):
+        if not self._live:        # nyitáskor úgyis friss lesz, csukva nem fut animáció
             return
         cfg = self.m.SETTINGS
         best = pth_running_apps.best_ranks([it["tile_cfg"] for it in self._items], cfg, toplevels, android_active_pkg)
         for it in self._items:
             it["stand"].mark(pth_running_apps.is_tile_running(
-                it["tile_cfg"], cfg, toplevels, android_active_pkg=android_active_pkg, demo_tokens=demo_tokens, best=best), animate=False)
+                it["tile_cfg"], cfg, toplevels, android_active_pkg=android_active_pkg, demo_tokens=demo_tokens, best=best),
+                animate=animate)
 
     def _apply_filter(self):
         for it in self._items:

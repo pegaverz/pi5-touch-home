@@ -321,12 +321,12 @@ class AndroidCategory:
             val, sub = "Nincs Android", None
         elif lib is None:
             val, sub = "Ellenőrzés…", None
-        elif lib in ("idmap", "bindfs"):
+        elif lib == "idmap":
             val, sub = "Csatolva", "Androidból is írható (Belső tárhely › Könyvtár)"
         elif lib == "plain":
             val, sub = "Csak olvasható", "UID-leképezés nélkül csatolva: indítsd újra az Androidot"
         elif lib == "failed":
-            val, sub = "Hiba", "A kernel nem támogatja az idmap-et, és nincs bindfs"
+            val, sub = "Hiba", "A Könyvtár csatolása nem sikerült: indítsd újra az Androidot"
         else:
             val, sub = "Indításkor csatolódik", None
         self.lib_row.set_value(val)

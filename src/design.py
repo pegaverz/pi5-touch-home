@@ -124,10 +124,25 @@ SIZE = {
     # Ablakfejléc (labwc): egyetlen magasság minden állapotban (a labwc témája nem tud
     # külön magasságot a teljes méretű ablaknak), ezért az érintési minimumhoz igazodik
     "wm_bar": 44,             # fejléc magassága = gombmagasság (≥ 44 dp érintési cél)
-    "wm_btn_w": 48,           # fejlécgomb szélessége (≥ 44 dp; így álló Android-ablakon is kifér mind a 6 gomb)
+    "wm_btn_w": 48,           # fejlécgomb szélessége (≥ 44 dp; így álló Android-ablakon is kifér mind az 5 gomb)
     "wm_btn_gap": 2,          # gombok közti rés (a „lapos blokkok, kis réssel” motívum)
     "wm_pad_x": 4,            # a fejléc széle és az első / utolsó gomb között
     "wm_glyph": 22,           # vonalas ikon a gomb közepén
+}
+# Képre tett kameravezérlők közös családja (csempe és teljes képernyő: lejátszás/megállítás,
+# megnyitás, teljes képernyős gombok, betöltés és időzítő jelzése, nagy ablak fejlécgombjai).
+CAM_OVERLAY = {
+    "btn": 48,                # dp: érintési felület (≥ 48 dp), kör
+    "icon": 22,               # dp: közös ikonméret minden képre tett gombon
+    "margin": 10,             # dp: közös margó a sarkoktól
+    "gap": 8,                 # dp: szomszédos képre tett gombok köze
+    "head_btn": 48,           # dp: nagy ablak fejlécgombjainak mérete
+    "head_gap": 6,            # dp: nagy ablak fejlécgombjainak köze
+    "head_icon": 22,          # dp: nagy ablak fejlécgombjainak ikonmérete
+    "bg": "rgba(12, 13, 14, 0.78)",
+    "bg_press": "rgba(12, 13, 14, 0.94)",
+    "border": "1px solid rgba(255, 255, 255, 0.22)",
+    "fg": "#f2f4f5",
 }
 RADIUS = {
     "surface": 0,         # lap és sáv: a képernyő széléig érő felület
@@ -700,7 +715,6 @@ window.ds-bar-menu .ds-modal-panel { min-width: 300px; }
 .ds .ds-card-x { min-width: 38px; min-height: 38px; border-radius: 999px; padding: 0; border: none;
     box-shadow: none; }
 .ds .ds-card-preview { border-radius: 12px; border: 1px solid transparent; }
-.ds .ds-pair-div { min-width: 6px; border-radius: 3px; }
 .ds .ds-card-body { border-radius: 12px; padding: 0; }
 .ds .ds-card-fallback { border-radius: 12px; }
 .ds .ds-btn.is-secondary { min-height: 38px; padding: 6px 16px; border-radius: 999px;
@@ -810,6 +824,19 @@ window.ds-hp-win.ds.ds-dark { background: transparent; background-image: none; b
 .ds .ds-hp-segb.is-on label, .ds .ds-hp-btn.is-on label, .ds .ds-apps-filter-btn.is-sel label { font-weight: 700; }
 .ds .ds-hp-row { min-height: 48px; padding: 0; border-radius: 18px; }
 .ds .ds-hp-row label { font-size: 16px; font-weight: 500; }
+.ds .ds-cam-order { padding: 0 20px 0 4px; }
+.ds .ds-line.is-cam-row .ds-row { padding-right: 10px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.ds .ds-line.is-cam-row.is-first .ds-row { border-top-left-radius: 10px; border-top-right-radius: 0; }
+.ds .ds-line.is-cam-row.is-last .ds-row { border-bottom-left-radius: 10px; border-bottom-right-radius: 0; }
+.ds .ds-line.is-cam-row.is-first .ds-side { border-top-right-radius: 10px; }
+.ds .ds-line.is-cam-row.is-last .ds-side { border-bottom-right-radius: 10px; }
+.ds .ds-cam-head { min-height: 56px; padding: 4px 10px 4px 18px; }
+.ds .ds-cam-title { font-size: 20px; font-weight: 700; }
+.ds .ds-cam-dot { min-width: 9px; min-height: 9px; border-radius: 999px; }
+.ds .ds-cam-status { font-size: 14px; font-weight: 500; font-feature-settings: "tnum"; }
+.ds .ds-cam-status.is-live, .ds .ds-cam-status.is-stale { font-weight: 700; }
+.ds .ds-cam-fs-timer-lbl { font-size: 18px; font-weight: 700; font-feature-settings: "tnum"; }
+.ds .ds-cam-wait-lbl { font-size: 12px; font-weight: 600; }
 
 window.ds-toast-win,
 window.ds-toast-win.ds.ds-light,
@@ -1062,7 +1089,6 @@ COLORS = """
 {T} .ds-card-x {{ background: {fill}; color: {dim}; }}
 {T} .ds-card-x:active {{ background: {fill_press}; color: {fg}; }}
 {T} .ds-card-preview {{ background: {sheet}; }}
-{T} .ds-pair-div {{ background: {bar}; }}
 {T} .ds-card-fallback {{ background: {fill}; }}
 {T} .ds-card-body.is-ask {{ background: {sheet}; }}
 {T} progressbar.ds-ram-bar trough {{ background: {fill}; }}
@@ -1126,6 +1152,14 @@ COLORS = """
 {T} .ds-hp-btn.is-ask label {{ color: {warn_fg}; }}
 {T} .ds-hp-tile:active {{ background: alpha(currentColor, 0.10); }}
 {T} .ds-hp-num {{ color: {fg}; }}
+{T} .ds-cam-head {{ background: {sheet}; }}
+{T} .ds-cam-head-btn {{ background: transparent; color: {fg}; }}
+{T} .ds-cam-head-btn:active {{ background: {tint_press}; }}
+{T} .ds-cam-status {{ color: {dim}; }}
+{T} .ds-cam-status.is-live, {T} .ds-cam-status.is-stale {{ color: {fg}; }}
+{T} .ds-cam-dot {{ background: {danger}; }}
+{T} .ds-cam-dot.is-stale {{ background: {warn}; }}
+{T} .ds-cam-fs-timer-lbl, {T} .ds-cam-wait-lbl {{ color: #f2f4f5; }}
 {T} .ds-hp-tile.is-warn .ds-hp-num {{ color: {warn_fg}; }}
 {T} .ds-hp-tile.is-warn {{ background: {warn}; box-shadow: {warn_ring}; color: {warn_fg}; }}
 {T} .ds-hp-tile.is-warn .ds-hp-name, {T} .ds-hp-tile.is-warn .ds-hp-state {{ color: {warn_fg}; }}
@@ -1277,6 +1311,16 @@ window:not(.no-anim) .ds .ds-rail-item:active {{
 window.ds.ds-hp-win:not(.no-anim) .ds-hp-name,
 window.ds.ds-hp-win:not(.no-anim) .ds-hp-state {{
     transition: color {m["light"]}ms {eo};
+}}
+window.ds.ds-hp-win:not(.no-anim) .ds-cam-fs-bar {{
+    transition: opacity 180ms {eio};
+}}
+window.ds.ds-hp-win:not(.no-anim) .ds-cam-ov-btn {{
+    transition: background-color {m["press"]}ms {eio}, transform {m["press"]}ms {eio};
+}}
+window.ds.ds-hp-win:not(.no-anim) .ds-cam-ov-btn:active,
+window.ds.ds-hp-win:not(.no-anim) .ds-cam-ov-btn.is-pressed {{
+    transform: scale(0.94);
 }}
 window:not(.no-anim) .ds switch.ds-switch,
 window:not(.no-anim) .ds switch.ds-switch slider {{
@@ -1475,9 +1519,28 @@ CLIMATE_BUTTON = """
 """
 
 
+def _cam_overlay_css():
+    """A képre tett kameravezérlők és a nagy ablak fejlécgombjainak egységes CSS-e `CAM_OVERLAY`-ból."""
+    c = CAM_OVERLAY
+    return (
+        f".ds .ds-cam-ov-btn {{ min-width: {c['btn']}px; min-height: {c['btn']}px; padding: 0; border-radius: 999px; "
+        f"background: {c['bg']}; border: {c['border']}; color: {c['fg']}; }}\n"
+        f".ds .ds-cam-ov-btn:active, .ds .ds-cam-ov-btn.is-pressed {{ background: {c['bg_press']}; }}\n"
+        f".ds .ds-cam-open {{ margin: {c['margin']}px; }}\n"
+        f".ds .ds-cam-fs-bar {{ margin: {c['margin']}px; }}\n"
+        f".ds .ds-cam-ov-pill {{ margin: {c['margin']}px; border-radius: 999px; "
+        f"background: {c['bg']}; border: {c['border']}; color: {c['fg']}; }}\n"
+        f".ds .ds-cam-fs-timer {{ padding: 8px 14px; }}\n"
+        f".ds .ds-cam-wait {{ padding: 5px 12px; }}\n"
+        f".ds .ds-cam-head-btn {{ min-width: {c['head_btn']}px; min-height: {c['head_btn']}px; "
+        f"padding: 0; border-radius: 999px; }}\n"
+    )
+
+
 def build_css(ui_scale):
     """A teljes dizájnrendszer-CSS mindkét témára (téma = osztály a gyökéren, csere újratöltés nélkül)."""
-    out = [scale_css(STATIC, dp_factor(ui_scale)), build_motion_css()]
+    f = dp_factor(ui_scale)
+    out = [scale_css(STATIC + "\n" + _cam_overlay_css(), f), build_motion_css()]
     mark = dict(danger_icon=_danger_icon(dp(18, ui_scale)), danger_px=dp(14, ui_scale), danger_text=dp(40, ui_scale))
     for name in ("light", "dark"):
         p = palette(name)
@@ -1796,19 +1859,17 @@ def build_waybar_css(ui_scale, theme_name="dark", icon_dir="icons", nav_align="l
 # ---------------------------------------------------------------- ablakfejléc (labwc téma)
 # A labwc 0.20 fejlécében hét elem lehet (icon, menu, iconify, max, close, shade, desk), egy
 # közös gombkészlettel minden ablakra. A kiosztás (rc.xml <layout>):
-#   icon : shade, desk, max, iconify, menu, close
-# shade = Teljes képernyő, desk = Félképernyő (bal ↔ jobb), max = Teljes méret,
-# iconify = Kicsinyítés, menu = szándékosan üres, nem reagáló rés a Bezárás előtt (a
-# véletlen bezárás ellen), close = Bezárás a jobb szélen. A gombok funkcióit az rc.xml
-# egérkötései adják (Shade → ToggleFullscreen, AllDesktops → félképernyő, WindowMenu → semmi).
+#   icon : shade, max, iconify, menu, close
+# shade = Teljes képernyő, max = Teljes méret, iconify = Kicsinyítés, menu = szándékosan üres,
+# nem reagáló rés a Bezárás előtt (a véletlen bezárás ellen), close = Bezárás a jobb szélen.
+# A gombok funkcióit az rc.xml egérkötései adják (Shade → ToggleFullscreen, WindowMenu → semmi).
 WM_THEME_NAME = "pi5-touch-home"
-WM_LAYOUT = "icon:shade,desk,max,iconify,menu,close"
+WM_LAYOUT = "icon:shade,max,iconify,menu,close"
+SNAP_FILL = "4d"         # a szélre húzás kijelölésének átlátszósága (30%)
 WM_BUTTONS = (
     # (labwc gombnév, forrás ikon) – a *_toggled változat a gomb másik állapota
     ("shade", "win_fullscreen"),
     ("shade_toggled", "win_fullscreen"),
-    ("desk", "win_half"),
-    ("desk_toggled", "win_half"),
     ("max", "win_max"),
     ("max_toggled", "win_restore"),
     ("iconify", "win_min"),
@@ -1900,6 +1961,12 @@ def build_labwc_themerc(ui_scale, theme_name="dark"):
         ("window.inactive.label.text.color", pal["dim"]),
         ("window.active.button.unpressed.image.color", pal["fg"]),
         ("window.inactive.button.unpressed.image.color", pal["dim"]),
+        # Szélre húzáskor a leendő hely kijelölése; a kettős keret sötét és világos háttéren is látszik
+        ("snapping.overlay.edge.bg.enabled", "yes"),
+        ("snapping.overlay.edge.bg.color", pal["on"] + SNAP_FILL),
+        ("snapping.overlay.edge.border.enabled", "yes"),
+        ("snapping.overlay.edge.border.width", dp(2, ui_scale)),
+        ("snapping.overlay.edge.border.color", f'{pal["on"]},{pal["on_fg"]}'),
         # Ablakmenü (az app ikonjára koppintva): érintésre méretezett sorok
         ("menu.width.min", dp(240, ui_scale)),
         ("menu.width.max", dp(360, ui_scale)),

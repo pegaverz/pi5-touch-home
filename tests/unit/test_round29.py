@@ -58,7 +58,8 @@ class PanelClosesKeyboardTest(unittest.TestCase):
             g.on_osk_closed(by_focus_loss=False, overlay_open=True)
             self.assertFalse(g.decide_open(now=14.0, is_android=android)[0])
             g.on_touch_down()
-            self.assertEqual(g.on_tap(now=16.0), "reveal_suppressed")
+            self.assertEqual(g.on_tap(now=16.0), "pending_suppressed")
+            self.assertEqual(g.resolve_pending_reveal(has_field=True, now=16.3), "reveal_suppressed")
 
     def test_field_tap_opens_without_a_returning_focus_too(self):
         g = self._gate()
@@ -278,7 +279,8 @@ class OpenTest(LiveCase):
     def setUp(self):
         super().setUp()
         self.why = None
-        self.live._refusal = lambda opening=False: self.why
+        self.live._refusal = lambda opening=False, one=False: self.why
+        self.live.app.nav._current_windows.return_value = []
         self.live.app.current_ds_theme.return_value = "dark"
         self.live._report = mock.Mock()
         self.win = {"identifier": "ablak", "app_id": "chromium", "minimized": True}
@@ -379,7 +381,6 @@ class HomeWhileOpeningTest(unittest.TestCase):
             setattr(ctl, name, mock.Mock())
         ctl._current_windows = lambda: []
         ctl._detect_foreground_app = lambda wins: None
-        ctl._active_pair_for_fg = lambda fg, wins=None: (None, "")
         with mock.patch.dict(os.environ):
             os.environ.pop("PTH_TEST", None)
             ctl.go_home(reason="dbus")

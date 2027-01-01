@@ -4,11 +4,9 @@
 
 APP: demo, chromium, webapp, fajlok, szamologep. LÉPÉS: size (a fejléc gombja), toggle (ugyanaz gomb nélkül: a saját fejlécű
 appokhoz), triple (háromszor gyorsan), home, min, reopen, close, homemid és closemid (mozgás közepén), up és upback (ujjal
-alulról), other (egy másik ablak mögé), stuck (az app nem rajzolja át magát), raise, apps (Appváltó). Osztott nézet: split, split3 (háromszor
-gyorsan), r30, r50, r70, swap (az osztó duplakoppintása), unsplit, closepair (az aktív bezárása), diepair (a másik magától
-tűnik el), minpair, reopenpair, halfleft, halfright, splithome, splitclose, splitdie, splitback és splitapps
-(mozgás közepén). Teljes képernyő: full, unfull,
-fullhome. Előtte `other` vagy `with:APP` nyitja a párt. Minden lépésről egy lap készül a
+alulról), other (egy másik ablak mögé), stuck (az app nem rajzolja át magát), raise, apps (Appváltó). Félre: halfleft,
+halfright, halfhome és halfapps (mozgás közepén), beside (a másik ablak jobbra: utána a min, reopen és close csak az egyiket
+viszi). Teljes képernyő: full, unfull, fullhome. Előtte `other` vagy `with:APP` nyitja a másik ablakot. Minden lépésről egy lap készül a
 képkockákkal, és kiírja az első változás idejét; a `meres` lépés felvétel nélkül mér: 12 váltás, késő kockák, nyugalmi terhelés.
 A képeken az élő WiFi- és eszköznevek is látszanak: tárolóba nem kerülhetnek."""
 import argparse
@@ -72,7 +70,7 @@ class Motion:
         bar = self.p.m["bar"]
         if self.p.win(self.ident)["maximized"]:
             return self.p.slot_x(stage.W, 3), bar / 2
-        x, y, w, _h = self.st.launcher(f"list(app.live_home._places['{self.ident}'].rect)")
+        x, y, w, _h = self.st.launcher(f"(lambda p: list(p.rect) if p else [0, 0, {stage.W // 2}, 0])(app.live_home._places.get('{self.ident}'))")
         return self.p.slot_x(x + w, 3), y + bar / 2
 
     def nav(self, call):
@@ -144,7 +142,7 @@ app.live_home.open(w, '', show) or show()""")
         self.p.T.activate_window(self.p.win(self.ident))
         time.sleep(0.5)
 
-    # ---- osztott nézet és teljes képernyő
+    # ---- félre és teljes képernyő
     def with_(self, app):
         if app == "demo":
             self.demo("w2", "pth-demo2", "Másik")
@@ -155,66 +153,15 @@ app.live_home.open(w, '', show) or show()""")
     def say(self, line):
         self.st.sh("sh", os.path.join(self.st.src, "window-size.sh"), *line.split())
 
-    def _slot(self, slot):
-        w = self.p.win()
-        right = stage.W if w["maximized"] or not self._pair() or self._pair()["active_side"] == "right" else self._div()[0]
-        return self.p.slot_x(right, slot), self.p.m["bar"] / 2
-
-    def _pair(self):
-        got = self.st.launcher("__import__('window_pairs').load_pairs()")
-        return got[0] if got else None
-
-    def _div(self):
-        return self.st.launcher(f"app.live_home.scenes._layout({self._pair()['ratio']})['div']")
-
-    def split(self):
-        x, y = self._slot(4)
-        self.p.ptr.click(x, y) if self.app in ("demo", "chromium", "webapp") and self.p.win()["maximized"] else self.say("split")
-
-    def split3(self):
-        x, y = self._slot(4)
-        for _ in range(3):
-            self.p.ptr.click(x, y)
-            time.sleep(0.09)
-
-    def _ratio(self, r):
-        x, _y, w, h = self._div()
-        self.p.ptr.move(x + w / 2, h / 3)
-        time.sleep(0.05)
-        self.p.ptr.button(1)
-        for i in range(1, 9):
-            self.p.ptr.move(x + w / 2 + (r * stage.W - x - w / 2) * i / 8, h / 3)
-        self.p.ptr.button(0)
-
-    def r30(self):
-        self._ratio(0.3)
-
-    def r50(self):
-        self._ratio(0.5)
-
-    def r70(self):
-        self._ratio(0.7)
-
-    def swap(self):
-        x, _y, w, h = self._div()
-        for _ in range(2):
-            self.p.ptr.click(x + w / 2, h / 3)
-            time.sleep(0.06)
-
-    def unsplit(self):
-        self.say("size")
-
-    def closepair(self):
-        self.close()
-
-    def diepair(self):
-        self.st.procs["w2"].kill()
-
-    def minpair(self):
-        self.min()
-
-    def reopenpair(self):
-        self.nav(f"restore_pair_with_cover('{self._pair()['id']}', source='home')")
+    def beside(self):
+        """A másik ablak jobbra, ez marad elöl, balra."""
+        other = next(w for w in self.p.wins() if w["identifier"] != self.ident)
+        self.p.T.activate_window(other)
+        time.sleep(0.5)
+        self.p.key("r")
+        self.raise_()
+        self.p.key("l")
+        time.sleep(0.8)
 
     def halfleft(self):
         self.say("half left")
@@ -222,31 +169,16 @@ app.live_home.open(w, '', show) or show()""")
     def halfright(self):
         self.say("half right")
 
-    def splithome(self):
-        self.split()
+    def halfhome(self):
+        self.halfleft()
         time.sleep(0.12)
         self.home()
-
-    def splitclose(self):
-        self.split()
-        time.sleep(0.12)
-        self.close()
-
-    def splitdie(self):
-        self.split()
-        time.sleep(0.12)
-        self.diepair()
-
-    def splitback(self):
-        self.split()
-        time.sleep(0.12)
-        self.st.launcher("app.go_back()")
 
     def apps(self):
         self.st.launcher("app._toggle_app_switcher()")
 
-    def splitapps(self):
-        self.split()
+    def halfapps(self):
+        self.halfleft()
         time.sleep(0.12)
         self.apps()
 
@@ -321,21 +253,21 @@ app.live_home.open(w, '', show) or show()""")
         time.sleep(1.5)
         idle, seen = self._idle(), len(self.st.events("live_home"))
         for _ in range(12):
-            (self.split if self._pair() else self.toggle if self.app in ("fajlok", "szamologep") else self.size)()
+            (self.toggle if self.app in ("fajlok", "szamologep") else self.size)()
             time.sleep(0.8)
         got = [json.loads(r)["d"] for r in self.st.events("live_home")[seen:]]
-        got = [d for d in got if str(d.get("act")).startswith(("move", "split"))]
+        got = [d for d in got if str(d.get("act")).startswith("move")]
         print(f"mérés: {len(got)} váltás, első kocka {statistics.median(d['ms'] for d in got if d['ms'])} ms, "
               f"késő kocka váltásonként {[d['late'] for d in got]}, nyugalom {idle:.1f} % -> {self._idle():.1f} %")
 
-    PAIR = ("split", "swap", "ratio 0.7", "ratio 0.5", "size")
+    ROUND = ("half left", "size", "size", "half right", "size")
 
-    def parmeres(self, rounds=4, wait=1.1):
-        """Felvétel nélkül: osztott nézet be, csere, arányok, ki, teljes képernyő oda-vissza."""
+    def felmeres(self, rounds=4, wait=1.1):
+        """Felvétel nélkül: félre, vissza, teljes képernyő oda-vissza."""
         time.sleep(1.5)
         idle, seen = self._idle(), len(self.st.events("live_home"))
         for _ in range(rounds):
-            for line in (*self.PAIR, "full", "unfull"):
+            for line in ("half left", "full", "unfull", *self.ROUND, "full", "unfull"):
                 self.say(line)
                 time.sleep(wait)
         got = {}
@@ -355,7 +287,7 @@ app.live_home.open(w, '', show) or show()""")
     def szivargas(self):
         """200 váltás: memória (MB), szálak, nyitott fájlok 40 váltásonként."""
         for i in range(40):
-            for line in self.PAIR:
+            for line in self.ROUND:
                 self.say(line)
                 time.sleep(0.85)
             if i % 8 == 7 or i == 0:
@@ -386,7 +318,7 @@ def main():
             for step in a.steps:
                 if step.startswith("with:"):
                     m.with_(step[5:])
-                elif step in ("other", "raise", "meres", "parmeres", "szivargas"):
+                elif step in ("other", "beside", "raise", "meres", "felmeres", "szivargas"):
                     getattr(m, "raise_" if step == "raise" else step)()
                 else:
                     m.record(step)

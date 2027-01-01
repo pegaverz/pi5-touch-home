@@ -579,11 +579,6 @@ class TestOskClose(unittest.TestCase):
             self.s.handle_client()
         self.assertEqual(self.s.im_ids, {33})
 
-    def test_shadow_framed_window_counts_as_shrunk(self):
-        self.assertTrue(osk_proxy.still_shrunk((1313, 301), (1281, 665)))
-        self.assertFalse(osk_proxy.still_shrunk((626, 618), (1281, 665)))
-        self.assertFalse(osk_proxy.still_shrunk((1281, 665), (1281, 665)))
-
 
 if __name__ == "__main__":
     unittest.main()

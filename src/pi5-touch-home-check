@@ -72,16 +72,36 @@ if [ ! -f "$PKG_LIST" ]; then
 else
     INSTALLED="$(dpkg-query -W -f='${Package} ${Status}\n' 2>/dev/null | awk '/install ok installed/{print $1}')"
     MISSING_PKGS=""
+    OPT_MISSING_PKGS=""
     while read -r p; do
         [ -n "$p" ] || continue
         if ! grep -qxF -- "$p" <<< "$INSTALLED"; then
             MISSING_PKGS="$MISSING_PKGS $p"
         fi
-    done < <(awk '{sub(/#.*/, ""); if ($1 != "") print $1}' "$PKG_LIST")
+    done < <(awk '/#[[:space:]]*optional/{next} {sub(/#.*/, ""); if ($1 != "") print $1}' "$PKG_LIST")
+    while read -r p; do
+        [ -n "$p" ] || continue
+        if ! grep -qxF -- "$p" <<< "$INSTALLED"; then
+            OPT_MISSING_PKGS="$OPT_MISSING_PKGS $p"
+        fi
+    done < <(awk '/#[[:space:]]*optional/{sub(/#.*/, ""); if ($1 != "") print $1}' "$PKG_LIST")
     if [ -z "$MISSING_PKGS" ]; then
-        ok "A packages.txt minden csomagja telepítve van"
+        ok "A packages.txt minden kötelező csomagja telepítve van"
     else
         err "Hiányzó apt csomagok:$MISSING_PKGS"
+    fi
+    if [ -n "$OPT_MISSING_PKGS" ]; then
+        warn "Hiányzó opcionális csomagok (a következő online frissítés pótolja):$OPT_MISSING_PKGS"
+    fi
+fi
+# A kivezetett csomag fent maradása nem hiba, csak tájékoztatás
+RETIRE_PY="$APP/retire_packages.py"
+if [ "$BRIEF" = 0 ] && [ -f "$RETIRE_PY" ]; then
+    RETIRED_LEFT="$(python3 "$RETIRE_PY" status 2>/dev/null || true)"
+    if [ -z "$RETIRED_LEFT" ]; then
+        ok "Nincs fent kivezetett csomag (packages-retired.txt)"
+    else
+        while read -r line; do info "Kivezetett csomag még fent: $line"; done <<< "$RETIRED_LEFT"
     fi
 fi
 if command -v chromium >/dev/null 2>&1; then
@@ -118,7 +138,6 @@ REQ_FILES=(
     "$APP/app_exit.py"
     "$APP/ask_layer.py"
     "$APP/window_thumbs.py"
-    "$APP/window_pairs.py"
     "$APP/apps_swipe.py"
     "$APP/idle_watch.py"
     "$APP/photo_frame.py"
@@ -152,6 +171,7 @@ REQ_FILES=(
     "$APP/nav_mode.py"
     "$APP/bar_link.py"
     "$APP/bar_dock.py"
+    "$APP/bar_dock_anim.py"
     "$APP/bar_status.py"
     "$APP/bar.py"
     "$APP/bar-run.sh"
@@ -166,7 +186,6 @@ REQ_FILES=(
     "$APP/small_window.py"
     "$APP/window_motion.py"
     "$APP/window-size.sh"
-    "$APP/splitter.py"
     "$APP/app_switcher.py"
     "$APP/audio.py"
     "$APP/volume_popover.py"
@@ -240,7 +259,6 @@ REQ_FILES=(
     "$APP/icons/nav_quick.svg"
     "$APP/icons/net_cable.svg"
     "$APP/icons/win_fullscreen.svg"
-    "$APP/icons/win_half.svg"
     "$APP/icons/win_max.svg"
     "$APP/icons/win_restore.svg"
     "$APP/icons/win_min.svg"
@@ -255,6 +273,7 @@ REQ_FILES=(
     "$APP/icons/media_prev.svg"
     "$APP/icons/media_play.svg"
     "$APP/icons/media_pause.svg"
+    "$APP/icons/media_stop.svg"
     "$APP/icons/media_next.svg"
     "$APP/display_brightness.py"
     "$APP/mpris.py"
@@ -277,8 +296,12 @@ REQ_FILES=(
     "$APP/home_detail.py"
     "$APP/home_arrange.py"
     "$APP/ha_temps.py"
+    "$APP/ha_cameras.py"
+    "$APP/ha_camera_feed.py"
+    "$APP/ha_camera_video.py"
     "$APP/ha_weather.py"
     "$APP/home_temps.py"
+    "$APP/home_cameras.py"
     "$APP/home_light.py"
     "$APP/home_color.py"
     "$APP/countdown.py"
@@ -325,6 +348,8 @@ REQ_FILES=(
     "$APP/waydroid-bin/ip6tables-legacy"
     "$APP/pi5-touch-home-root"
     "$APP/library_mount.py"
+    "$APP/retire_packages.py"
+    "$APP/packages-retired.txt"
     "$APP/PLATFORM"
     "$APP/VERSION"
     "$APP/labwc/rc.xml"

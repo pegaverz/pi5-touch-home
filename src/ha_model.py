@@ -137,13 +137,14 @@ class Tile:
 
 
 class Layout:
-    def __init__(self, tiles, rooms, by_entity, room_sensors, groups=None, ents=None):
+    def __init__(self, tiles, rooms, by_entity, room_sensors, groups=None, ents=None, room_icons=None):
         self.tiles = tiles                  # kulcs → Tile, megjelenítési sorrendben
         self.rooms = rooms                  # [(szoba-azonosító, név)], a HA sorrendjében
         self.by_entity = by_entity          # entity_id → csempekulcsok (az élő frissítéshez)
         self.room_sensors = room_sensors    # szoba-azonosító → a HA-ban megadott hőmérő
         self.groups = groups or {}          # csoport entity_id-ja → végső tagjai (Entity)
         self.ents = ents or {}              # entity_id → Entity, minden figyelt entitás
+        self.room_icons = dict(room_icons or {})  # szoba-azonosító → a HA-ban beállított ikon (pl. mdi:sofa)
         self.home = {e.id: t for t in tiles.values() for e in (t.main, *t.extras)}
 
     def visible(self):
@@ -380,6 +381,7 @@ def build(areas, devices, entities, states, prefs, classes=None):
         ents[eid] = Entity(eid, st, reg, dev, rank.get(eid, len(rank)))
     order = sorted(ents.values(), key=lambda e: (e.order, e.id))
     rooms = [(a["area_id"], str(a.get("name") or a["area_id"])) for a in areas if a.get("area_id")]
+    room_icons = {a["area_id"]: str(a.get("icon") or "") for a in areas if a.get("area_id")}
     names = dict(rooms)
 
     def area_of(e):
@@ -432,7 +434,7 @@ def build(areas, devices, entities, states, prefs, classes=None):
                 by_entity.setdefault(eid, []).append(t.key)
     sensors = {a["area_id"]: a["temperature_entity_id"] for a in areas
                if a.get("area_id") and a.get("temperature_entity_id")}
-    return Layout({t.key: t for t in tiles}, rooms, by_entity, sensors, groups, ents)
+    return Layout({t.key: t for t in tiles}, rooms, by_entity, sensors, groups, ents, room_icons=room_icons)
 
 
 def _member_name(group, e, own, room):

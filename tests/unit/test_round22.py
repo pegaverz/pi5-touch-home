@@ -12,7 +12,6 @@ from unittest import mock
 import _helpers
 
 import design
-import osk_proxy
 import render_gl
 
 SMOKE = os.path.join(_helpers.REPO, "tests", "live_smoke.py")
@@ -27,8 +26,8 @@ class TestSwitcherCardsAreFreed(unittest.TestCase):
         with open(os.path.join(_helpers.SRC, "app_switcher.py"), encoding="utf-8") as f:
             tree = ast.parse(f.read())
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "AppSwitcher")
-        builders = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in ("_build_card", "_build_pair_card")]
-        self.assertEqual(len(builders), 2)
+        builders = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_build_card"]
+        self.assertEqual(len(builders), 1)
         for fn in builders:
             handlers = [n for n in ast.walk(fn) if n is not fn and isinstance(n, (ast.Lambda, ast.FunctionDef))]
             self.assertGreater(len(handlers), 4)
@@ -52,13 +51,6 @@ class TestSwitcherCardsAreFreed(unittest.TestCase):
         self.assertTrue(users[0].strip().endswith(".ds-splash-center > :first-child"), users[0])
 
         self.assertIn(".ds-exit-card.is-exiting label { opacity: 0; }", css)
-
-
-class TestWindowReturnsAfterKeyboard(unittest.TestCase):
-    def test_wide_shadow_of_gnome_apps_is_not_a_user_resize(self):
-        """A Szövegszerkesztő mért mérete árnyékkal 1402x426: a billentyűzet után vissza kell nőnie."""
-        self.assertTrue(osk_proxy.still_shrunk((1402, 426), (1280, 664)))
-        self.assertFalse(osk_proxy.still_shrunk((762, 740), (1280, 664)), "az osztott ablakhoz nem nyúl")
 
 
 class TestBigBlocks(unittest.TestCase):

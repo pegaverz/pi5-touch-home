@@ -46,6 +46,7 @@ import os
 import signal
 import re
 import select
+import selectors
 import socket
 import ssl
 import stat
@@ -1294,13 +1295,65 @@ def make_handler(cfg, player):
 
 
 class SpeakerHTTPServer(ThreadingHTTPServer):
-    """Csak helyi hálózati kliens, legfeljebb MAX_CLIENTS egyidejű kérés (a többit lezárja)."""
+    """Csak helyi hálózati kliens, legfeljebb MAX_CLIENTS egyidejű kérés (a többit lezárja).
+
+    A serve_forever() eseményre vár (timeout=None, 0 ébr/mp nyugalomban), a leállítást
+    külön ébresztő socketpair jelzi azonnal.
+    """
     daemon_threads = True
     request_queue_size = MAX_CLIENTS
 
     def __init__(self, addr, handler, max_clients=MAX_CLIENTS):
         super().__init__(addr, handler)
         self._slots = threading.BoundedSemaphore(max_clients)
+        self._wake_r, self._wake_w = socket.socketpair()
+        self._wake_r.setblocking(False)
+        self._wake_w.setblocking(False)
+        self._stop_req = threading.Event()
+        self._stopped = threading.Event()
+        self._stopped.set()
+
+    def serve_forever(self, poll_interval=None):
+        _ = poll_interval
+        self._stop_req.clear()
+        self._stopped.clear()
+        try:
+            with selectors.DefaultSelector() as sel:
+                sel.register(self, selectors.EVENT_READ)
+                sel.register(self._wake_r, selectors.EVENT_READ)
+                while not self._stop_req.is_set():
+                    ready = sel.select(timeout=None)
+                    for key, _mask in ready:
+                        if key.fileobj is self._wake_r:
+                            try:
+                                self._wake_r.recv(64)
+                            except OSError:
+                                pass
+                        elif not self._stop_req.is_set():
+                            self._handle_request_noblock()
+        finally:
+            self._stopped.set()
+
+    def request_shutdown(self):
+        """Nem blokkoló leállítási jelzés (signal handlerből is biztonságosan hívható)."""
+        self._stop_req.set()
+        try:
+            self._wake_w.send(b"x")
+        except OSError:
+            pass
+
+    def shutdown(self):
+        self.request_shutdown()
+        self._stopped.wait()
+
+    def server_close(self):
+        self.request_shutdown()
+        for s in (self._wake_r, self._wake_w):
+            try:
+                s.close()
+            except OSError:
+                pass
+        super().server_close()
 
     def verify_request(self, request, client_address):
         if client_allowed(client_address[0]):
@@ -1351,10 +1404,9 @@ def main():
              cfg["volume"], cfg["duck_mode"], cfg["duck_level"])
     if not cfg["token"]:
         log.warning("A hangszóró API Bearer token nélkül fut – megbízhatatlan helyi hálózaton állíts be tokent!")
-    # A serve_forever() a fő szálon fut, ezért a shutdown()-t külön szálról kérjük;
+    # A serve_forever() eseményre vár, a SIGTERM az ébresztő csatornán azonnal kilépteti;
     # utána a Player megvárja, hogy a lehalkítás/megállítás visszaálljon.
-    signal.signal(signal.SIGTERM,
-                  lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
+    signal.signal(signal.SIGTERM, lambda *_: server.request_shutdown())
     try:
         server.serve_forever()
     finally:

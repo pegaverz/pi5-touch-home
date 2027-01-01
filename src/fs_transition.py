@@ -340,31 +340,36 @@ if Gtk is not None:
             self.set_can_focus(False)
 
         def do_snapshot(self, snapshot):
-            st = self._owner._current_bar_state(self.get_width(), self.get_height())
-            if st is None:
-                return
-            mw = float(st["mon_w"])
-            bh = float(st["bar_h"])
-            dh = float(st["dock_h"])
-            hdr_y = float(st["hdr_y"])
-            dock_y = float(st["dock_y"])
-            hdr_tex = st["hdr_tex"]
-            dock_tex = st["dock_tex"]
-            bar_hex = st["bar_hex"]
-            hdr_hex = st["hdr_hex"]
+            try:
+                st = self._owner._current_bar_state(self.get_width(), self.get_height())
+                if st is None:
+                    return
+                mw = float(st["mon_w"])
+                bh = float(st["bar_h"])
+                dh = float(st["dock_h"])
+                hdr_y = float(st["hdr_y"])
+                dock_y = float(st["dock_y"])
+                hdr_tex = st["hdr_tex"]
+                dock_tex = st["dock_tex"]
+                bar_hex = st["bar_hex"]
+                hdr_hex = st["hdr_hex"]
 
-            if bh > 0.0:
-                hr = Graphene.Rect().init(0.0, hdr_y, mw, bh)
-                if hdr_tex is not None:
-                    snapshot.append_texture(hdr_tex, hr)
-                else:
-                    snapshot.append_color(_hex_to_rgba(hdr_hex, 1.0), hr)
-            if dh > 0.0:
-                dr = Graphene.Rect().init(0.0, dock_y, mw, dh)
-                if dock_tex is not None:
-                    snapshot.append_texture(dock_tex, dr)
-                else:
-                    snapshot.append_color(_hex_to_rgba(bar_hex, 1.0), dr)
+                if bh > 0.0:
+                    hr = Graphene.Rect().init(0.0, hdr_y, mw, bh)
+                    if hdr_tex is not None:
+                        snapshot.append_texture(hdr_tex, hr)
+                    else:
+                        snapshot.append_color(_hex_to_rgba(hdr_hex, 1.0), hr)
+                if dh > 0.0:
+                    dr = Graphene.Rect().init(0.0, dock_y, mw, dh)
+                    if dock_tex is not None:
+                        snapshot.append_texture(dock_tex, dr)
+                    else:
+                        snapshot.append_color(_hex_to_rgba(bar_hex, 1.0), dr)
+            except Exception as e:  # noqa: BLE001  # animációs hiba ne omlassza össze a felületet
+                pth_event_log.log_event("android", "bg_error", "fs_transition", ok=False, err=f"{type(e).__name__}: {e}")
+                if GLib is not None:
+                    GLib.idle_add(self._owner.cancel)
 else:
     _BarSlideCanvas = None
 
@@ -660,6 +665,12 @@ class FullscreenTransition:
 
     def set_dock(self, width, height, stride, data):
         """A takart alsó sáv friss képe a sávtól (bar.py): visszacsúszáskor a mostani idő látszik rajta."""
+        if (not isinstance(width, int) or not isinstance(height, int) or not isinstance(stride, int)
+                or width <= 0 or height <= 0 or stride < width * 3
+                or not data or len(data) < (height - 1) * stride + width * 3):
+            pth_event_log.log_event("android", "bg_error", "fs_transition", ok=False,
+                                    err=f"érvénytelen dokk-kép: {width}x{height} stride={stride} len={len(data) if data else 0}")
+            return
         key = self._refresh_metrics()
         if key != self._cache_key:              # a fejléc képe még a régi színekkel készült
             self._cache_key, self._cached_hdr_tex = key, None
@@ -755,6 +766,15 @@ class FullscreenTransition:
         self._tick_id = self.canvas.add_tick_callback(self._on_tick)
 
     def _on_tick(self, _widget, _frame_clock):
+        try:
+            return self._on_tick_inner()
+        except Exception as e:  # noqa: BLE001  # animációs hiba ne hagyjon beragadt takarást
+            pth_event_log.log_event("android", "bg_error", "fs_transition", ok=False, err=f"{type(e).__name__}: {e}")
+            self._tick_id = 0
+            self.cancel()
+            return False
+
+    def _on_tick_inner(self):
         if self.state == "covering":
             self._frames_seen += 1
             self.canvas.queue_draw()

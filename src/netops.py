@@ -97,17 +97,25 @@ def wifi_device(out):
     return any(t == "wifi" and s != "unavailable" for t, s in rows), ("ethernet", "connected") in rows
 
 
-def radio_state(connected, powered, expected=True):
-    """A felső sor WiFi- vagy Bluetooth-gombja: ok | off (ki van kapcsolva) | lost (kapcsolatnak kellene lennie, de
-    nincs). `powered`: None, amíg nem tudjuk; `expected`: kell-e a kapcsolat (nincs kábel, van megjegyzett eszköz)."""
-    if connected or powered is None or (powered and not expected):
+def radio_state(connected, powered, expected=True, connecting=False):
+    """A felső sor WiFi- vagy Bluetooth-gombja: ok | connecting | off (ki van kapcsolva) | lost (kapcsolatnak kellene
+    lennie, de nincs). `powered`: None, amíg nem tudjuk; `expected`: kell-e a kapcsolat (nincs kábel, van megjegyzett eszköz)."""
+    if connected:
+        return "ok"
+    if connecting and powered is not False:
+        return "connecting"
+    if powered is None or (powered and not expected):
         return "ok"
     return "lost" if powered else "off"
 
 
-def wifi_summary(ssid, signal):
+def wifi_summary(ssid, signal, connecting=False):
     """Egysoros magyar WiFi-összefoglaló (kezdőlap és Beállítások bal sáv)."""
-    return f"{ssid} {int(signal or 0)}%" if ssid else "Nincs kapcsolat"
+    if ssid:
+        return f"{ssid} {int(signal or 0)}%"
+    if connecting:
+        return "Kapcsolódás…"
+    return "Nincs kapcsolat"
 
 
 def wifi_scan(run, rescan=True):

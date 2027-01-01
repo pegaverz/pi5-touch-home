@@ -6,6 +6,7 @@ közben csak a sáv helyezi át őket (`queue_allocate`), a widgetek és az apps
 
 A GTK nélküli rész (állapot → kinézet, helyszámítás, `Tween`, `CpuLoad`) egységteszttel fedett: tests/unit/test_topbar.py.
 """
+import os
 import time
 from collections import deque, namedtuple
 
@@ -73,6 +74,8 @@ def wifi_look(ssid, signal, state):
     if ssid:
         icon = {0: "wifi_0", 1: "wifi_1", 2: "wifi_2", 3: "wifi_3"}.get(pth_netops.signal_bars(signal), "halozat")
         return Look(icon, "on", one_line(ssid), "", f"WiFi, csatlakozva: {one_line(ssid)}")
+    if state == "connecting":
+        return Look("wifi_0", "grey", "Kapcsolódás…", "", "WiFi, kapcsolódás")
     if state == "lost":
         return Look("wifi_off", "warn", "Nincs kapcsolat", "", "WiFi, nincs kapcsolat")
     return Look("wifi_off", "none", say="WiFi, kikapcsolva" if state == "off" else "WiFi, nincs csatlakozva")
@@ -174,14 +177,59 @@ class Tween:
 
 
 # ------------------------------------------------------------------ processzor
+def _parse_cpu_line(raw):
+    try:
+        line = raw.split(b"\n", 1)[0]
+        v = [int(x) for x in line.split()[1:9]]       # a vendégidő (9., 10.) a user-ben már benne van
+        return v[3] + v[4], sum(v)
+    except (ValueError, IndexError):
+        return None
+
+
 def cpu_times(path="/proc/stat"):
     """(tétlen, összes) órajel az összes magon, vagy None."""
     try:
         with open(path, "rb") as f:
-            v = [int(x) for x in f.readline().split()[1:9]]       # a vendégidő (9., 10.) a user-ben már benne van
-        return v[3] + v[4], sum(v)
-    except (OSError, ValueError, IndexError):
+            return _parse_cpu_line(f.read(160))
+    except OSError:
         return None
+
+
+class ProcStatReader:
+    """Egyetlen nyitott fájlleíróval olvassa a /proc/stat első sorát (open/close és alfolyamat nélkül)."""
+
+    def __init__(self, path="/proc/stat"):
+        self.path = path
+        self._fd = -1
+        try:
+            self._fd = os.open(path, os.O_RDONLY)
+        except OSError:
+            self._fd = -1
+
+    def __call__(self):
+        if self._fd < 0:
+            try:
+                self._fd = os.open(self.path, os.O_RDONLY)
+            except OSError:
+                return None
+        try:
+            if hasattr(os, "pread"):
+                raw = os.pread(self._fd, 160, 0)
+            else:
+                os.lseek(self._fd, 0, os.SEEK_SET)
+                raw = os.read(self._fd, 160)
+            return _parse_cpu_line(raw)
+        except OSError:
+            self.close()
+            return None
+
+    def close(self):
+        fd, self._fd = self._fd, -1
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def boot_clock():
@@ -192,23 +240,38 @@ def boot_clock():
 class CpuLoad:
     """Az elmúlt `CPU_N` másodperc terhelése (0–100), a legfrissebb a végén; None: arról a másodpercről nincs mérés."""
 
-    def __init__(self, read=cpu_times, clock=boot_clock):
-        self.read, self.clock = read, clock
+    def __init__(self, read=None, clock=boot_clock):
+        self._own_reader = ProcStatReader() if read is None else None
+        self.read = self._own_reader if self._own_reader is not None else read
+        self.clock = clock
         self.bars = deque([None] * CPU_N, maxlen=CPU_N)
-        self.last, self.at = read(), clock()
+        self.last, self.at = self.read(), clock()
 
     @property
     def now(self):
         return self.bars[-1]
 
     def sample(self):
-        got, at = self.read(), self.clock()
-        gone = max(1, round(at - self.at))
-        load = None
-        if got and self.last and gone == 1 and got[1] > self.last[1]:
-            load = max(0.0, min(100.0, 100.0 * (1.0 - (got[0] - self.last[0]) / (got[1] - self.last[1]))))
-        self.bars.extend([None] * (min(gone, CPU_N) - 1) + [load])      # kimaradás után a hosszú átlag hamis lenne
+        at = self.clock()
+        dt = at - self.at
+        if dt < 0.5:
+            return False
+        got = self.read()
+        if dt < 2.3:
+            load = None
+            if got and self.last and got[1] > self.last[1]:
+                load = max(0.0, min(100.0, 100.0 * (1.0 - (got[0] - self.last[0]) / (got[1] - self.last[1]))))
+            self.bars.append(load)
+        else:
+            for _ in range(min(round(dt), CPU_N)):      # kimaradás után a hosszú átlag hamis lenne
+                self.bars.append(None)
         self.last, self.at = got, at
+        return True
+
+    def close(self):
+        if self._own_reader is not None:
+            self._own_reader.close()
+            self._own_reader = None
 
 
 def bar_height(load, full, least):
@@ -493,7 +556,10 @@ if Gtk is not None:
 
         def say_now(self):
             now = self.load.now if self.load is not None else None
-            self._say("Processzorhasználat" + (f": {round(now)}%" if now is not None else ""))
+            txt = "Processzorhasználat" + (f": {round(now)}%" if now is not None else "")
+            if txt != getattr(self, "_last_say", None):
+                self._last_say = txt
+                self._say(txt)
 
         def recolor(self, pal, ms):
             before = self.color.v
@@ -550,6 +616,7 @@ if Gtk is not None:
             self.pal = None
             self.short = {}                 # az állapotjelzések rövidebb felirata
             self._src = self._cpu_src = 0
+            self._cpu_on = self._cpu_driven = self._cpu_hidden = False
             self._room, self._vol_at = 0, -9.0
 
         # ---- amit a Kezdőlap mond
@@ -585,32 +652,62 @@ if Gtk is not None:
             if changed:
                 self._aim(ms)
 
+        def _sync_cpu_timer(self):
+            need_own = self._cpu_on and not self._cpu_driven
+            if need_own and not self._cpu_src:
+                self._cpu_src = GLib.timeout_add_seconds(1, self._cpu_beat)
+            elif not need_own and self._cpu_src:
+                GLib.source_remove(self._cpu_src)
+                self._cpu_src = 0
+
+        def set_cpu_driver(self, driven, hidden=False):
+            """Ha a Kezdőlap 1 mp-es órája úgyis fut (`driven`), nincs külön CPU-időzítő;
+            `hidden` esetén csak a mintavétel megy, rajzolás és felületfrissítés nincs."""
+            self._cpu_driven = bool(driven)
+            self._cpu_hidden = bool(hidden)
+            self._sync_cpu_timer()
+
         def set_cpu(self, on):
             """A CPU-grafikon be- vagy kikapcsolása; kikapcsolva se időzítő, se mérés nincs."""
             on = bool(on)
-            if on == bool(self._cpu_src):
+            if on == self._cpu_on:
                 return
+            self._cpu_on = on
             if on:
                 self.cpu.load = CpuLoad()
-                self._cpu_src = GLib.timeout_add_seconds(1, self._cpu_beat)
+                self._sync_cpu_timer()
             else:
-                GLib.source_remove(self._cpu_src)
-                self._cpu_src = 0
+                self._sync_cpu_timer()
+                if self.cpu.load is not None:
+                    self.cpu.load.close()
+                    self.cpu.load = None
             ms = OPEN_MS if self._can_move() else 0
             self.cpu.there.to(1.0 if on else 0.0, ms)
             self._aim(ms)
 
-        def _cpu_beat(self):
-            self.cpu.load.sample()              # app mögött is mér, hogy visszatéréskor az igazi 30 mp látsszon
+        def cpu_step(self):
+            """Egy másodperces CPU-minta: takarásban csak mér (0 rajzolás), láthatóan csak a grafikont frissíti."""
+            if not self._cpu_on or self.cpu.load is None:
+                return
+            if not self.cpu.load.sample():
+                return
+            if self._cpu_hidden:
+                return
             if self.visible():
-                self.wake()
+                self.cpu.say_now()
+                self.cpu.graph.queue_draw()
             else:
                 self.changed()
+
+        def _cpu_beat(self):
+            self.cpu_step()
             return True
 
         def wake(self):
-            """Látszik a Kezdőlap: a grafikon a mostani mérést mutassa."""
-            if self._cpu_src:
+            """Látszik a Kezdőlap: a grafikon az első képkockán a teljes, friss előzményt mutassa."""
+            if self._cpu_on and self.cpu.load is not None:
+                if self.cpu.load.clock() - self.cpu.load.at >= 0.9:
+                    self.cpu.load.sample()
                 self.cpu.say_now()
                 self.cpu.graph.queue_draw()
 
@@ -630,9 +727,11 @@ if Gtk is not None:
                 self.changed()
 
         def stop(self):
-            if self._cpu_src:
-                GLib.source_remove(self._cpu_src)
-                self._cpu_src = 0
+            self._cpu_on = False
+            self._sync_cpu_timer()
+            if self.cpu.load is not None:
+                self.cpu.load.close()
+                self.cpu.load = None
             self.settle()
 
         def rehearse(self, render, page):

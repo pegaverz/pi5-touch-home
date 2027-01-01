@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 
+import event_log as pth_event_log
 import netops
 
 WIFI, BT = "wifi", "bt"
@@ -30,6 +31,7 @@ class Radio:
     def __init__(self):
         self.on = None              # None, amíg nem tudjuk
         self.want = None            # a kapcsoló kért állása
+        self.gen = 0                # kapcsolásonként nő: a korábbi lekérdezés válasza elavult
         self.turning = False        # a kapcsolás még fut
         self.scanning = False
         self.stale = False          # keresés közben lezárult egy művelet: utána új lista kell
@@ -74,8 +76,15 @@ class NetModel:
             for fn in list(self.listeners):
                 fn(kind)
 
-    def _go(self, work, done):
-        self.start(lambda: self.post(done, work()))
+    def _go(self, work, done, fallback=None):
+        def run_bg():
+            try:
+                res = work()
+            except Exception as e:  # noqa: BLE001  # a háttérszál hibája nem ragaszthatja be a jelzőt
+                pth_event_log.log_event("net", "bg_err", "net_model", ok=False, err=f"{type(e).__name__}: {e}")
+                res = fallback(e) if callable(fallback) else fallback
+            self.post(done, res)
+        self.start(run_bg)
 
     # ------------------------------------------------------------------ be- és kikapcsolás
     def _read_radios(self):
@@ -87,14 +96,19 @@ class NetModel:
 
     def refresh_radios(self, then=None):
         """A két rádió és a kábel mostani állapota; utána `then()`."""
+        gens = (self.wifi.gen, self.bt.gen)
+
         def done(res):
-            wifi, self.wired, bt = res
-            for kind, on in ((WIFI, wifi), (BT, bt)):
-                self.radio_seen(kind, on)
+            wifi, wired, bt = res
+            if wired is not None:
+                self.wired = wired
+            for kind, on, gen in ((WIFI, wifi, gens[0]), (BT, bt, gens[1])):
+                if self.radio(kind).gen == gen:
+                    self.radio_seen(kind, on)
             self.tell(WIFI, BT)
             if then is not None:
                 then()
-        self._go(self._read_radios, done)
+        self._go(self._read_radios, done, fallback=(None, None, None))
 
     def radio_seen(self, kind, on):
         """A rendszer szerinti állapot; amíg egy kapcsolás fut, a kért állás látszik."""
@@ -117,6 +131,7 @@ class NetModel:
     def power(self, kind, on):
         """A kapcsoló rögtön átáll; ha a rendszer nem követi, visszaugrik. Közben újra koppintható: a végén az utolsó állás marad."""
         r = self.radio(kind)
+        r.gen += 1
         r.want, r.fail, r.note, r.detail, r.trouble = bool(on), "", "", "", {}
         r.on = r.want
         if not on:
@@ -128,7 +143,7 @@ class NetModel:
 
     def _turn(self, kind, on):
         self.radio(kind).turning = True
-        self._go(lambda: self._set_power(kind, on), lambda ok: self._turned(kind, on, ok))
+        self._go(lambda: self._set_power(kind, on), lambda ok: self._turned(kind, on, ok), fallback=False)
 
     def _set_power(self, kind, on):
         word = "on" if on else "off"
@@ -150,6 +165,7 @@ class NetModel:
     def _turned(self, kind, on, ok):
         r = self.radio(kind)
         r.turning = False
+        r.gen += 1
         if r.want != on:
             self._turn(kind, r.want)
             return
@@ -205,7 +221,7 @@ class NetModel:
                 self.nets, self.saved = nets, saved
                 self.on_known(WIFI)
             self.tell(WIFI)
-        self._go(work, done)
+        self._go(work, done, fallback=lambda e: ({}, {}, str(e) or "hiba"))
 
     def wifi_op(self, op, ssid, pw=None, done=None):
         """up | down | forget. `done(sikerült, jelszó kell)`: csak annak, aki kérte. Hamis, ha most nem indulhat."""
@@ -232,7 +248,7 @@ class NetModel:
                       "" if ok else netops.wifi_trouble(out, err), "" if ok else netops.last_line(out, err))
             if done is not None:
                 done(ok, ask)
-        self._go(work, finish)
+        self._go(work, finish, fallback=lambda e: (1, "", str(e)))
         return True
 
     # ------------------------------------------------------------------ közös
@@ -337,10 +353,10 @@ class NetModel:
             if again:
                 self.bt_refresh(again)
             self.tell(BT)
-        self._go(work, done)
+        self._go(work, done, fallback=None)
 
     def _bt_found(self, items):
-        if self.busy and self.busy.kind == BT or self.bt.stale or self.bt.on is False:
+        if items is None or self.busy and self.busy.kind == BT or self.bt.stale or self.bt.on is False:
             return
         self.bt_items = items
         self.on_known(BT)
@@ -395,7 +411,7 @@ class NetModel:
             self._end(ok, word, netops.bt_trouble(err), err)
             if done is not None:
                 done(ok)
-        self._go(work, finish)
+        self._go(work, finish, fallback=lambda e: (False, str(e)))
         return True
 
     def _bt_apply(self, op, mac, name):

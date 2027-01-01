@@ -25,7 +25,6 @@ import ha_client  # noqa: E402
 import mpris  # noqa: E402
 import osk_proxy  # noqa: E402
 import test_settings_back  # noqa: E402
-import window_pairs  # noqa: E402
 from test_round5_threading import _load_class_methods  # noqa: E402
 
 try:
@@ -437,25 +436,6 @@ class HaListeners(unittest.TestCase):
 
 
 # ------------------------------------------------------------------ 10. takarékosság
-class Pairs(unittest.TestCase):
-    def test_the_file_is_read_only_when_it_changed(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "window-pairs.json")
-            self.assertEqual(window_pairs.load_pairs(path), [])
-            with mock.patch.object(window_pairs.json, "load", side_effect=json.load) as read:
-                window_pairs.save_pairs([{"id": "a", "left": {"app_id": "x"}}], path)
-                for _ in range(5):
-                    got = window_pairs.load_pairs(path)
-                self.assertEqual(read.call_count, 1)
-                got[0]["left"]["app_id"] = "elrontva"
-                self.assertEqual(window_pairs.load_pairs(path)[0]["left"]["app_id"], "x", "mindenki saját példányt kap")
-                window_pairs.save_pairs([{"id": "b"}], path)
-                self.assertEqual([p["id"] for p in window_pairs.load_pairs(path)], ["b"])
-                self.assertEqual(read.call_count, 2)
-            os.remove(path)
-            self.assertEqual(window_pairs.load_pairs(path), [])
-
-
 class IconStores(unittest.TestCase):
     def test_textures_have_a_limit(self):
         with _fake_gtk.loaded("ds") as (_loop, mods):
@@ -546,11 +526,13 @@ class CoveredPolls(unittest.TestCase):
                          if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "POLLS")
         meth = _load_class_methods("launcher.py", "Launcher", self.NAMES, extra_globals={
             "GLib": self.m, "time": self.m, "POLL_AFTER_MS": launcher_const("POLL_AFTER_MS"), "read_int": lambda _p: 45000,
+            "fan_is_manual": lambda cfg=None: isinstance((cfg or {}).get("fan"), int),
             "FAN_SAFE_TEMP": 80, "ROOT_HELPER": "segéd", "VCG_ROOT": "v", "run_async": lambda cmd, *_a: self.power.append(cmd)})
         board = types.SimpleNamespace(on=False, alive=False)
         board.covered = lambda: board.on
         a = types.SimpleNamespace(home_board=board, photo_frame=None, timer_end=None, alarm_on=False, cfg={"fan": fan}, _polls=None,
                                   _tick_src=0, _tick=lambda: None, _last_status_poll=0.0, _last_power_poll=0.0, _last_vnc_poll=0.0,
+                                  _fan_busy=False, _fan_cur=None, _fan_queued=None, _fan_auto_fails=0, _fan_auto_retry_at=0.0,
                                   POLLS=polls, HOME_POWER_POLL_S=launcher_const("HOME_POWER_POLL_S"), _vcg_prefix="v", _clk_static_cfg=None,
                                   stack=types.SimpleNamespace(get_visible_child_name=lambda: "home"), _fan_set=mock.Mock())
 

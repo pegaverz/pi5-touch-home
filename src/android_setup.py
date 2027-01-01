@@ -553,16 +553,6 @@ def _parse_content_range(header_val):
     return start, end, total
 
 
-def _parse_content_range_total(header_val):
-    _s, _e, tot = _parse_content_range(header_val)
-    if tot:
-        return tot
-    if not header_val:
-        return 0
-    m = re.search(r"/(\d+)\s*$", str(header_val).strip())
-    return int(m.group(1)) if m else 0
-
-
 def _interruptible_sleep(seconds, cancel_file=None, sleep_fn=time.sleep, step=0.2):
     """Megszakítható alvás közel nulla processzorterheléssel."""
     rem = max(0.0, float(seconds))

@@ -67,14 +67,14 @@ class TestWaydroidSizeAndRecovery(unittest.TestCase):
         self.assertEqual(fullscreen_watch.parse_event(b"frozen\n"), ("frozen", None))
 
 class TestLabwcKeybindsAndToplevelSizes(unittest.TestCase):
-    def test_android_and_split_keybinds_valid_xml_unique(self):
+    def test_android_and_osk_keybinds_valid_xml_unique(self):
         akb = display.android_keybinds_xml(1280, 720, 56, bar_h=44)
-        skb = display.split_keybinds_xml(2 / 3, 1280, 720, 56, 44)
+        skb = display.osk_keybinds_xml(2 / 3, 1280, 720, 56, 44)
         self.assertEqual(akb, "")
         root = ET.fromstring("<k>" + akb + "\n" + skb + "</k>")
         keys = [el.get("key") for el in root.iter("keybind")]
         self.assertEqual(len(keys), len(set(keys)))
-        for old_k in ("W-A-0", "W-A-f", "W-A-x", "W-A-d", "W-A-l", "W-A-r", "W-A-p", "W-A-q", "W-C-A-a", "W-C-A-f"):
+        for old_k in ("W-A-0", "W-A-f", "W-A-x", "W-A-d", "W-A-l", "W-A-r", "W-A-p", "W-A-q", "W-C-A-a", "W-C-A-f", "W-C-A-1", "W-C-A-9"):
             self.assertNotIn(old_k, keys)
 
     def test_expected_dimensions_ignores_legacy_split_state(self):

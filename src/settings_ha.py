@@ -18,6 +18,7 @@ from gi.repository import Gdk, GLib, GObject, Gtk  # noqa: E402
 
 import design  # noqa: E402
 import ds  # noqa: E402
+import ha_cameras  # noqa: E402
 import ha_model  # noqa: E402
 import ha_service  # noqa: E402
 import ha_store  # noqa: E402
@@ -76,14 +77,23 @@ class _DeviceRow:
         self.star = ds.Icon("star")
         self.star_btn = Gtk.Button(css_classes=["ds-star"], child=self.star.widget)
         self.star_btn.connect("clicked", lambda *_: self.page.toggle_star(self))
+        self.move_box = Gtk.Box(spacing=ds.dp(6), valign=Gtk.Align.FILL, css_classes=["ds-side", "ds-cam-order"])
+        self.up_btn = ds.button("↑", lambda *_: self.page.move_camera(self, -1))
+        self.dn_btn = ds.button("↓", lambda *_: self.page.move_camera(self, 1))
+        for b in (self.up_btn, self.dn_btn):
+            b.add_css_class("is-square")
+            b.set_valign(Gtk.Align.CENTER)
+            self.move_box.append(b)
+        self.move_box.set_visible(False)
         self.switch = Gtk.Switch(css_classes=["ds-switch"], can_target=False, can_focus=False,
                                  valign=Gtk.Align.CENTER)
-        # A csillag a sorgomb mellett van, nem benne (lásd ds.split_row)
+        # A csillag és a kamerasorrend nyilai a sorgomb mellett vannak, nem benne (lásd ds.split_row)
         self.row = ds.Row("", " ", on_tap=lambda: self.page.toggle_visible(self), trailing=self.switch)
         self.row.widget.set_hexpand(True)
         self.line = Gtk.Box(css_classes=["ds-line"])
         self.line.append(self.star_btn)
         self.line.append(self.row.widget)
+        self.line.append(self.move_box)
         self.widget.append(self.head_btn)
         self.widget.append(self.line)
 
@@ -95,24 +105,36 @@ class _DeviceRow:
         if head:
             self.head.set_label(item["name"])
             ds.set_class(self.head_btn, "is-first", item["first"])
-            self.head_btn.set_can_target(item["area"] is not None)
-            self.room_switch.set_visible(item["area"] is not None)
+            has_sw = item["area"] is not None or item.get("cameras_head", False)
+            self.head_btn.set_can_target(has_sw)
+            self.room_switch.set_visible(has_sw)
             if self.room_switch.get_active() == item["off"]:
                 self.room_switch.set_active(not item["off"])
             self.head.set_opacity(0.55 if item["off"] else 1.0)
             return
+        is_cam = bool(item.get("is_camera"))
+        self.star_btn.set_visible(not is_cam)
+        self.move_box.set_visible(is_cam and item.get("cam_count", 0) > 1)
+        if is_cam:
+            self.up_btn.set_sensitive(not item["first"])
+            self.dn_btn.set_sensitive(not item["last"])
         self.row.title.set_label(item["name"])
         self.row.set_subtitle(item["sub"])
         ds.set_class(self.line, "is-first", item["first"])
         ds.set_class(self.line, "is-last", item["last"])
+        ds.set_class(self.line, "is-cam-row", is_cam)
         self.paint(item)
 
     def paint(self, item):
-        on = item["favorite"] and item["visible"]
-        self.star.set_name("star_on" if on else "star")
-        self.star.set_color(self.page.colors[1 if on else 0])
-        self.star.widget.set_opacity(1.0 if item["visible"] else 0.35)
-        self.line.set_opacity(0.5 if item["visible"] and not item["active"] else 1.0)
+        is_cam = bool(item.get("is_camera"))
+        if is_cam:
+            self.line.set_opacity(0.5 if item.get("group_off") else 1.0)
+        else:
+            on = item["favorite"] and item["visible"]
+            self.star.set_name("star_on" if on else "star")
+            self.star.set_color(self.page.colors[1 if on else 0])
+            self.star.widget.set_opacity(1.0 if item["visible"] else 0.35)
+            self.line.set_opacity(0.5 if item["visible"] and not item["active"] else 1.0)
         if self.switch.get_active() != item["visible"]:
             self.switch.set_active(item["visible"])
 
@@ -269,7 +291,8 @@ class HomeAssistantPages:
         self.state_row.set_subtitle(status_text(snap, self._has_token))
         n = len(snap.get("tiles") or ())
         self.dev_row.set_value(f"{n} látszik" if n else "")
-        self.dev_row.widget.set_sensitive(bool((snap.get("catalog") or {}).get("rooms")))
+        has_cams = bool((snap.get("cameras") or {}).get("items"))
+        self.dev_row.widget.set_sensitive(bool((snap.get("catalog") or {}).get("rooms")) or has_cams)
         areas = self._areas(snap)
         self.here_row.set_value(areas.get(snap.get("here"), NO_ROOM))
         self.here_row.widget.set_sensitive(bool(areas))
@@ -432,15 +455,36 @@ class HomeAssistantPages:
     def _refresh_devices(self):
         snap = self._snap()
         cat = snap.get("catalog") or {"rooms": [], "hidden": []}
+        cams_data = snap.get("cameras") or {"on": True, "items": [], "page": []}
+        cam_items = list(cams_data.get("items") or ())
+        cam_on = bool(cams_data.get("on", True))
         fav = set(snap.get("favorites") or ())
         items, order = {}, []
+        idx = 0
+        if cam_items:
+            hkey = "h:cameras"
+            order.append(hkey)
+            items[hkey] = {"key": hkey, "name": "Kamerák", "first": idx == 0, "area": None,
+                           "cameras_head": True, "off": not cam_on}
+            idx += 1
+            for i, c in enumerate(cam_items):
+                row_key = f"cam:{c['key']}"
+                order.append(row_key)
+                sub = "Kamera" if c["default"] else "Kamera, a Home Assistantban rejtett"
+                items[row_key] = {
+                    "key": row_key, "cam_key": c["key"], "name": c["name"], "room": ha_cameras.PAGE,
+                    "is_camera": True, "cam_count": len(cam_items), "visible": c["visible"],
+                    "active": c["on_page"], "group_off": not cam_on, "favorite": False,
+                    "first": i == 0, "last": i == len(cam_items) - 1, "sub": sub,
+                }
         sections = [(r["name"], r["items"], r["id"], r["off"]) for r in cat["rooms"]]
         if cat["hidden"]:
             sections.append(("Alapból rejtett", cat["hidden"], None, False))
-        for n, (title, rows, area, off) in enumerate(sections):
+        for title, rows, area, off in sections:
             rest = area is None
-            order.append(f"h:{n}:{title}")
-            items[order[-1]] = {"key": order[-1], "name": title, "first": n == 0, "area": area, "off": off}
+            order.append(f"h:{idx}:{title}")
+            items[order[-1]] = {"key": order[-1], "name": title, "first": idx == 0, "area": area, "off": off}
+            idx += 1
             for i, it in enumerate(rows):
                 kind = ha_model.KIND_NAMES.get(it["kind"], "")
                 if it["members"]:
@@ -449,6 +493,7 @@ class HomeAssistantPages:
                 items[it["key"]] = {
                     **it, "favorite": it["key"] in fav, "first": i == 0, "last": i == len(rows) - 1,
                     "sub": f"{kind}, {it['room']}" if rest else kind}
+        self._cam_order = [c["key"] for c in cam_items]
         self._items = items
         self.colors = design.icon_colors(self.f.theme)
         if order != self._order:
@@ -457,9 +502,14 @@ class HomeAssistantPages:
             item = items.get(row.key)
             if item is not None:
                 row.bind(item)
-        shown = sum(1 for i in items.values() if i.get("active"))
-        total = sum(1 for i in items.values() if "visible" in i)
-        self.dev_page.set_status(f"{shown} látszik, {total - shown} rejtett" if total else "Nincs eszköz")
+        shown = sum(1 for i in items.values() if i.get("active") and not i.get("is_camera"))
+        total = sum(1 for i in items.values() if "visible" in i and not i.get("is_camera"))
+        cam_shown = sum(1 for c in cam_items if c["on_page"])
+        if cam_items:
+            cam_note = f", {cam_shown}/{len(cam_items)} kamera"
+        else:
+            cam_note = ""
+        self.dev_page.set_status(f"{shown} látszik, {total - shown} rejtett{cam_note}" if (total or cam_items) else "Nincs eszköz")
 
     def _splice(self, order):
         """Csak a megváltozott szakasz cserélődik, így a görgetés a helyén marad."""
@@ -490,12 +540,31 @@ class HomeAssistantPages:
             return
         item["visible"] = not item["visible"]
         row.paint(item)
-        self._ha().set_visible(row.key, item["visible"])
+        if item.get("is_camera"):
+            self._ha().set_camera_visible(item["cam_key"], item["visible"])
+        else:
+            self._ha().set_visible(row.key, item["visible"])
+
+    def move_camera(self, row, delta):
+        item = self._items.get(row.key)
+        if item is None or not item.get("is_camera"):
+            return
+        new_order = ha_cameras.moved_order(self._cam_order, item["cam_key"], delta)
+        if new_order != self._cam_order:
+            self._cam_order = new_order
+            self._ha().set_camera_order(new_order)
 
     def toggle_room(self, row):
-        """Egy egész szoba kizárása vagy visszakapcsolása; az eszközök saját beállítása megmarad."""
+        """Egy egész szoba (vagy a Kamerák csoport) kizárása vagy visszakapcsolása."""
         item = self._items.get(row.key)
-        if item is None or item["area"] is None:
+        if item is None:
+            return
+        if item.get("cameras_head"):
+            item["off"] = not item["off"]
+            row.bind(item)
+            self._ha().set_cameras_on(not item["off"])
+            return
+        if item["area"] is None:
             return
         item["off"] = not item["off"]
         row.bind(item)

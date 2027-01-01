@@ -1,0 +1,8 @@
+# Pi5 Touch Home – kivezetett csomagok
+# Ami egykor a packages.txt-ben volt, és már nem kell. A config.sh (telepítés és frissítés) végén a
+# src/retire_packages.py ebből dolgozik: csak azt veszi le, amit igazolhatóan mi tettünk fel, más
+# telepített csomag nem használ, és magával semmi mást nem vinne. Csomagonként egy sor, mögötte az ok.
+
+bindfs            # v0.7.1: a Könyvtár csatolása a kernel saját megoldásával megy
+dmz-cursor-theme  # v0.7.1: az egérmutató az Adwaita témáé
+gir1.2-gtk-3.0    # v0.7.1: minden felületünk GTK 4-es (a Waydroid kérheti, akkor marad)

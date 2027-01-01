@@ -33,9 +33,11 @@ from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
 import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
 import event_log as pth_event_log  # noqa: E402
+import ha_cameras  # noqa: E402
 import ha_temps  # noqa: E402
 import ha_text  # noqa: E402
 import home_arrange  # noqa: E402
+import home_cameras  # noqa: E402
 import home_day  # noqa: E402
 import home_detail  # noqa: E402
 import home_light  # noqa: E402
@@ -50,7 +52,7 @@ try:
 except (ImportError, ValueError):
     LS = None
 
-FAVORITES, TEMPS = ha_text.model.FAVORITES, ha_temps.PAGE
+FAVORITES, TEMPS, CAMERAS = ha_text.model.FAVORITES, ha_temps.PAGE, ha_cameras.PAGE
 OPEN_S, CLOSE_S = 0.38, 0.26
 TILE_S, TILE_DELAY_S, TILE_STEP_S, TILE_RISE = 0.32, 0.07, 0.016, 26
 NUM_SIZES = ((36, 300, 0.045, ""), (30, 300, 0.045, "is-m"), (24, 400, 0.03, "is-s"), (18, 500, 0.01, "is-xs"))      # mint a CSS-ben
@@ -352,6 +354,7 @@ class HomePanel:
         self._held = {}              # lap → a nyitás óta kint lévő csempék sorrendje
         self.card = self.day_card = (0, 0, 1, 1)
         self.temps = None            # a hőmérséklet-oldal, az első megnyitásáig nincs
+        self.cameras = None          # a kamerák oldala, az első megnyitásáig nincs
         self._day_wanted = False
         self._scrolled_at = -10.0
         self._room_names = {}
@@ -364,6 +367,8 @@ class HomePanel:
         self.pages, self.page, self.room = {}, None, FAVORITES
         self._scrolled = None        # a görgethető részben lévő lap
         self._rooms, self._room_btns = None, {}
+        self._room_icons = {}
+        self._cam_row_icon = None
         self.pal = {}
         self._layouts = {}
         self.set_theme(app.current_ds_theme())
@@ -419,6 +424,8 @@ class HomePanel:
     def forget(self):
         """Törölték a kulcsot: a gomb és az ablak eltűnik."""
         self.close(immediate=True)
+        if self.cameras is not None:
+            self.cameras.deactivate()
         self.ha.remove_listener(self._on_ha)
         self.app.bar.tell(live=["", False])
         self._publish("")
@@ -521,6 +528,11 @@ class HomePanel:
             self.pan, self.card, self.day_card = pan, card, day
             self.scene.queue_allocate()
         self.size = (w, h)
+        if self.cameras is not None:
+            d0 = pth_ds.dp
+            self.cameras.grid.set_viewport_size(max(1, pan[2] - d0(pth_design.SIZE["hp_rail"])), max(1, pan[3] - d0(62)))
+        if isinstance(self.detail, home_cameras.CameraModal):
+            self.detail.resize_for_screen()
         d = pth_ds.dp
         inner = pan[2] - d(pth_design.SIZE["hp_rail"]) - 2 * d(20) - 2 * d(pth_design.SIZE["hp_tile_gap"])
         self._tile_text = inner // 3 - 2 * d(16) - 1        # egy csempe felirataira jutó szélesség
@@ -565,12 +577,18 @@ class HomePanel:
                 self.repaint(t)
         if self.room == TEMPS:
             self._show_temps(self.ha.snapshot)
+        if getattr(self, "cameras", None) is not None:
+            self.cameras.set_palette(self.pal)
+        for rid, (ic, _name) in getattr(self, "_room_icons", {}).items():
+            ic.set_color(self.pal["on_fg"] if rid == self.room else self.pal["fg"])
         if self.detail is not None:
             self.detail.set_palette(self.pal)
 
     def set_animations(self, on):
         if self.win is not None:
             pth_ds.set_class(self.win, "no-anim", not on)
+        if getattr(self, "cameras", None) is not None:
+            self.cameras.set_animations(on)
 
     # ------------------------------------------------------------------ adatok
     def _on_ha(self, event, data):
@@ -609,8 +627,17 @@ class HomePanel:
             self._refresh_detail(snap)
             return
         self._fill_rooms(snap)
+        on_cams = self.room == CAMERAS and bool((snap.get("cameras") or {}).get("page"))
+        if self.room == CAMERAS and not on_cams:
+            if self.cameras is not None:
+                self.cameras.deactivate()
+            self._show_room(FAVORITES)
+            return
         on_temps = self.room == TEMPS and bool(snap["temps"]["page"])
-        self._swap(on_temps)
+        self._swap("cameras" if on_cams else "temps" if on_temps else "tiles")
+        if on_cams:
+            self._show_cameras(snap)
+            return
         if on_temps:
             self._show_temps(snap)
             return
@@ -652,22 +679,62 @@ class HomePanel:
         self.off_btn.set_can_target(lit)         # a helye megmarad, a szobalista nem ugrik
         self.off_btn.set_opacity(1.0 if lit else 0.0)
 
-    # ------------------------------------------------------------------ a hőmérséklet-oldal
-    def _swap(self, on):
-        """A csempék és a hőmérő közül az egyik látszik, a fejléc szövegével együtt."""
-        if on and self.temps is None:
+    # ------------------------------------------------------------------ a hőmérséklet- és a kameraoldal
+    def _swap(self, mode):
+        """A csempék, a hőmérő és a kamerák közül az egyik látszik, a fejléc szövegével együtt."""
+        on_temps = mode == "temps"
+        on_cams = mode == "cameras"
+        on_tiles = mode == "tiles"
+        if on_temps and self.temps is None:
             self.temps = home_temps.Thermo(self)
             self.temps.add_css_class("ds-hp-temps")
             self.body.append(self.temps)
-        for w, shown in ((self.scroll, not on), (self.sum, not on), (self.temps_sum, on), (self.temps, on)):
+        if on_cams and self.cameras is None:
+            self.cameras = home_cameras.CameraPage(self)
+            self.body.append(self.cameras.root)
+        if not on_cams and self.cameras is not None and self.cameras._active:
+            self.cameras.pause_page()
+        for w, shown in (
+            (self.scroll, on_tiles),
+            (self.sum, on_tiles or on_cams),
+            (self.temps_sum, on_temps),
+            (self.temps, on_temps),
+            (self.cameras.root if self.cameras is not None else None, on_cams),
+        ):
             if w is not None:
                 w.set_visible(shown)
-        if on:
+        if on_temps or on_cams:
             self.page = None
             self.arr_btn.set_visible(False)
             self.reset_btn.set_visible(False)
-        else:
+        if not on_temps:
             self.range_seg[0].set_visible(False)
+
+    def _show_cameras(self, snap):
+        if self.cameras is None:
+            self.cameras = home_cameras.CameraPage(self)
+            self.body.append(self.cameras.root)
+        self.cameras.set_palette(self.pal)
+        self.cameras.set_animations(self._animated())
+        if not self.cameras._active and self.is_open:
+            self.cameras.activate(snap)
+        else:
+            self.cameras.update(snap)
+        self.sum.set_label(ha_text.headline(snap, "Kamerák"))
+        self._fill_off(snap)
+
+    def open_camera_modal(self, eid, rect, handover_p=None, handover_stats=None):
+        """Nagy kameraablak a rácsból kinőve, az Otthon ablak fölé."""
+        if self.cameras is None or not self._can_open():
+            return
+        self._disarm()
+        self._put_card(home_cameras.CameraModal(self, self.cameras, eid, rect,
+                                                handover_p=handover_p, handover_stats=handover_stats))
+        self._grow("camera")
+
+    def sync_region(self):
+        """Teljes képernyős kamera be- vagy kilépésekor az érintési terület frissítése."""
+        self._apply_region()
 
     def _show_temps(self, snap):
         self.temps.update(snap["temps"], self._live, self.pal, self.theme)
@@ -730,6 +797,8 @@ class HomePanel:
             self._fill_page(snap)
         elif self.room == TEMPS and snap["temps"]["page"]:
             self._show_temps(snap)
+        elif self.room == CAMERAS and self.cameras is not None:
+            self.cameras.update(snap)
         if not self.detail.refresh(snap):
             self.close_detail()
         if [r[0] for r in self._room_rows(snap)] == self._rooms:
@@ -738,6 +807,9 @@ class HomePanel:
     def _room_rows(self, snap):
         """A bal sáv sorai: [(kulcs, név, alcím)]."""
         rows = [(FAVORITES, "Kedvencek", ha_text.house_sub(snap["summary"]))]
+        cam_page = (snap.get("cameras") or {}).get("page") or ()
+        if cam_page:
+            rows.append((CAMERAS, "Kamerák", ha_cameras.row_subtitle(len(cam_page))))
         if snap["temps"]["page"]:
             out = ha_text.outside(snap, time.monotonic())
             rows.append((TEMPS, "Hőmérséklet", f"Kint {out}" if out else ""))
@@ -785,6 +857,16 @@ class HomePanel:
         if d is not None:
             tile.paint(d, self.pal, self._live)
 
+    def _row_icon_name(self, rid, snap):
+        if rid == FAVORITES:
+            return "star"
+        if rid == CAMERAS:
+            return "ha_camera"
+        if rid == TEMPS:
+            return "ha_temp"
+        mdi = next((r.get("icon", "") for r in snap["rooms"] if r["id"] == rid), "")
+        return ha_text.room_icon(mdi)
+
     def _fill_rooms(self, snap):
         rooms = self._room_rows(snap)
         ids = [r[0] for r in rooms]
@@ -792,15 +874,29 @@ class HomePanel:
             self._rooms = ids
             pth_ds.clear_box(self.room_box)
             self._room_btns = {}
+            self._room_icons = {}
+            self._cam_row_icon = None
             for rid in ids:
                 name, sub = pth_ds.label("", ("ds-hp-room-name",)), pth_ds.label("", ("ds-hp-room-sub",))
-                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, hexpand=True)
                 box.append(name)
                 box.append(sub)
-                b = Gtk.Button(css_classes=["ds-hp-room"], child=box)
+                iname = self._row_icon_name(rid, snap)
+                ic = pth_ds.Icon(iname, size_dp=22)
+                ic.widget.set_size_request(pth_ds.dp(22), pth_ds.dp(22))
+                ic.widget.set_halign(Gtk.Align.CENTER)
+                ic.widget.set_valign(Gtk.Align.CENTER)
+                ic.set_color(self.pal["on_fg"] if rid == self.room else self.pal["fg"])
+                row_content = Gtk.Box(spacing=pth_ds.dp(10), valign=Gtk.Align.CENTER, hexpand=True)
+                row_content.append(ic.widget)
+                row_content.append(box)
+                b = Gtk.Button(css_classes=["ds-hp-room"], child=row_content)
                 b.connect("clicked", lambda _b, r=rid: self._pick_room(r))
                 self.room_box.append(b)
                 self._room_btns[rid] = (b, name, sub)
+                self._room_icons[rid] = (ic, iname)
+                if rid == CAMERAS:
+                    self._cam_row_icon = ic
             for rid in [r for r in self.pages if r not in ids]:
                 self._drop_page(rid)
         for rid, name, sub in rooms:
@@ -810,6 +906,12 @@ class HomePanel:
                 if lb.get_label() != text:
                     lb.set_label(text)
             sub_lb.set_visible(bool(sub))
+            ic, cur_name = self._room_icons[rid]
+            want_name = self._row_icon_name(rid, snap)
+            if want_name != cur_name:
+                ic.set_name(want_name)
+                self._room_icons[rid] = (ic, want_name)
+            ic.set_color(self.pal["on_fg"] if rid == self.room else self.pal["fg"])
 
     def _drop_page(self, rid):
         page = self.pages.pop(rid)
@@ -884,6 +986,8 @@ class HomePanel:
             return r[0] <= x < r[0] + r[2] and r[1] <= y < r[1] + r[3]
         if not self.is_open:
             return
+        if isinstance(self.detail, home_cameras.CameraModal) and self.detail.fullscreen:
+            return
         if inside(self.btn):
             self.toggle("layer")
         elif y >= self.size[1] - pth_ds.dp(pth_design.SIZE["wb_height"]):
@@ -949,17 +1053,23 @@ class HomePanel:
         det, self.detail = self.detail, None
         if det is None:
             return
+        was_full = getattr(det, "full_layer", False)
         det.drop()
         self.scene.panel.set_can_target(True)
+        if was_full:
+            self._apply_region()
         self.scene.queue_draw()
         if refresh:
             self._refresh(self.ha.snapshot)
         self._watch_day()
 
     def back(self):
-        """A Vissza és a mellé koppintás: előbb a részletablak vagy a rendezés, utána az Otthon ablak."""
+        """A Vissza és a mellé koppintás: előbb a teljes képernyő / részletablak vagy a rendezés, utána az Otthon ablak."""
         if self.detail is not None and not self.detail.closing:
-            self.close_detail()
+            if hasattr(self.detail, "handle_back"):
+                self.detail.handle_back()
+            else:
+                self.close_detail()
         elif self.arrange is not None:
             self.finish_arrange()
         else:
@@ -1090,7 +1200,22 @@ class HomePanel:
             if not pth_ds.layer_shell_supported(LS):
                 self.win.set_default_size(*self.size)
             self.win.set_visible(True)
+        GLib.idle_add(self._prefetch_cameras, priority=GLib.PRIORITY_LOW)
         pth_event_log.log_event("ui", "home_panel", "home_panel", open=True)
+
+    def _prefetch_cameras(self):
+        """Az Otthon ablak nyitása után háttérben, egymás után előre töltődnek a kameraképek."""
+        if not self.is_open:
+            return False
+        snap = self.ha.snapshot
+        if not (snap.get("cameras") or {}).get("page"):
+            return False
+        if self.cameras is None:
+            self.cameras = home_cameras.CameraPage(self)
+            self.cameras.root.set_visible(False)
+            self.body.append(self.cameras.root)
+        self.cameras.prefetch(snap)
+        return False
 
     def close(self, immediate=False):
         if not self.is_open:
@@ -1102,6 +1227,8 @@ class HomePanel:
         self._watch_day()
         if self.temps is not None:
             self.temps.playing = False
+        if self.cameras is not None:
+            self.cameras.deactivate()
         self._disarm()
         if self.detail is not None:
             self.detail.close()                 # az ablakkal együtt halványul el
@@ -1117,12 +1244,15 @@ class HomePanel:
         region = cairo.Region()
         if self.is_open:
             w, h = self.size
-            top = h - pth_ds.dp(pth_design.SIZE["wb_height"])
-            region.union(cairo.RectangleInt(0, 0, w, top))
-            if not self.bubble:                 # a saját sáv maga szól a gombjáról és az üres részéről
-                region.union(cairo.RectangleInt(*(int(v) for v in self.btn)))
-                for left, right in self.app.bar.gaps():
-                    region.union(cairo.RectangleInt(int(left), top, int(right - left), h - top))
+            if isinstance(self.detail, home_cameras.CameraModal) and self.detail.fullscreen:
+                region.union(cairo.RectangleInt(0, 0, w, h))
+            else:
+                top = h - pth_ds.dp(pth_design.SIZE["wb_height"])
+                region.union(cairo.RectangleInt(0, 0, w, top))
+                if not self.bubble:                 # a saját sáv maga szól a gombjáról és az üres részéről
+                    region.union(cairo.RectangleInt(*(int(v) for v in self.btn)))
+                    for left, right in self.app.bar.gaps():
+                        region.union(cairo.RectangleInt(int(left), top, int(right - left), h - top))
         surf.set_input_region(region)
         self.scene.queue_draw()                 # az új terület csak a következő kirajzolással él
 

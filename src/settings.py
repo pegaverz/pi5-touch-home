@@ -60,6 +60,8 @@ def has_gnome_desktop():
         return True
     return bool(shutil.which("gnome-session"))
 ANDROID_SLEEP_OPTIONS = (0, 5, 10, 30)
+KEYCLICK_MODES = ("hdmi", "follow", "off")         # Kijelző | Mint a többi hang | Ki
+DEFAULT_KEYCLICK_MODE = "hdmi"
 THEME_MODES = ("light", "dark", "auto")            # design.THEME_MODES kulcsai
 BAR_LAYOUTS = ("left", "right")                    # az alsó sáv elrendezése (Gombok balra | jobbra)
 DEFAULT_BAR_LAYOUT = "right"
@@ -163,6 +165,7 @@ def defaults(fw_path=None):
         "home_assistant_url": DEFAULT_HA_URL,   # az Otthon csempe és az eszközök közös címe
         "power_supply": detect_power_supply(fw_path),
         "audio": {
+            "keyclick_mode": DEFAULT_KEYCLICK_MODE,
             "keyclick_enabled": True,
             "keyclick_volume": 10,
             "bt_auto_switch": True,
@@ -242,6 +245,19 @@ def _bar_layout(disp, set_up):
     return "left" if old == "left" else "right"
 
 
+def keyclick_mode(cfg):
+    """A billentyűhang módja (`hdmi` | `follow` | `off`), a régi `keyclick_enabled` kulcsból is."""
+    aud = (cfg or {}).get("audio")
+    if not isinstance(aud, dict):
+        return DEFAULT_KEYCLICK_MODE
+    mode = aud.get("keyclick_mode")
+    if mode in KEYCLICK_MODES:
+        return mode
+    if isinstance(aud.get("keyclick_enabled"), bool):
+        return DEFAULT_KEYCLICK_MODE if aud["keyclick_enabled"] else "off"
+    return DEFAULT_KEYCLICK_MODE
+
+
 def _merge(base, data):
     out = copy.deepcopy(base)
     if not isinstance(data, dict):
@@ -272,8 +288,9 @@ def _merge(base, data):
         out["power_supply"] = psu
     aud = data.get("audio")
     if isinstance(aud, dict):
-        if isinstance(aud.get("keyclick_enabled"), bool):
-            out["audio"]["keyclick_enabled"] = aud["keyclick_enabled"]
+        mode = keyclick_mode({"audio": aud})
+        out["audio"]["keyclick_mode"] = mode
+        out["audio"]["keyclick_enabled"] = mode != "off"
         if isinstance(aud.get("keyclick_volume"), (int, float)):
             out["audio"]["keyclick_volume"] = max(1, min(100, int(round(aud["keyclick_volume"]))))
         if isinstance(aud.get("bt_auto_switch"), bool):

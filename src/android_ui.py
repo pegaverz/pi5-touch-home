@@ -6,23 +6,7 @@ a Waydroid-appok ikonjai, a vágólap-eszközök felismerése és a kategórias�
 """
 import shutil
 
-import gi
-
-gi.require_version("Gtk", "4.0")
-from gi.repository import Gio  # noqa: E402
-
 import android as pth_android  # noqa: E402
-
-
-def _waydroid_gicons():
-    """Csomagnév → GIcon a waydroid.*.desktop bejegyzésekből. Háttérszálon hívandó:
-    a Gio.AppInfo.get_all() az összes .desktop fájlt bejárja."""
-    gicon_map = {}
-    for a in Gio.AppInfo.get_all():
-        aid = a.get_id() or ""
-        if aid.startswith("waydroid.") and aid.count(".") > 1:
-            gicon_map[aid[len("waydroid."):].removesuffix(".desktop")] = a.get_icon()
-    return gicon_map
 
 
 _HAS_WL_CLIPBOARD = False

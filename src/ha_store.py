@@ -132,6 +132,10 @@ class Prefs:
         self.thermo_off = set(_keys(d.get("thermo_off")))    # alapból ott volna, de a gazda kivette
         self.outside = d.get("outside") if isinstance(d.get("outside"), str) else ""      # a kinti hőmérő; üres: nincs
         self.weather = d.get("weather") if isinstance(d.get("weather"), str) else ""      # forrás; üres: magától (ha_weather)
+        self.cameras_on = d.get("cameras_on") if isinstance(d.get("cameras_on"), bool) else True
+        self.cam_hidden = set(_keys(d.get("cam_hidden")))    # alapból látható kamera, de a gazda elrejtette
+        self.cam_shown = set(_keys(d.get("cam_shown")))      # a HA-ban rejtett kamera, de a gazda bekapcsolta
+        self.cam_order = _keys(d.get("cam_order"))           # saját kamerasorrend (kulcsok)
         self.usage = {}
         use = d.get("usage")
         for k, v in (use.items() if isinstance(use, dict) else ()):
@@ -146,6 +150,8 @@ class Prefs:
                 "color_off": sorted(self.color_off),
                 "here": self.here, "order": self.order, "thermo_on": sorted(self.thermo_on),
                 "thermo_off": sorted(self.thermo_off), "outside": self.outside, "weather": self.weather,
+                "cameras_on": self.cameras_on, "cam_hidden": sorted(self.cam_hidden),
+                "cam_shown": sorted(self.cam_shown), "cam_order": self.cam_order,
                 "fav_rule": self.fav_rule, "favorites": self.favorites,
                 "usage": {k: [round(n, 3), int(t)] for k, (n, t) in self.usage.items()}}
 
@@ -184,3 +190,12 @@ class Prefs:
     def set_thermometer(self, key, on, default):
         """Egy hőmérő a hőmérséklet-oldalon; ugyanúgy, mint a set_visible."""
         _decide(self.thermo_on, self.thermo_off, key, on, default)
+
+    def set_camera_visible(self, key, on, default):
+        """Egy kamera láthatósága; csak az alapértéktől eltérő döntés marad meg."""
+        _decide(self.cam_shown, self.cam_hidden, key, on, default)
+
+    def set_camera_order(self, keys):
+        """Saját kamerasorrend; a pillanatnyilag nem látható régi kulcsok a végén megmaradnak."""
+        old = self.cam_order
+        self.cam_order = list(dict.fromkeys([*keys, *old])) if keys else []

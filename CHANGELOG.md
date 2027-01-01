@@ -1,5 +1,32 @@
 # Változásnapló
 
+## v0.8.0 – 2027-01-01
+
+### Otthon ablak (Home Assistant)
+- **Kamerák az Otthon ablakban:** új „Kamerák” sor a Hőmérséklet fölött (elrejthető és rendezhető a *Beállítások › Szolgáltatások › Home Assistant › Eszközök* lapon). Élő videó (`gstreamer1.0-gtk4`, `gstreamer1.0-libav`, opcionális) vagy frissülő állókép rácsban, nagy ablakban és teljes képernyőn, egységes gombokkal, lapozással és az elérhetetlen kamerák jelzésével; a bal sáv szobái saját ikont kaptak.
+
+### Ablakok
+- **Szélre húzható, önálló ablakok az osztott nézet helyett:** az ablakot a fejlécénél a bal vagy jobb szélre húzva fél, sarokba negyed, felülre teljes méretű lesz, húzás közben a kiemelőszínnel kijelölve a leendő helyet. Minden ablak önálló: lerakáskor és bezáráskor a mellette látszó a helyén marad; gépeléskor a fél és negyed ablak a saját szélességében a billentyűzet fölé megy, majd pontosan visszatér. A régi osztott nézet, az elválasztó és az ablakpárok megszűntek.
+
+### Billentyűzet és hang
+- **Új ötsoros magyar billentyűzet és számlap:** a számok, a magyar ékezetes betűk, a `@ / !`, a `Tab`, a kurzornyilak (`◀ ▶`), egyetlen `#+=` oldal (`Esc`, jelek) és a háromoldalas, saját emodzsi-nézet közvetlenül elérhető; nagyobb, arányos magasság (*Széles* és *Középső* változatban is). Új, nagy gombos számbillentyűzet szám- és PIN-mezőkhöz (`ABC` / `123` váltással).
+- **Nyugodtabb billentyűzet-megjelenés:** a billentyűzet csak a szövegmezőnek szóló koppintásra nyílik meg, az ablak fejléce és gombjai nem hozzák elő.
+- **Billentyűhang a kijelző hangszóróján (*Beállítások › Hang*):** új háromállású választó (*Kijelző / Mint a többi hang / Ki*, alapértelmezett: *Kijelző*), így a gépelés kattanása Bluetooth-zene mellett is a kijelzőn szól.
+
+### Alsó sáv
+- **Futó appok az alsó sávon:** ha az *Appok az alsó sávon* be van kapcsolva, a kitűzöttek után elválasztóval a kitűzetlen futó appok (köztük az Android beállítások is) animálva megjelennek; koppintásra előjönnek vagy lekerülnek, hosszú nyomásra kitűzhetők vagy bezárhatók.
+
+### Takarékosság, megbízhatóság és telepítés
+- **Takarékosabb működés:** kevesebb háttérmunka a billentyűhangnál, a hálózati hangszórónál, a CPU-grafikonnál, a gyorspanelen és a Kezdőlap WiFi-/Bluetooth-állapotánál.
+- **Megbízhatóbb mindennapok:** egységes, villódzásmentes WiFi-, Bluetooth- és hangerő-állapot minden felületen; a bezárt Android-app azonnal eltűnik a sávról, a Kezdőlapról és az Appváltóból; az „Alacsony táp” jelzés 4,70 V alatt szól; megbízhatóbb ventilátor- és ablakkezelés.
+- **Kevesebb csomag:** a `bindfs`, a `dmz-cursor-theme` és a `gir1.2-gtk-3.0` kivezetve; a frissítő a már telepített gépekről is leveszi őket, ha a telepítő tette fel és más csomag nem használja.
+
+### Ismert korlátok
+- A saját fejlécű GNOME-appok (például a Fájlok és a Szövegszerkesztő) ujjal nem húzhatók a szélre (egérrel és az ablakmenüből igen).
+- A Chromium indítása után néhány gombja felhozhatja a képernyő-billentyűzetet.
+
+---
+
 ## v0.7.0 – 2026-12-28
 
 ### Kezdőlap és óra időjárással

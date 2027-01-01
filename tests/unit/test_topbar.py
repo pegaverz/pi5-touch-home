@@ -1,4 +1,6 @@
 """A Kezdőlap felső sávja (src/topbar.py): állapotok, helyszámítás, mozgás, processzormérés. GTK nélkül."""
+import os
+import re
 import sys
 import types
 import unittest
@@ -38,31 +40,40 @@ class TestLooks(unittest.TestCase):
 
 
 class TestLowPower(unittest.TestCase):
-    """A 4,80 V körül ingadozó táp jelzése nem ugrálhat."""
+    """A határ a launcher.py-é; a körülötte ingadozó táp jelzése nem ugrálhat."""
+    with open(os.path.join(SRC, "launcher.py"), encoding="utf-8") as _f:
+        LIMIT = float(re.search(r"^LOW_VOLT = ([0-9.]+)", _f.read(), re.M).group(1))
 
     def run_values(self, *rows):
         p = tb.LowPower()
-        return [p.feed(volt < 4.80, fw, t) for t, volt, fw in rows]
+        return [p.feed(volt < self.LIMIT, fw, t) for t, volt, fw in rows]
+
+    def test_normal_load_is_quiet(self):
+        """Terhelés alatt 4,78–4,83 V a rendes: ettől soha nincs jelzés."""
+        self.assertFalse(any(self.run_values(*[(i * 5, 4.78 + i % 6 / 100, False) for i in range(60)])))
+
+    def test_really_low_twice_shows_it(self):
+        self.assertEqual(self.run_values((0, 4.69, False), (5, 4.69, False)), [False, True])
 
     def test_one_dip_is_not_shown(self):
-        rows = [(i * 5, 4.78 if i % 3 == 0 else 4.83, False) for i in range(40)]
+        rows = [(i * 5, 4.68 if i % 3 == 0 else 4.73, False) for i in range(40)]
         self.assertFalse(any(self.run_values(*rows)))
 
     def test_two_in_a_row_show_it_and_a_minute_hides_it(self):
-        volts = [4.79, 4.78] + [4.82] * 5 + [4.79] + [4.83] * 14
+        volts = [4.69, 4.68] + [4.72] * 5 + [4.69] + [4.73] * 14
         got = self.run_values(*[(i * 5, v, False) for i, v in enumerate(volts)])
         self.assertEqual(got, [False] + [True] * 19 + [False] * 2, "az újabb esés elölről kezdi a percet")
 
     def test_sparse_polls_on_the_home_page(self):
         """Rendes feszültségnél percenként mérünk: két ilyen mérés egy perc."""
-        self.assertEqual(self.run_values((0, 4.7, False), (5, 4.7, False), (10, 4.85, False), (70, 4.85, False)), [False, True, True, False])
+        self.assertEqual(self.run_values((0, 4.6, False), (5, 4.6, False), (10, 4.75, False), (70, 4.75, False)), [False, True, True, False])
 
     def test_quick_repeat_is_not_a_confirmation(self):
-        self.assertEqual(self.run_values((0, 4.7, False), (0.6, 4.7, False), (5, 4.7, False)), [False, False, True])
+        self.assertEqual(self.run_values((0, 4.6, False), (0.6, 4.6, False), (5, 4.6, False)), [False, False, True])
 
     def test_hidden_for_long(self):
         """App mögött nem mérünk: ami közben volt, nem számít sem megerősítésnek, sem rendes percnek."""
-        self.assertEqual(self.run_values((0, 4.7, False), (900, 4.7, False), (905, 4.7, False), (910, 4.9, False), (2000, 4.9, False),
+        self.assertEqual(self.run_values((0, 4.6, False), (900, 4.6, False), (905, 4.6, False), (910, 4.9, False), (2000, 4.9, False),
                                          (2060, 4.9, False)), [False, False, True, True, True, False])
 
     def test_firmware_flag_shows_at_once(self):

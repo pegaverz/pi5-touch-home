@@ -34,6 +34,7 @@ import settings as pth_settings  # noqa: E402
 
 VNC_HOST = "127.0.0.1"
 VNC_PORT = 5900
+EXIT_ALREADY_RUNNING = 75
 POLL_S = 15.0
 STOPPED_POLL_S = 30.0
 START_GRACE_S = 4.0
@@ -509,8 +510,43 @@ def wake_guard():
     return False
 
 
+def supervisor_loop_cmd(script_path):
+    """Felügyeleti hurok: újraindítja a vnc_guard.py-t ha leáll, de 75-ös kódra (már fut) kilép."""
+    return (
+        "d=2; while kill -0 $LABWC_PID 2>/dev/null; do t0=$(date +%s); "
+        f"python3 {script_path}; rc=$?; [ $rc -eq {EXIT_ALREADY_RUNNING} ] && break; "
+        "[ $(( $(date +%s) - t0 )) -ge 30 ] && d=2; sleep $d; d=$((d * 2)); "
+        "[ $d -gt 60 ] && d=60; done"
+    )
+
+
+def _has_live_loop():
+    try:
+        r = subprocess.run(  # noqa: S603  # fix parancslista
+            ["pgrep", "-u", str(os.getuid()), "-f", "while kill -0.*vnc_guard[.]py"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+        )
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _labwc_pid():
+    pid = os.environ.get("LABWC_PID", "").strip()
+    if pid.isdigit() and _pid_alive(int(pid)):
+        return int(pid)
+    try:
+        out = subprocess.run(  # noqa: S603  # fix parancslista
+            ["pgrep", "-u", str(os.getuid()), "-x", "labwc"],
+            capture_output=True, text=True, timeout=3,
+        ).stdout.split()
+        return int(out[0]) if out and out[0].isdigit() else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
 def ensure_guard_running(script_path=None):
-    """Elindítja a vnc_guard figyelőt, ha még nem fut, különben felébreszti."""
+    """Elindítja a vnc_guard figyelőt (egyetlen felügyeleti hurokban), ha még nem fut, különben felébreszti."""
     if os.environ.get("PTH_TEST"):
         return True
     if _read_live_guard_pid() is not None:
@@ -524,8 +560,15 @@ def ensure_guard_running(script_path=None):
                 break
     if not sp or not os.path.isfile(sp):
         return False
+    if _has_live_loop():
+        return True
+    lpid = _labwc_pid()
     try:
-        pth_settings.spawn_detached([sys.executable, sp])
+        if lpid:
+            env = dict(os.environ, LABWC_PID=str(lpid))
+            pth_settings.spawn_detached(["sh", "-c", supervisor_loop_cmd(sp)], env=env)
+        else:
+            pth_settings.spawn_detached([sys.executable, sp])
         return True
     except OSError:
         return False
@@ -579,7 +622,7 @@ def _remove_pid_file():
 def run_loop():
     lock_f = _acquire_single_instance_lock()
     if lock_f is None and fcntl is not None:
-        return 0
+        return EXIT_ALREADY_RUNNING
     _write_pid_file()
     stop_evt = threading.Event()
     handoff_evt = threading.Event()

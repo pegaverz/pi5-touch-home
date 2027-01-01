@@ -44,12 +44,13 @@ class HeightTest(unittest.TestCase):
         self.assertEqual(squeekboard_height(1920, 1080, 0.50, 1.0), 540)
 
     def test_real_height_at_every_size_and_resolution(self):
-        want = {(720, 0.9): 216, (720, 1.0): 240, (720, 1.1): 264, (720, 1.2): 288,
-                (1080, 0.9): 324, (1080, 1.0): 360, (1080, 1.1): 396, (1080, 1.2): 432}
+        want = {(720, 0.9): 242, (720, 1.0): 266, (720, 1.1): 290, (720, 1.2): 301,
+                (1080, 0.9): 362, (1080, 1.0): 399, (1080, 1.1): 445, (1080, 1.2): 451}
         for w, h in SCREENS:
             for f in FACTORS:
                 kb = osk_layout.kb_height(h, f)
                 self.assertEqual(kb, want[(h, f)])
+                self.assertLessEqual(kb, h * 0.42 + 1e-9, (h, f))
                 vals = {k: float(v) for _s, k, v in osk_layout.gsettings_values(h, f)}
                 sh = vals["scale-in-horizontal-screen-orientation"]
                 sv = vals["scale-in-vertical-screen-orientation"]
@@ -59,13 +60,13 @@ class HeightTest(unittest.TestCase):
     def test_current_height_prefers_the_measured_value(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(osk_layout, "CFG_DIR", d), \
                 mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": d}):
-            self.assertEqual(osk_layout.current_height(720), 240, "adat nélkül a hívó magasságából")
+            self.assertEqual(osk_layout.current_height(720), 266, "adat nélkül a hívó magasságából")
             osk_layout.generate(1920, 1080, 1.1)
-            self.assertEqual(osk_layout.current_height(720), 396, "a generált kijelzőméretből")
+            self.assertEqual(osk_layout.current_height(720), 445, "a generált kijelzőméretből")
             self.assertTrue(osk_proxy.write_osk_state(True, 351))
             self.assertEqual(osk_layout.current_height(720), 351, "nyitva a mért érték")
             osk_proxy.write_osk_state(False, 0)
-            self.assertEqual(osk_layout.current_height(720), 396)
+            self.assertEqual(osk_layout.current_height(720), 445)
 
 
 class LayoutTest(unittest.TestCase):
@@ -75,8 +76,10 @@ class LayoutTest(unittest.TestCase):
             keys[v] = [(r, k) for r, k, _x, _y in osk_layout.key_centers(_template(), v, 1280, 720, 56)]
         self.assertEqual(keys["wide"], keys["center"])
         names = {k for _r, k in keys["wide"]}
-        self.assertTrue(set("qwertzuiopőúöasdfghjkléáűüíyxcvbnmó") <= names)
-        self.assertTrue({"show_upper", "show_numbers", "BackSpace", "Return", "hide_kb", "space"} <= names)
+        self.assertTrue(set("0123456789qwertzuiopőúöasdfghjkléáűüíyxcvbnmó@/?!.,-") <= names)
+        self.assertTrue({"Tab", "show_upper", "show_upper_r", "show_symbols", "show_emoji",
+                         "BackSpace", "Return", "Left", "Right", "hide_kb", "space"} <= names)
+        self.assertNotIn("preferences", names)
 
     def test_wide_fills_and_center_is_centered(self):
         for w, h in SCREENS:
@@ -85,46 +88,102 @@ class LayoutTest(unittest.TestCase):
                     m = osk_layout.metrics(v, w, h, f)
                     left = m["side"] * m["px"]
                     pts = osk_layout.key_centers(_template(), v, w, h, 56, f)
-                    for row in range(4):
+                    for row in range(osk_layout.ROWS):
                         xs = [p[2] for p in pts if p[0] == row]
                         self.assertGreater(min(xs), left)
-                        self.assertAlmostEqual(min(xs) - left, (w - left) - max(xs), delta=0.51 * m["key"] * m["px"])
+                        self.assertLess(max(xs), w - left)
+                        # A bal és jobb margó a gombok külső szélén egyezik
+                        self.assertAlmostEqual(min(xs) - left, (w - left) - max(xs), delta=1.5 * m["key"] * m["px"])
                     self.assertEqual(m["side"] == 0, v == "wide")
+                    if v == "center":
+                        self.assertGreater(m["side"], 0, (w, h, f))
                     ys = [p[3] for p in pts]
                     self.assertGreater(min(ys), h - 56 - osk_layout.kb_height(h, f))
                     self.assertLess(max(ys), h - 56)
 
-    def test_key_centers_match_the_picture(self):
-        """A 720p-s képről leolvasott helyek (az élő próbák ezekre koppintanak)."""
-        at = {k: (round(x), round(y)) for _r, k, x, y in osk_layout.key_centers(_template(), "wide", 1280, 720, 56)}
-        for k, want in {"q": (49, 454), "show_upper": (98, 574), "í": (246, 574), "ó": (1034, 574),
-                        "BackSpace": (1182, 574), "space": (492, 634), "hide_kb": (1231, 634)}.items():
-            self.assertEqual(at[k], want, k)
+    def test_key_centers_match_the_layout_grid(self):
+        """A 720p-s Normál (wide) kiosztás sorszélei és gombközéppontjai pontosan illeszkednek."""
+        unit = 1280 / osk_layout.COLS
+        row_h = osk_layout.kb_height(720, 1.0) / osk_layout.ROWS
+        top = 720 - 56 - osk_layout.kb_height(720, 1.0)
+        at = {k: (x, y) for _r, k, x, y in osk_layout.key_centers(_template(), "wide", 1280, 720, 56)}
+        self.assertAlmostEqual(at["0"][0], 0.5 * unit, places=3)
+        self.assertAlmostEqual(at["0"][1], top + 0.5 * row_h, places=3)
+        self.assertAlmostEqual(at["BackSpace"][0], 13.75 * unit, places=3)
+        self.assertAlmostEqual(at["Tab"][0], 1.25 * unit, places=3)
+        self.assertAlmostEqual(at["Return"][0], 13.5 * unit, places=3)
+        self.assertAlmostEqual(at["show_upper"][0], 0.625 * unit, places=3)
+        self.assertAlmostEqual(at["show_upper_r"][0], 13.875 * unit, places=3)
+        self.assertAlmostEqual(at["hide_kb"][0], 13.875 * unit, places=3)
+        self.assertAlmostEqual(at["hide_kb"][1], top + 4.5 * row_h, places=3)
 
     def test_center_key_is_laptop_sized(self):
         for w, h in SCREENS:
             m = osk_layout.metrics("center", w, h, 1.0)
             mm = 15.6 * 25.4 * 16 / math.hypot(16, 9) / w
-            self.assertAlmostEqual(m["key"] * m["px"] * mm, 17, delta=0.4)
-            self.assertAlmostEqual(osk_layout.ROW_U * m["px"] * mm, 16, delta=0.4)
+            self.assertAlmostEqual(m["key"] * m["px"] * mm, 17, delta=0.5)
+            self.assertAlmostEqual(osk_layout.ROW_U * m["px"] * mm, 14.5, delta=0.5)
 
-    def test_every_row_fits_and_outlines_exist(self):
-        """Egy szélesebb sor az egész kiosztást összenyomná (a squeekboard a legszélesebb nézethez igazít)."""
+    def test_every_row_fits_and_outlines_and_buttons_exist(self):
+        """Minden nézet minden sora pontosan COLS széles, minden gombnév és cél létezik."""
         t = _template()
-        for view in ("base", "upper", "numbers", "symbols", "eschars"):
-            pts = osk_layout.key_centers(t, "wide", 1280, 720, 56, view=view)
-            self.assertEqual({p[0] for p in pts}, {0, 1, 2, 3}, view)
-            self.assertGreaterEqual(min(p[2] for p in pts), 1280 / 13 / 2 - 0.01, view)
+        views = re.findall(r"(?m)^    ([a-z0-9_]+):\s*$", t.split("\nbuttons:\n")[0].split("\nviews:\n")[1])
+        self.assertEqual(views, ["base", "upper", "symbols", "emoji_1", "emoji_2", "emoji_3"])
+        btns_sec = t.partition("\nbuttons:\n")[2]
+        defined = set()
+        for ln in btns_sec.splitlines():
+            if ln.startswith("    ") and not ln.startswith("     ") and ":" in ln:
+                defined.add(ln.strip().partition(":")[0].strip().strip('"').strip("'"))
+        for view in views:
+            body = re.search(rf"(?ms)^    {re.escape(view)}:\n(.*?)(?=^    \w+:|^\S)", t).group(1)
+            rows = [re.sub(r"\\(.)", r"\1", r).split() for r in re.findall(r'^\s+- "(.*)"$', body, flags=re.M)]
+            self.assertEqual(len(rows), osk_layout.ROWS, view)
+            for row in rows:
+                for k in row:
+                    if len(k) > 1:
+                        self.assertIn(k, defined, f"hiányzó gomb-leírás: {view}/{k}")
+            for w, h in SCREENS:
+                for f in FACTORS:
+                    for v in osk_layout.VARIANTS:
+                        m = osk_layout.metrics(v, w, h, f)
+                        pts = osk_layout.key_centers(t, v, w, h, 56, f, view=view)
+                        self.assertEqual({p[0] for p in pts}, set(range(osk_layout.ROWS)), (view, v, w, f))
+                        left = m["side"] * m["px"]
+                        top = h - 56 - osk_layout.kb_height(h, f)
+                        for p in pts:
+                            self.assertGreater(p[2], left, (view, p))
+                            self.assertLess(p[2], w - left, (view, p))
+                            self.assertGreater(p[3], top, (view, p))
+                            self.assertLess(p[3], h - 56, (view, p))
+            # Minden sor pontosan azonos szélességű (COLS × alapgomb)
+            outline_map = {}
+            cur_b = None
+            for ln in btns_sec.splitlines():
+                if ln.startswith("    ") and not ln.startswith("     ") and ":" in ln:
+                    kp, _, rest = ln.strip().partition(":")
+                    cur_b = kp.strip().strip('"').strip("'")
+                    mo = re.search(r'\boutline:\s*["\']?([^"\'\s,}]+)', rest)
+                    if mo:
+                        outline_map[cur_b] = mo.group(1)
+                elif ln.startswith("        outline:"):
+                    outline_map[cur_b] = ln.split(":", 1)[1].strip().strip('"').strip("'")
+            for i, row in enumerate(rows):
+                rw = sum(osk_layout.KEY_WIDTHS[outline_map.get(k, "default")] for k in row)
+                self.assertAlmostEqual(rw, osk_layout.COLS, places=4, msg=f"{view} sor {i}: {rw}")
         for name in set(re.findall(r'outline: "([^"]+)"', t)):
             self.assertIn(name, osk_layout.KEY_WIDTHS)
             self.assertIn(f"    {name}: {{ width", osk_layout.build_keyboard(t, "center", 1280, 720))
+        for target in set(re.findall(r'(?:set_view|lock_view|unlock_view):\s*"([^"]+)"', btns_sec)):
+            self.assertIn(target, views, f"ismeretlen nézet: {target}")
+        self.assertNotIn("show_prefs", btns_sec)
+        self.assertNotIn("preferences", defined)
 
     def test_same_scale_in_both_directions(self):
         """A panel és a kiosztás aránya egyezik, így a sarkok és a betűk nem torzulnak."""
         for v in osk_layout.VARIANTS:
             m = osk_layout.metrics(v, 1920, 1080, 1.2)
             total = 2 * m["side"] + osk_layout.COLS * m["key"]
-            self.assertAlmostEqual(1920 / total, osk_layout.kb_height(1080, 1.2) / 120, places=6)
+            self.assertAlmostEqual(1920 / total, osk_layout.kb_height(1080, 1.2) / (osk_layout.ROWS * osk_layout.ROW_U), places=6)
 
 
 class VariantSwitchTest(unittest.TestCase):
@@ -141,7 +200,7 @@ class VariantSwitchTest(unittest.TestCase):
             self.assertEqual(osk_layout.variant(), "center")
             center = open(hu, encoding="utf-8").read()
             self.assertNotEqual(wide, center)
-            self.assertEqual(osk_layout.expected_height(), 396, "a magasság váltáskor nem változik")
+            self.assertEqual(osk_layout.expected_height(), 445, "a magasság váltáskor nem változik")
             for sub in ("url", "email", "terminal"):
                 with open(os.path.join(osk_layout.keyboards_dir(), sub, "hu_wide.yaml"), encoding="utf-8") as f:
                     self.assertEqual(f.read(), center)
@@ -202,42 +261,8 @@ class _Anim:
         self.log.append(("hide", False))
 
 
-class RestoreTest(unittest.TestCase):
-    """A billentyűzet után minden ablak visszakapja a méretét."""
-
-    def _restore(self, sizes, orig, shrunk, ident="b"):
-        av, sent = osk_proxy.WindowAvoider(), []
-        av._run_wtype_key = sent.append
-        av.shrunk_app_id, av.shrunk_ident, av.shrunk_size = "app", ident, shrunk
-        av.orig_w, av.orig_h = orig
-        wins = [{"app_id": "app", "identifier": "a", "maximized": True, "active": False},
-                {"app_id": "app", "identifier": "b", "maximized": False, "active": True}]
-        fake = mock.Mock()
-        fake.list_windows.return_value = wins
-        fake.set_window_maximized.side_effect = lambda w: sent.append(w["identifier"])
-        fake.query_toplevel_size.side_effect = lambda app_id=None, timeout=1, identifier=None: sizes[identifier]
-        with mock.patch.object(osk_proxy, "pth_toplevels", fake), \
-                mock.patch.object(osk_proxy, "splitter_running", lambda: False):
-            started = av.start_restore()
-            av.restore_done_ev.wait(2)
-        return started, sent
-
-    def test_window_that_cannot_shrink_enough_is_restored(self):
-        started, sent = self._restore({"b": (1402, 738)}, (1280, 664), (1402, 738))
-        self.assertTrue(started)
-        self.assertEqual(sent[:1], ["b"], "Számológép")
-
-    def test_second_window_of_the_same_app_is_restored(self):
-        started, sent = self._restore({"a": (1280, 664), "b": (1402, 546)}, (1280, 664), (1402, 546))
-        self.assertTrue(started)
-        self.assertEqual(sent[:1], ["b"])
-
-    def test_window_resized_by_someone_else_is_left_alone(self):
-        self.assertEqual(self._restore({"b": (640, 664)}, (1280, 664), (1402, 546))[1], [])
-
-
-class SplitFocusTest(unittest.TestCase):
-    """Osztott nézet: az elrejtő gomb második, akaratlan érintése ne a másik ablakot aktiválja."""
+class SecondTouchTest(unittest.TestCase):
+    """Két ablak egymás mellett: az elrejtő gomb második, akaratlan érintése ne a másik ablakot aktiválja."""
 
     def _close(self, by_hide_key, animations=True):
         import socket
@@ -286,6 +311,12 @@ class StyleTest(unittest.TestCase):
             self.assertEqual(ctl.call_args_list, [mock.call("reload")], "változás nélkül nem indul újra")
             with open(os.path.join(osk_layout.style_dir(), "style.css"), encoding="utf-8") as f:
                 self.assertIn(design.palette("light")["on"], f.read())
+            icon_p = os.path.join(osk_layout.style_dir(), "icons", osk_layout.HIDE_ICON_NAME)
+            self.assertTrue(os.path.isfile(icon_p))
+            with open(icon_p, encoding="utf-8") as f:
+                svg = f.read()
+            self.assertIn('fill="black"', svg)
+            self.assertNotIn("currentColor", svg)
 
     def test_css_uses_design_colors_and_visible_press(self):
         for t in ("light", "dark"):

@@ -123,6 +123,7 @@ OS_RELEASE_FILE=/etc/os-release
 ARCH_OVERRIDE=""
 # Közös frissítési zár (app-update, app-update-recover, update run / check): egyszerre egy
 APP_LOCK_FILE=/run/pi5-touch-home-update.lock
+FAN_LOCK_FILE=/run/pi5-touch-home-fan.lock
 APP_PENDING=$STATE/app-update-pending   # félbemaradt app-frissítés jelzője (helyreállításhoz)
 APP_LOG=$STATE/app-update.log           # a config.sh teljes kimenete (előző futás: .1)
 UPD_LOG=$STATE/update-run.log           # az apt teljes kimenete (előző futás: .1)
@@ -2314,6 +2315,20 @@ case "${1:-}" in
 fan)
     H="$(fan_hwmon)" || { echo "nincs ventilátor" >&2; exit 2; }
     ARG="${2:-}"
+    if [ "$ARG" != auto ]; then
+        # Csak kanonikus decimális 0..100 (vezető nulla nélkül: a "08"/"050" oktálisként
+        # értelmeződne, és a hiba a már kikapcsolt hőzónával hagyná a ventilátort)
+        [[ "$ARG" =~ ^(0|[1-9][0-9]?|100)$ ]] || { echo "rossz érték: $ARG" >&2; exit 64; }
+    fi
+    if command -v flock >/dev/null 2>&1; then
+        [ -e "$FAN_LOCK_FILE" ] || ( umask 077; : >> "$FAN_LOCK_FILE" ) 2>/dev/null || true
+        if { exec 8>>"$FAN_LOCK_FILE"; } 2>/dev/null; then
+            flock -w 5 8 || { echo "a ventilátor-zár foglalt" >&2; exit 75; }
+        elif [ "$(id -u)" -eq 0 ]; then
+            echo "a ventilátor-zár nem nyitható meg ($FAN_LOCK_FILE)" >&2
+            exit 2
+        fi
+    fi
     if [ "$ARG" = auto ]; then
         if ! fan_apply_auto 2>/dev/null; then
             echo "a hőzóna szabályozása nem kapcsolható vissza ($TZ/mode)" >&2
@@ -2321,9 +2336,6 @@ fan)
         fi
         exit 0
     fi
-    # Csak kanonikus decimális 0..100 (vezető nulla nélkül: a "08"/"050" oktálisként
-    # értelmeződne, és a hiba a már kikapcsolt hőzónával hagyná a ventilátort)
-    [[ "$ARG" =~ ^(0|[1-9][0-9]?|100)$ ]] || { echo "rossz érték: $ARG" >&2; exit 64; }
     PWM=$(( 10#$ARG * 255 / 100 ))
     [ -e "$TZ/mode" ] || { echo "a hőzóna módja nem érhető el ($TZ/mode)" >&2; exit 2; }
     if ! echo disabled > "$TZ/mode" 2>/dev/null; then

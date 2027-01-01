@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """Próbaablak a fej nélküli ablakkezelő-teszthez (tests/test-wm.sh).
 
-GTK3 ablak saját fejléc nélkül: a labwc szerveroldali fejlécet (SSD) rajzol rá, ahogy a
+GTK 4-es ablak saját fejléc nélkül: a labwc szerveroldali fejlécet (SSD) rajzol rá, ahogy a
 valódi Linux appokra (Chromium) és a Waydroid ablakokra is. Az app_id a prgname-ből jön,
 így egy `waydroid.*` app_id-vel a labwc szabályai Android-ablakként kezelik.
 
   wm_demo_win.py APP_ID CÍM linux|android light|dark [SZÉLESSÉG MAGASSÁG]
 """
+import os
 import sys
 
-import gi
+os.environ.setdefault("GSK_RENDERER", "cairo")       # sima felület, a próbagépen nincs rá szükség GPU-ra
 
-gi.require_version("Gdk", "3.0")
-gi.require_version("Gtk", "3.0")
+import gi  # noqa: E402
+
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 # A tartalom színe a képernyőkép-ellenőrzéshez is kell (teljes képernyőn ez tölti ki a képet)
@@ -38,36 +41,35 @@ def main(argv):
     GLib.set_prgname(app_id)
     bg, fg = CONTENT[(kind, theme)]
     css = Gtk.CssProvider()
-    css.load_from_data(
+    css.load_from_string(
         f"window, .content {{ background: {bg}; color: {fg}; }}\n"
-        f"label {{ font: 600 20px 'Ubuntu Sans'; }}".encode()
-    )
-    Gtk.StyleContext.add_provider_for_screen(
-        Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        f"label {{ font: 600 20px 'Inter Variable'; }}")
+    Gtk.StyleContext.add_provider_for_display(
+        Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     win = Gtk.Window(title=title)
     win.set_default_size(*size)
-    lbl = Gtk.Label(label=LINES[kind])
-    lbl.set_xalign(0.0)
-    lbl.set_yalign(0.0)
+    lbl = Gtk.Label(label=LINES[kind], xalign=0.0, yalign=0.0)
     lbl.set_margin_start(28)
     lbl.set_margin_top(24)
-    win.add(lbl)
-    win.connect("destroy", Gtk.main_quit)
+    win.set_child(lbl)
+    loop = GLib.MainLoop()
+
+    def on_close(_w):
+        loop.quit()
+        return False
+
     # F11: az app maga kér teljes képernyőt (xdg_toplevel.set_fullscreen), mint a Chromium
-    fs = {"on": False}
-
-    def on_state(_w, ev):
-        fs["on"] = bool(ev.new_window_state & Gdk.WindowState.FULLSCREEN)
-
-    def on_key(_w, ev):
-        if ev.keyval == Gdk.KEY_F11:
-            (win.unfullscreen if fs["on"] else win.fullscreen)()
+    def on_key(_c, keyval, _code, _mods):
+        if keyval == Gdk.KEY_F11:
+            (win.unfullscreen if win.is_fullscreen() else win.fullscreen)()
             return True
         return False
-    win.connect("window-state-event", on_state)
-    win.connect("key-press-event", on_key)
-    win.show_all()
-    Gtk.main()
+    keys = Gtk.EventControllerKey()
+    keys.connect("key-pressed", on_key)
+    win.add_controller(keys)
+    win.connect("close-request", on_close)
+    win.present()
+    loop.run()
     return 0
 
 

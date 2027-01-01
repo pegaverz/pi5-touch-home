@@ -22,12 +22,14 @@ SIDES = {                                   # (bal szél, jobb szél)
 # Az állapot-buborék részei, dp
 PAD, ICON, ICON_GAP, DOT, TIME_W = 16, 22, 10, 8, 47
 STATUS_ICONS = 3                        # legfeljebb ennyi jel van benne a pötty mellett
-# Az appok a sávon, dp: egy app helye (a logóé mindig ekkora) és a legkisebb helye, az ikon, és a buborék széle az utolsó után
-CELL, CELL_LEAST, APP, DOCK_PAD, APPS_MAX = 52, 46, 36, 4, 12
+# Az appok a sávon, dp: egy app helye (a logóé mindig ekkora) és a legkisebb helye, az ikon, a buborék széle az utolsó után,
+# a kitűzött és a kitűzetlen futó appok közti elválasztó helye, és a kitűzött / összes app korlátja
+CELL, CELL_LEAST, APP, DOCK_PAD, SEP_W, APPS_MAX, BAR_APPS_MAX = 52, 46, 36, 4, 12, 12, 20
 
 # bubbles: név → (x, y, szélesség, magasság); zones: [(gomb, bal, jobb)], a sáv teljes magasságában; icons: ennyi app fért ki,
-# a gombjuk neve app0, app1…; logo, cell: a közös buborékban a logó és egy app helyének szélessége
-Layout = namedtuple("Layout", "bubbles zones width icons logo cell", defaults=(0, 0, 0))
+# a gombjuk neve app0, app1…; logo, cell: a közös buborékban a logó és egy app helyének szélessége; split: ennyi kitűzött
+# app után van az elválasztó (0, ha nincs); sep: az elválasztó helyének szélessége képpontban
+Layout = namedtuple("Layout", "bubbles zones width icons logo cell split sep", defaults=(0, 0, 0, 0, 0))
 
 
 def status_width(factor, icons, dot=0.0, time_w=None):
@@ -38,9 +40,10 @@ def status_width(factor, icons, dot=0.0, time_w=None):
 
 
 def compute(width, bar_h, factor, mode="right", ha=False, status_w=None, nav=True, middle=("apps",), apps=0,
-            time_w=None):
-    """A sáv elrendezése `width` széles képernyőn. `factor`: dp → képpont; `nav`: a navigációs gombok nélkül a
-    helyük is eltűnik; `ha`: van-e Otthon gomb; `apps`: ennyi app kerülne a sávra; `time_w`: az idő mért szélessége."""
+            time_w=None, extra=0):
+    """A sáv elrendezése `width` széles képpontban. `factor`: dp → képpont; `nav`: a navigációs gombok nélkül a
+    helyük is eltűnik; `ha`: van-e Otthon gomb; `apps`: ennyi kitűzött app kerülne a sávra; `extra`: ennyi kitűzetlen
+    futó app jönne az elválasztó után; `time_w`: az idő mért szélessége."""
     def px(v):
         return max(1, int(v * factor + 0.5))
     size = pth_design.SIZE
@@ -54,17 +57,28 @@ def compute(width, bar_h, factor, mode="right", ha=False, status_w=None, nav=Tru
         return sum(wide.get(n, px(size["bb_one"])) for n in names) + gap * max(0, len(names) - 1)
     lo, hi = edge, width - edge - span(right)
     after_left = lo + span(left) + gap if left else edge
-    fit = cell = 0
-    if apps:
+    fit = cell = split = sep = 0
+    if apps or extra:
         longest = max(wide["status"], status_width(factor, STATUS_ICONS, 1, time_w))
         shared = tuple("dock" if n == "apps" else n for n in middle)
         wide["dock"] = px(CELL) + px(DOCK_PAD)              # a logó helye a buborék bal szélétől indul
         room = round(hi + wide["status"] - longest - gap - after_left - span(shared), 3)
-        fit = min(apps, APPS_MAX, max(0, int(room // px(CELL_LEAST))))
+        fit_pinned = min(apps, APPS_MAX, max(0, int(room // px(CELL_LEAST))))
+        fit_extra = 0
+        if extra:
+            if fit_pinned:
+                sep_px = px(SEP_W)
+                max_with_sep = max(0, int((room - sep_px) // px(CELL_LEAST)))
+                fit_extra = min(extra, max(0, min(BAR_APPS_MAX, max_with_sep) - fit_pinned))
+                if fit_extra:
+                    split, sep = fit_pinned, sep_px
+            else:
+                fit_extra = min(extra, BAR_APPS_MAX, max(0, int(room // px(CELL_LEAST))))
+        fit = fit_pinned + fit_extra
     if fit:
         middle = shared
-        cell = min(px(CELL), int(room // fit))
-        wide["dock"] += fit * cell
+        cell = min(px(CELL), int((room - sep) // fit))
+        wide["dock"] += fit * cell + sep
     x = (width - span(middle)) / 2
     x = max(after_left, min(x, hi - gap - span(middle)))
     if fit:                     # egész képponton: az ikonok élesek, a rések egyformák
@@ -75,8 +89,16 @@ def compute(width, bar_h, factor, mode="right", ha=False, status_w=None, nav=Tru
             w = wide.get(n, px(size["bb_one"]))
             bubbles[n] = (round(start), y, round(start + w) - round(start), h)
             start += w + gap
-    lay = Layout(bubbles, [], width, fit, px(CELL) if fit else 0, cell)
+    lay = Layout(bubbles, [], width, fit, px(CELL) if fit else 0, cell, split, sep)
     return lay._replace(zones=_zones(lay, gap, edge))
+
+
+def extra_capacity(width, bar_h, factor, mode="right", ha=False, nav=True, pinned=0, time_w=None):
+    """Hány kitűzetlen futó app fér ki `pinned` kitűzött app mellé a sávon."""
+    lay = compute(width, bar_h, factor, mode=mode, ha=ha, nav=nav, apps=pinned, extra=BAR_APPS_MAX, time_w=time_w)
+    if pinned > 0:
+        return max(0, lay.icons - lay.split) if lay.split > 0 else 0
+    return lay.icons
 
 
 def logo_box(layout):
@@ -88,9 +110,23 @@ def logo_box(layout):
 
 
 def app_cells(layout):
-    """Az appok helye a közös buborékban, a logó után, hézag nélkül: [(bal, jobb)]."""
-    x = layout.bubbles["dock"][0] + layout.logo if layout.icons else 0
-    return [(x + i * layout.cell, x + (i + 1) * layout.cell) for i in range(layout.icons)]
+    """Az appok helye a közös buborékban, a logó után: [(bal, jobb)]; az elválasztót átugorja."""
+    if not layout.icons:
+        return []
+    x = layout.bubbles["dock"][0] + layout.logo
+    out = []
+    for i in range(layout.icons):
+        off = layout.sep if layout.split and i >= layout.split else 0
+        a = x + i * layout.cell + off
+        out.append((a, a + layout.cell))
+    return out
+
+
+def sep_x(layout):
+    """A kitűzött és a futó appok közti elválasztó közepe képpontban, vagy None, ha nincs elválasztó."""
+    if not layout.split or not layout.sep or "dock" not in layout.bubbles:
+        return None
+    return layout.bubbles["dock"][0] + layout.logo + layout.split * layout.cell + layout.sep / 2.0
 
 
 def app_rect(layout, i, size):
@@ -150,7 +186,8 @@ def gaps(layout):
 
 def pack(layout):
     return {"bubbles": {k: list(v) for k, v in layout.bubbles.items()}, "zones": [list(z) for z in layout.zones],
-            "width": layout.width, "icons": layout.icons, "logo": layout.logo, "cell": layout.cell}
+            "width": layout.width, "icons": layout.icons, "logo": layout.logo, "cell": layout.cell,
+            "split": layout.split, "sep": layout.sep}
 
 
 def unpack(data):
@@ -158,6 +195,6 @@ def unpack(data):
     try:
         return Layout({str(k): tuple(int(n) for n in v) for k, v in data["bubbles"].items()},
                       [(str(n), int(a), int(b)) for n, a, b in data["zones"]], int(data["width"]),
-                      *(int(data.get(k, 0)) for k in ("icons", "logo", "cell")))
+                      *(int(data.get(k, 0)) for k in ("icons", "logo", "cell", "split", "sep")))
     except (KeyError, TypeError, ValueError, AttributeError):
         return None

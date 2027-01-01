@@ -63,13 +63,13 @@ class Pointer:
         time.sleep(0.05)
         self.button(0)
 
-    def drag(self, x0, y0, x1, y1, steps=24, hold=None):
+    def drag(self, x0, y0, x1, y1, steps=24, hold=None, rest=0.4):
         self.move(x0, y0)
         time.sleep(0.05)
         self.button(1)
         for i in range(1, steps + 1):
             self.move(x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps)
-        time.sleep(0.4)
+        time.sleep(rest)
         if hold:
             hold()
         self.button(0)
@@ -114,7 +114,7 @@ class Probe:
         return sz
 
     def slot_x(self, right, slot):
-        """A jobb oldali gombsor slot-adik helyének közepe: 0 bezárás, 2 lerakás, 3 méret, 4 osztott, 5 teljes képernyő."""
+        """A jobb oldali gombsor slot-adik helyének közepe: 0 bezárás, 2 lerakás, 3 méret, 4 teljes képernyő."""
         m = self.m
         return right - m["pad_x"] - slot * (m["btn_w"] + m["gap"]) - m["btn_w"] / 2
 
@@ -249,19 +249,24 @@ def run(p, app):
     if ssd:
         p.note(app, "11 a felso szelrol huzva marad", ident, full)
     grow()
-    # osztott nézet egy másik ablakkal
+    # félre, mellette egy másik ablak
     other = p.st.spawn("app-pair", [sys.executable, os.path.join(HERE, "wm_demo_win.py"), "pth-demo", "Másik ablak", "linux", "light"])
     time.sleep(2.5)
     p.T.activate_window(p.win(ident))
     time.sleep(0.5)
-    p.st.spawn("splitter", [sys.executable, os.path.join(p.st.src, "splitter.py"), "split"])
-    time.sleep(3)
-    p.note(app, "12 osztott nezet", ident, lambda m, sz: not m and abs(sz[0] - W / 2) < 30)
-    press(W / 2 - 12)
-    p.note(app, "13 osztott nezetbol teljes", ident, full)
+    p.ptr.drag(W / 2, bar * 0.6, 2, work_h / 2)
+    time.sleep(1)
+    tile = W / 2 + (0 if ssd else 40)       # a saját fejlécű app keskeny, láthatatlan szegélyével
+    half = p.note(app, "12a felre", ident, lambda m, sz: not m and abs(sz[0] - tile) < 8)
+    osk(True)
+    p.note(app, "12b felre billentyuzettel", ident, lambda m, sz: not m and sz[0] < W * 0.6 and (sz[1] < half[1] * 0.75 or not ssd))
+    osk(False)
+    p.note(app, "12c felre, utana", ident, lambda m, sz: not m and near(sz, half))
+    press(W / 2)
+    p.note(app, "13 felrol teljes", ident, full)
     time.sleep(1)
     press()
-    p.note(app, "14 osztott nezet utan kisebb", ident, lambda m, sz: not m and near(sz, own))
+    p.note(app, "14 fel utan kisebb", ident, lambda m, sz: not m and near(sz, own))
     other.terminate()
     time.sleep(0.5)
     # szinte teljes méretre húzva a következő kisebb méret újra az alap

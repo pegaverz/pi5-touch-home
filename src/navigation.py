@@ -13,6 +13,8 @@ Szabályok (docs/DESIGN.md):
   - Ház gomb: mindig Kezdőlap (minden app lerakva, overlay bezárva, OSK le).
   - Lerakás (_), Bezárás (X), gyökér-Vissza és külső kilépés/összeomlás:
     mindig a Kezdőlap jön elő; több nyitott appnál más háttérapp nem ugorhat elő.
+    Kivétel: ha a nem teljes méretű (kis, félre vagy negyedbe tett) ablak mellett más
+    is látszik, csak az az egy megy el, a többi a helyén marad (`_others_seen`).
   - App nélkül a launcheren belüli Vissza: overlay -> Beállítások aloldal ->
     szülő oldal -> Kezdőlap.
   - Appváltó: `Layer.OVERLAY` rétegben nyílik a futó app fölé, anélkül hogy
@@ -33,7 +35,6 @@ import event_log as pth_event_log
 import fs_transition as pth_fs_tr
 import fullscreen_watch as pth_fs
 import toplevels as pth_toplevels
-import window_pairs as pth_pairs
 import window_thumbs as pth_thumbs
 
 try:
@@ -562,11 +563,11 @@ class NavigationController:
             "until": time.monotonic() + max(1.0, float(ttl_s)),
         })
 
-    def clear_suppressed(self, app_key="", app_id="", package=""):
+    def clear_suppressed(self, app_key="", app_id="", package="", clear_android=False):
         ak = str(app_key or "").strip().lower()
         aid = str(app_id or "").strip().lower()
         pkg = str(package or "").strip().lower()
-        if not (ak or aid or pkg):
+        if not (ak or aid or pkg or clear_android):
             return
         kept = []
         for it in self._suppressed_launches:
@@ -574,6 +575,11 @@ class NavigationController:
                 (ak and str(it.get("app_key") or "").lower() == ak)
                 or (pkg and str(it.get("pkg") or "").lower() == pkg)
                 or (aid and str(it.get("app_id") or "").lower() == aid)
+                or (clear_android and (
+                    bool(it.get("pkg"))
+                    or str(it.get("app_key") or "").lower().startswith("android:")
+                    or pth_toplevels.is_android_app_id(it.get("app_id"))
+                ))
             )
             if not same:
                 kept.append(it)
@@ -589,12 +595,20 @@ class NavigationController:
             return None
         is_andr = pth_toplevels.is_android_app_id(aid)
         win_pkg = aid.split(".", 1)[1].strip().lower() if aid.lower().startswith("waydroid.") else ""
+        eff_pkg = win_pkg
+        if is_andr and not eff_pkg:
+            eff_pkg = str((pth_android.get_runtime_state() or {}).get("package") or "").strip().lower()
         for it in self._suppressed_launches:
             if is_andr:
                 ip = str(it.get("pkg") or "").strip().lower()
-                if ip and (win_pkg == ip or not win_pkg):
-                    return it.get("mode", "minimize")
-                if str(it.get("app_key") or "").startswith("android:") and not ip:
+                if not ip:
+                    iak = str(it.get("app_key") or "").strip()
+                    if iak.lower().startswith("android:"):
+                        ip = iak.split(":", 1)[1].strip().lower()
+                if ip and ip != "waydroid":
+                    if eff_pkg and eff_pkg == ip:
+                        return it.get("mode", "minimize")
+                elif str(it.get("app_key") or "").lower().startswith("android:") and not eff_pkg:
                     return it.get("mode", "minimize")
             else:
                 spec = it.get("spec")
@@ -839,33 +853,14 @@ class NavigationController:
                 return w
         return None
 
-    def _active_pair_for_fg(self, fg, wins=None):
-        """Visszaadja `(pair, side)` ha az elöl lévő ablak egy aktív (nem lerakott) ablakpár tagja."""
-        try:
-            pairs = pth_pairs.load_pairs()
-        except Exception:
-            return None, None
-        if not pairs:
-            return None, None
-        lst = wins if wins is not None else self._current_windows()
-        w = self._active_win_dict(lst)
-        if w is not None:
-            p, side = pth_pairs.find_pair_for_window(pairs, w)
-            if p is not None and not p.get("minimized") and not p.get("fullscreen_side"):
-                return p, side
-        if isinstance(fg, dict) and fg.get("app_id"):
-            p, side = pth_pairs.find_pair_for_window(pairs, fg)
-            if p is not None and not p.get("minimized") and not p.get("fullscreen_side"):
-                return p, side
-        return None, None
-
     def _header_dims(self):
         """A teljes méretű ablak fejléce a képernyő tetején: (szélesség, magasság)."""
         import design as pth_design
         import ds as pth_ds
-        return self._pair_cover_dims(full=True)[0], pth_ds.dp(pth_design.SIZE["wm_bar"])
+        return self._cover_dims(full=True)[0], pth_ds.dp(pth_design.SIZE["wm_bar"])
 
-    def _pair_cover_dims(self, full=False):
+    def _cover_dims(self, full=False):
+        """Az app helye a képernyőn: a sáv fölött, vagy (`full`) az egész."""
         try:
             import design as pth_design
             import ds as pth_ds
@@ -882,104 +877,22 @@ class NavigationController:
                 g = mon.get_geometry()
                 w, h = int(g.width), int(g.height)
             dock_h = 0 if full else pth_ds.dp(pth_design.SIZE["wb_height"])
-            div_w = pth_ds.dp(pth_pairs.DIV_DP)
-            return w, max(200, h - dock_h), div_w
+            return w, max(200, h - dock_h)
         except Exception:
-            return 1280, 664, 24
+            return 1280, 664
 
-    def _park_active_pair_for_launch(self, app_key="", app_id=""):
-        """3. app indításakor a jelenleg elöl lévő pár együtt kerül a háttérbe és megmarad.
-
-        A1: a pár takaróképe NEM teljes képernyős `grim`-mel készül (amire az új app
-        indítóképe már ráúszhat), hanem a két ablak saját pufferéből áll össze
-        (`prefer_windows=True`), így a főszál sem lassul és sosem kerül rá idegen takarás.
-        """
-        if os.environ.get("PTH_TEST"):
-            return None
-        wins = self._current_windows()
-        pair, side = self._active_pair_for_fg(None, wins=wins)
-        if pair is None:
-            return None
-        new_aid = str(app_id or "").strip().lower()
-        new_ak = str(app_key or "").strip().lower()
-        for mside in ("left", "right"):
-            m = pair.get(mside) or {}
-            maid = str(m.get("app_id") or "").strip().lower()
-            if maid and (maid == new_aid or new_ak == f"win:{maid}"):
-                return None
-        pid = pair["id"]
-        act_s = side if side in ("left", "right") else (pair.get("active_side") or "left")
-        pth_pairs.update_pair(pid, minimized=True, active_side=act_s)
-        w, h, dw = self._pair_cover_dims()
-
-        def _bg_park():
+    def _others_seen(self, wins, win):
+        """Az elöl lévő `win` mellett látszó többi ablak: ezek a lerakásakor és a bezárásakor a helyükön maradnak. Teljes
+        méretűnél üres, akkor is, ha épp a billentyűzet fölé húzódott."""
+        others = pth_toplevels.seen_beside(wins, win)
+        if others and win.get("identifier"):
             try:
-                pth_pairs.capture_pair_thumb(pair, width=w, height=h, div_w=dw, prefer_windows=True)
-                pth_pairs.minimize_pair(pid)
-            except Exception as e:
-                pth_event_log.log_event("nav", "pair_park_err", "navigation", ok=False, err=str(e))
-
-        threading.Thread(target=_bg_park, daemon=True).start()
-        return pid
-
-    def restore_pair_with_cover(self, pair_id, source="switcher"):
-        """Visszaállít egy pár mindkét ablakát takarás alatt, indítókép és villanás nélkül."""
-        pair = pth_pairs.find_pair_by_id(pth_pairs.load_pairs(), pair_id)
-        if pair is None:
-            return False
-        l_ref = pth_pairs.member_ref(pair, "left")
-        r_ref = pth_pairs.member_ref(pair, "right")
-        title = f"{l_ref.get('title') or l_ref.get('app_id') or 'App'} + {r_ref.get('title') or r_ref.get('app_id') or 'App'}"
-        pkey = pth_pairs.pair_thumb_key(pair_id)
-        act_ref = pth_pairs.active_member_ref(pair)
-        self.state.launch_app(
-            make_app_key("win", act_ref.get("app_id") or "pair"),
-            app_id=act_ref.get("app_id") or "",
-            source=source,
-        )
-        self._cancel_exit_cover()
-        if os.environ.get("PTH_TEST") or GLib is None:
-            pth_pairs.restore_pair(pair_id, wait_ready=False)
-            self.commit_home_underneath(reason=f"pair_restore:{source}")
-            return True
-
-        live = getattr(self.app, "live_home", None)
-        if live is not None and live.scenes.reopen(
-                pair, lambda: self.commit_home_underneath(reason=f"pair_restore:{source}")) is True:
-            return True             # a két ablak a helyén, halványból jön elő
-        exit_cover = getattr(self.app, "app_exit", None)
-        pv_path = pth_thumbs.get_thumb_path(pkey) if pkey else ""
-        if exit_cover is None or not getattr(exit_cover, "_layer_mode", False):
-            def _bg_plain():
-                pth_pairs.restore_pair(pair_id, wait_ready=True)
-                GLib.idle_add(lambda: (self.commit_home_underneath(reason=f"pair_restore:{source}"), False)[1])
-            threading.Thread(target=_bg_plain, daemon=True).start()
-            return True
-
-        def _after_commit(egen):
-            def _bg():
-                try:
-                    pth_pairs.restore_pair(pair_id, wait_ready=True, timeout_s=1.4)
-                finally:
-                    GLib.idle_add(lambda: (
-                        self.commit_home_underneath(reason=f"pair_restore:{source}"),
-                        exit_cover.reveal(egen),
-                        False,
-                    )[2])
-            threading.Thread(target=_bg, daemon=True).start()
-
-        exit_cover.show_cover(
-            app_key=pkey,
-            app_id=act_ref.get("app_id") or "",
-            title=title,
-            preview_path=pv_path,
-            has_header=False,
-            full_cover=False,
-            is_pair=True,
-            action=f"pair_restore:{source}",
-            on_committed=_after_commit,
-        )
-        return True
+                import osk_proxy as pth_osk_proxy
+                if pth_osk_proxy.read_osk_lifted() == win["identifier"]:
+                    return []
+            except ImportError:
+                pass
+        return others
 
     def _front_is_small(self, wins=None):
         """Igaz, ha elöl nem teljes méretű linuxos ablak van. Nyitott billentyűzetnél hamis: olyankor a teljes
@@ -992,7 +905,7 @@ class NavigationController:
 
     def _run_with_exit_cover(self, fg, app_key="", wins=None, action_name="exit",
                              capture_before=True, allow_cached=True, pre_texture=None, need_image=False,
-                             pair=None, snapshot=False,
+                             snapshot=False,
                              on_covered=None, hide_fn=None, on_done=None, on_stay=None):
         """Egyetlen atomi, animált kilépési folyamat: takarás -> fejléc/ablak elrejtés -> zsugorodó/halványuló eltűnés.
 
@@ -1006,15 +919,15 @@ class NavigationController:
         Kezdőlap él."""
         exit_cover = getattr(self.app, "app_exit", None)
         use_cover = (
-            (fg is not None or pair is not None)
+            fg is not None
             and exit_cover is not None
             and getattr(exit_cover, "_layer_mode", False)
             and not os.environ.get("PTH_TEST")
             and GLib is not None
-            and not (pair is None and self._front_is_small(wins))
+            and not self._front_is_small(wins)
         )
         live = getattr(self.app, "live_home", None)
-        if snapshot and pair is None and callable(hide_fn) and live is not None and not os.environ.get("PTH_TEST"):
+        if snapshot and callable(hide_fn) and live is not None and not os.environ.get("PTH_TEST"):
             # Bezárás: a kis ablak helyben tűnik el, a méretváltás közepén onnan, ahol tart
             if live.vanish(hide_fn, on_done, on_stay, lambda: self._run_with_exit_cover(
                     fg, app_key=app_key, wins=wins, action_name=action_name, capture_before=capture_before,
@@ -1028,7 +941,7 @@ class NavigationController:
                 def _plain():
                     gone = None
                     try:
-                        if capture_before and pair is None:
+                        if capture_before:
                             self._capture_fg_thumb(wins=wins, sync=True)
                         gone = hide_fn()
                     except Exception as e:
@@ -1045,21 +958,7 @@ class NavigationController:
                 on_done()
             return
 
-        if pair is not None:
-            l_ref = pth_pairs.member_ref(pair, "left")
-            r_ref = pth_pairs.member_ref(pair, "right")
-            info = {
-                "key": pth_pairs.pair_thumb_key(pair["id"]),
-                "app_id": l_ref.get("app_id") or "",
-                "pkg": "",
-                "title": f"{l_ref.get('title') or l_ref.get('app_id') or 'App'} + {r_ref.get('title') or r_ref.get('app_id') or 'App'}",
-                "has_header": False,
-                "full_cover": False,
-            }
-            pw, ph, pdw = self._pair_cover_dims()
-        else:
-            info = self._exit_info_for_fg(fg, app_key=app_key, wins=wins)
-            pw = ph = pdw = 0
+        info = self._exit_info_for_fg(fg, app_key=app_key, wins=wins)
         seq = getattr(self, "_exit_seq", 0) + 1
         self._exit_seq = seq
 
@@ -1117,7 +1016,6 @@ class NavigationController:
                 header=pth_fs_tr.region_texture(header),
                 has_header=info["has_header"],
                 full_cover=info["full_cover"],
-                is_pair=(pair is not None),
                 action=action_name,
                 on_committed=_after_commit,
             )
@@ -1129,13 +1027,8 @@ class NavigationController:
                 cap, screen, header = "", None, None
                 try:
                     if (osk_open or snapshot) and not info["pkg"]:
-                        w, h, _dw = self._pair_cover_dims(full=info["full_cover"])
-                        screen = pth_fs_tr.capture_region(0, 0, w, h)
-                    if pair is not None and screen is None:
-                        cap = pth_pairs.capture_pair_thumb(
-                            pair, width=pw, height=ph, div_w=pdw, prefer_windows=osk_open,
-                        ) or ""
-                    elif screen is None and not snapshot:
+                        screen = pth_fs_tr.capture_region(0, 0, *self._cover_dims(full=info["full_cover"]))
+                    if screen is None and not snapshot:
                         if not info["full_cover"]:      # a fejléc maga, így mozgás közben sem ugrik
                             header = pth_fs_tr.capture_region(0, 0, *self._header_dims())
                         cap = self._capture_fg_thumb(wins=wins, sync=True)
@@ -1144,11 +1037,6 @@ class NavigationController:
                     cap = ""
                 finally:
                     GLib.idle_add(lambda: (_present_cover(cap, screen, header), False)[1])
-                if pair is not None and screen is not None:     # az Appváltó kártyájához
-                    try:
-                        pth_pairs.capture_pair_thumb(pair, width=pw, height=ph, div_w=pdw, prefer_windows=True)
-                    except (OSError, ValueError, RuntimeError) as e:
-                        pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="pair_thumb", err=str(e))
             threading.Thread(target=_bg_cap, daemon=True).start()
         else:
             _present_cover("")
@@ -1216,22 +1104,16 @@ class NavigationController:
             self._hide_osk_if_open()
             self.app._show_raw("home", push=False)
 
-        active_pair, pair_side = self._active_pair_for_fg(fg, wins=wins)
-
         fs_wins = [w for w in (wins or ()) if w.get("fullscreen") and not w.get("minimized")]
 
         def _hide_home():
             fs_back = self._forget_fullscreen(fs_wins)
-            if active_pair is not None:
-                act_s = pair_side if pair_side in ("left", "right") else (active_pair.get("active_side") or "left")
-                pth_pairs.update_pair(active_pair["id"], minimized=True, active_side=act_s)
-                pth_pairs.request_splitter_detach(wait_s=0.35, pair_id=active_pair["id"])
             pth_toplevels.minimize_all_app_windows()
             if fs_wins:
                 threading.Thread(target=self._finish_fullscreen_exit, args=(fs_wins, fs_back), daemon=True).start()
 
         if on_gone is not None:
-            self._leave_under_live(wins, active_pair, _covered, _hide_home, on_gone, thumb=reason == "live")
+            self._leave_under_live(wins, _covered, _hide_home, on_gone, thumb=reason == "live")
             self.persist_state()
             return
 
@@ -1242,7 +1124,6 @@ class NavigationController:
             action_name=f"home:{reason}",
             capture_before=True,
             need_image=bool(fs_wins),
-            pair=active_pair,
             on_covered=_covered,
             hide_fn=_hide_home,
             on_done=self._focus_launcher_window,
@@ -1255,7 +1136,7 @@ class NavigationController:
         if done is not None:
             done.wait(timeout_s)
 
-    def _leave_under_live(self, wins, pair, covered, hide_fn, on_gone, thumb=True):
+    def _leave_under_live(self, wins, covered, hide_fn, on_gone, thumb=True):
         """Az app lerakása az élő kép alatt; az Appváltó kártyájának képe az ablakból készül, nem a képernyőről."""
         self._exit_seq = getattr(self, "_exit_seq", 0) + 1
         self._left = left = threading.Event()
@@ -1269,12 +1150,7 @@ class NavigationController:
 
         def _work():
             try:
-                if not thumb:
-                    pass
-                elif pair is not None:
-                    w, h, dw = self._pair_cover_dims()
-                    pth_pairs.capture_pair_thumb(pair, width=w, height=h, div_w=dw, prefer_windows=True)
-                else:
+                if thumb:
                     self._capture_fg_thumb(wins=wins, sync=True, allow_screen=False)
             except (OSError, ValueError, RuntimeError) as e:
                 pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="live_thumb", err=str(e))
@@ -1333,23 +1209,15 @@ class NavigationController:
             return
         self._suppress_win_until = time.monotonic() + 2.0
         fg = self._detect_foreground_app(wins)
-        pair, side = self._active_pair_for_fg(fg, wins=wins)
 
         def _covered():
             if getattr(self.app, "android_header", None) is not None:
                 self.app.android_header.hide_immediate()
             self._hide_osk_if_open()
 
-        def _hide():
-            if pair is not None:
-                act_s = side if side in ("left", "right") else (pair.get("active_side") or "left")
-                pth_pairs.update_pair(pair["id"], minimized=True, active_side=act_s)
-                pth_pairs.request_splitter_detach(wait_s=0.35, pair_id=pair["id"])
-            pth_toplevels.minimize_all_app_windows()
-
         self._run_with_exit_cover(
             fg, app_key=(fg or {}).get("app_key") or "", wins=wins, action_name=f"page:{reason}",
-            pair=pair, on_covered=_covered, hide_fn=_hide, on_done=self._focus_launcher_window,
+            on_covered=_covered, hide_fn=pth_toplevels.minimize_all_app_windows, on_done=self._focus_launcher_window,
         )
 
     def open_settings(self, path, reason="ui"):
@@ -1373,13 +1241,14 @@ class NavigationController:
 
     def note_app_launch(self, app_key, app_id="", package="", source="ui"):
         self._cancel_exit_cover()
+        is_new_andr = bool(package or str(app_key or "").startswith("android:"))
         # Ha másik app éppen töltődik, nyomjuk el a megjelenését, hogy ne ugorjon az új app elé
         splash = getattr(self.app, "android_splash", None)
         if splash is not None and hasattr(splash, "is_loading") and splash.is_loading():
             cur_meta = splash.loading_entry() if hasattr(splash, "loading_entry") else None
             if isinstance(cur_meta, dict):
                 cur_key = str(cur_meta.get("app_key") or "")
-                if cur_key and cur_key != str(app_key or ""):
+                if cur_key and cur_key != str(app_key or "") and not (is_new_andr and cur_key.startswith("android:")):
                     self.suppress_launch(
                         app_key=cur_key,
                         app_id=cur_meta.get("app_id") or "",
@@ -1387,10 +1256,8 @@ class NavigationController:
                         spec=cur_meta.get("spec"),
                         mode="minimize",
                     )
-        self.clear_suppressed(app_key=app_key, app_id=app_id, package=package)
-        parked_pid = self._park_active_pair_for_launch(app_key=app_key, app_id=app_id)
-        if parked_pid is None:
-            self._capture_fg_thumb()
+        self.clear_suppressed(app_key=app_key, app_id=app_id, package=package, clear_android=is_new_andr)
+        self._capture_fg_thumb()
         k = pth_thumbs.thumb_key(app_id, package)
         if k:
             pth_thumbs.record_mru(k)
@@ -1410,7 +1277,7 @@ class NavigationController:
         if self.is_first_run():
             return
         live = getattr(self.app, "live_home", None)
-        if live is not None and live.scenes.busy() is True:         # a két ablak előbb a helyére ér
+        if live is not None and live.scenes.busy() is True:         # az ablak előbb a helyére ér
             live.scenes.later(self.open_switcher_over_app)
             return
         if live is not None and live.opening() is True:
@@ -1475,7 +1342,7 @@ class NavigationController:
             pth_thumbs.record_mru(key)
         osk_h = self._osk_height()
         self._hide_osk_if_open()
-        sw.open_from_live(live, wins, self._active_pair_for_fg(None, wins=wins)[0], osk_h)
+        sw.open_from_live(live, wins, osk_h)
 
     def _osk_height(self):
         """A kint lévő billentyűzet magassága képpontban, vagy 0."""
@@ -1524,13 +1391,14 @@ class NavigationController:
             app_key = make_app_key("android", pkg)
         else:
             app_key = make_app_key("win", aid)
+        is_new_andr = bool(pkg or app_key.startswith("android:"))
         # Ha másik app éppen töltődik, nyomjuk el a megjelenését
         splash = getattr(self.app, "android_splash", None)
         if splash is not None and hasattr(splash, "is_loading") and splash.is_loading():
             cur_meta = splash.loading_entry() if hasattr(splash, "loading_entry") else None
             if isinstance(cur_meta, dict):
                 cur_key = str(cur_meta.get("app_key") or "")
-                if cur_key and cur_key != app_key:
+                if cur_key and cur_key != app_key and not (is_new_andr and cur_key.startswith("android:")):
                     self.suppress_launch(
                         app_key=cur_key,
                         app_id=cur_meta.get("app_id") or "",
@@ -1538,7 +1406,7 @@ class NavigationController:
                         spec=cur_meta.get("spec"),
                         mode="minimize",
                     )
-        self.clear_suppressed(app_key=app_key, app_id=aid, package=pkg)
+        self.clear_suppressed(app_key=app_key, app_id=aid, package=pkg, clear_android=is_new_andr)
         self.state.launch_app(app_key, app_id=aid, package=pkg, source="switcher")
         self._pending_launch = (time.monotonic(), app_key)
         self._seen_active_window = False
@@ -1547,7 +1415,8 @@ class NavigationController:
 
     def minimize_active(self, source="ui", live_ok=True):
         """Lerakás: ugyanaz a mozgás, mint a Kezdőlap gombnál. `live_ok`: hamissal az élő kép hív vissza, ha mégsem
-        tudja vinni; akkor (és ahol el sem indulhat) a kilépő takarás jön."""
+        tudja vinni; akkor (és ahol el sem indulhat) a kilépő takarás jön. Ha a kis vagy félre tett ablak mellett más is
+        látszik, csak az az egy kerül le."""
         live = getattr(self.app, "live_home", None)
         if live_ok and live is not None:
             if live.busy() is True:
@@ -1555,6 +1424,12 @@ class NavigationController:
             if self._reopening(live):
                 self.go_home(reason=f"minimize:{source}")
                 return
+        wins = self._current_windows()
+        win = self._active_win_dict(wins)
+        if self._others_seen(wins, win):
+            self._put_down(win, wins, source)
+            return
+        if live_ok and live is not None:
             if live.moving() is not True:
                 live.abort()
             if live.press(lambda: self.minimize_active(source=source, live_ok=False)) is True:
@@ -1563,7 +1438,6 @@ class NavigationController:
         self._pending_launch = None
         self._seen_active_window = False
         self._suppress_win_until = time.monotonic() + 2.0
-        wins = self._current_windows()
         fg = self._detect_foreground_app(wins)
         app_key = fg["app_key"] if fg else ((self.state.active_app or {}).get("app_key") or "")
         live = self._live_app_keys(wins)
@@ -1579,24 +1453,14 @@ class NavigationController:
             if os.environ.get("PTH_TEST"):
                 _covered()
                 return
-            active_pair, pair_side = self._active_pair_for_fg(fg, wins=wins)
-
-            def _hide_min():
-                if active_pair is not None:
-                    act_s = pair_side if pair_side in ("left", "right") else (active_pair.get("active_side") or "left")
-                    pth_pairs.update_pair(active_pair["id"], minimized=True, active_side=act_s)
-                    pth_pairs.request_splitter_detach(wait_s=0.35, pair_id=active_pair["id"])
-                pth_toplevels.minimize_all_app_windows()
-
             self._run_with_exit_cover(
                 fg,
                 app_key=app_key,
                 wins=wins,
                 action_name=f"minimize:{source}",
                 capture_before=True,
-                pair=active_pair,
                 on_covered=_covered,
-                hide_fn=_hide_min,
+                hide_fn=pth_toplevels.minimize_all_app_windows,
                 on_done=self._focus_launcher_window,
             )
         else:
@@ -1628,6 +1492,24 @@ class NavigationController:
                 on_done=lambda: self._activate_app_dest(res["dest"]),
             )
 
+    def _put_down(self, win, wins, source):
+        """Egyetlen ablak lerakása: a mellette látszó a helyén marad, a Kezdőlap nem jön elő."""
+        self.state._log("put_down", app=str(win.get("app_id") or ""), reason=f"minimize:{source}")
+        self._pending_launch = None
+
+        def _hide():
+            self._capture_fg_thumb(wins=wins, sync=True, allow_screen=False)
+            pth_toplevels.minimize_window(win)
+
+        def _plain():
+            def _work():
+                _hide()
+                GLib.idle_add(lambda: (self._hide_osk_if_open(), False)[1])
+            threading.Thread(target=_work, daemon=True).start()
+        live = getattr(self.app, "live_home", None)
+        if live is None or live.put_down(_hide, self._hide_osk_if_open, _plain) is not True:
+            _plain()
+
     def _close_target(self, wins):
         """(app, ablak): a legfelső látható ablak, ugyanaz, amelyet az Android-fejléc is mutat."""
         hdr = getattr(self.app, "android_header", None)
@@ -1648,17 +1530,11 @@ class NavigationController:
         self._suppress_win_until = time.monotonic() + 2.0
         wins = self._current_windows()
         fg, w_fg = self._close_target(wins)
-        active_pair, pair_side = self._active_pair_for_fg(fg, wins=wins)
-        survivor_ref = None
-        if active_pair is not None and pair_side in ("left", "right"):
-            # X csak az aktív ablakot zárja be, NEM a párt -> a másik tag teljes méretű lesz és elöl marad!
-            survivor_ref = pth_pairs.member_ref(active_pair, pth_pairs.other_side(pair_side))
-            going_launcher = False
         app_key = fg["app_key"] if fg else ((self.state.active_app or {}).get("app_key") or "")
         self._closing = []
         self._set_question(False)
         if fg is not None and w_fg is not None and not app_key.startswith("android:") and not os.environ.get("PTH_TEST"):
-            self._close_window(fg, w_fg, wins, active_pair, survivor_ref, reason=f"close:{source}")
+            self._close_window(fg, w_fg, wins, reason=f"close:{source}")
             return
         info = self._exit_info_for_fg(fg, app_key=app_key, wins=wins)
         pre_tex = None
@@ -1671,47 +1547,57 @@ class NavigationController:
         live = self._live_app_keys(wins)
         res = self.state.close_app(app_key=app_key, live_app_keys=live, reason=f"close:{source}")
         dest = res["dest"]
-        if survivor_ref is None:
-            going_launcher = (dest.get("kind") == "launcher")
+        going_launcher = (dest.get("kind") == "launcher")
+
+        close_pkg = (
+            ((fg or {}).get("package") or app_key.split(":", 1)[1])
+            if app_key.startswith("android:") else ""
+        )
+        if app_key.startswith("android:") and not pth_android.valid_package(close_pkg):
+            close_pkg = pth_android.read_running_state()[0]
+        hdr = getattr(self.app, "android_header", None)
+        if close_pkg and hdr is not None and hasattr(hdr, "mark_closed"):
+            hdr.mark_closed(close_pkg)
+        close_ticket = (
+            pth_android.begin_close_app(close_pkg, keep_hidden=True)
+            if app_key.startswith("android:") and pth_android.valid_package(close_pkg) else None
+        )
 
         def _covered():
             if getattr(self.app, "android_header", None) is not None:
-                self.app.android_header.hide_immediate()
+                if close_pkg:
+                    self.app.android_header.hide_immediate(closed_pkg=close_pkg)
+                else:
+                    self.app.android_header.hide_immediate()
             self._hide_osk_if_open()
             if going_launcher:
                 self._apply_launcher_dest(dest)
 
         if os.environ.get("PTH_TEST"):
-            if active_pair is not None:
-                pth_pairs.remove_pair(active_pair["id"])
             _covered()
-            if not going_launcher and survivor_ref is None:
+            if not going_launcher:
                 self._activate_app_dest(dest)
             return
 
         def _do_close():
-            if active_pair is not None:
-                pth_pairs.remove_pair(active_pair["id"])
-                pth_pairs.request_splitter_detach(wait_s=0.35, pair_id=active_pair["id"])
             if app_key.startswith("android:"):
-                pkg = (fg or {}).get("package") or app_key.split(":", 1)[1]
-                if pth_android.valid_package(pkg):
-                    pth_android.close_app(pkg, keep_hidden=True, wait=False)
+                if close_ticket is not None:
+                    if not pth_android.is_close_superseded(close_ticket):
+                        if going_launcher and not pth_android.is_any_opened_since(close_ticket):
+                            pth_toplevels.minimize_all_app_windows()
+                        pth_android.close_app(close_pkg, keep_hidden=True, wait=False, ticket=close_ticket)
                 else:
+                    if going_launcher:
+                        pth_toplevels.minimize_all_app_windows()
                     pth_android.close_active()
             elif w_fg is not None:
                 pth_toplevels.close_window(w_fg)
             elif fg and fg.get("app_id"):
                 pth_toplevels.close_window({"app_id": fg["app_id"]})
-            if survivor_ref is not None:
-                pth_toplevels.set_window_maximized(survivor_ref, on=True)
-                pth_toplevels.activate_window(survivor_ref)
-            elif going_launcher:
+            if going_launcher and not app_key.startswith("android:"):
                 pth_toplevels.minimize_all_app_windows()
 
         def _done():
-            if survivor_ref is not None:
-                return
             if going_launcher:
                 self._focus_launcher_window()
                 if getattr(self.app, "android_header", None) is not None:
@@ -1732,33 +1618,29 @@ class NavigationController:
             on_done=_done,
         )
 
-    def _close_window(self, fg, win, wins, pair, survivor_ref, reason):
-        """Linux- vagy Chromium-ablak bezárása: a Kezdőlap (párnál a másik ablak) csak akkor jön, ha az ablak
-        tényleg eltűnt. Ha az app kérdez vagy lassan zárul, minden a helyén marad."""
+    def _close_window(self, fg, win, wins, reason):
+        """Linux- vagy Chromium-ablak bezárása: a Kezdőlap csak akkor jön, ha az ablak tényleg eltűnt. Ha az app kérdez vagy
+        lassan zárul, minden a helyén marad. Ami a kis vagy félre tett ablak mellett látszik, az a helyén marad, és a
+        Kezdőlap sem jön elő."""
+        one = bool(self._others_seen(wins, win))
 
         def _close():
             pth_toplevels.close_window(win)
             left, _asks = pth_close.wait_closed([win], CLOSE_COVER_WAIT_S)
-            if pair is None:
+            if not one:
                 # A maradó ablak mögül is: ha a kérdés után bezárul, ne egy másik app villanjon elő
                 self._minimize_others(left)
-            elif not left:
-                pth_pairs.remove_pair(pair["id"])
-                pth_pairs.request_splitter_detach(wait_s=0.35, pair_id=pair["id"])
-                pth_toplevels.set_window_maximized(survivor_ref, on=True)
-                pth_toplevels.activate_window(survivor_ref)
             return not left
 
         def _stay():
             self._suppress_win_until = 0.0
             self._seen_active_window = True
-            # Párnál a felező veszi észre a későbbi bezárást, és a másik ablakot teszi teljes méretűre
-            self._closing = [dict(win)] if pair is None else []
+            self._closing = [dict(win)]
             self._set_question(True)
             self._closing_changed(self._current_windows())
 
         def _done():
-            self._window_closed(win, fg["app_key"], wins, reason, pair is None)
+            self._window_closed(win, fg["app_key"], wins, reason, not one)
 
         def _cover():
             self._run_with_exit_cover(
@@ -1766,9 +1648,18 @@ class NavigationController:
                 capture_before=True, allow_cached=False, need_image=True, snapshot=True,
                 hide_fn=_close, on_done=_done, on_stay=_stay,
             )
-        live = getattr(self.app, "live_home", None)
-        if pair is None or live is None or live.scenes.outlive(win, survivor_ref, pair, _close, _done, _stay, _cover) is not True:
+
+        def _plain():
+            def _work():
+                gone = _close()
+                GLib.idle_add(lambda: ((_done if gone else _stay)(), False)[1])
+            threading.Thread(target=_work, daemon=True).start()
+        if not one:
             _cover()
+            return
+        live = getattr(self.app, "live_home", None)
+        if live is None or live.vanish(_close, _done, _stay, _plain, one=True) is not True:
+            _plain()
 
     def _set_question(self, on):
         """A billentyűzet kapujának: a kérdés gombjára tett koppintás ne hozza fel a billentyűzetet."""
@@ -1783,17 +1674,21 @@ class NavigationController:
             lambda h: not any(pth_toplevels.ref_matches_window(r, h, strict_identifier=False) for r in refs))
 
     def _window_closed(self, win, app_key, wins, reason, to_home):
-        """Az ablak eltűnt: előnézet törlése, és ha nem volt párban, a Kezdőlap."""
+        """Az ablak eltűnt: előnézet törlése, és ha nem látszik mellette más, a Kezdőlap."""
         pth_thumbs.delete_thumb(app_key)
         pth_thumbs.delete_window_thumbs(win, also_plain=False)
+        if not to_home:                 # az ott maradó ablak az aktív app
+            self._hide_osk_if_open()
+            self._suppress_win_until = 0.0
+            self.on_windows_changed(self._current_windows())
+            return
         res = self.state.close_app(app_key=app_key, live_app_keys=self._live_app_keys(wins), reason=reason)
         if getattr(self.app, "android_header", None) is not None:
             self.app.android_header.hide_immediate()
         self._hide_osk_if_open()
-        if to_home:
-            self._apply_launcher_dest(res["dest"])
-            if getattr(self.app, "android_header", None) is not None:
-                self.app.android_header.refresh()
+        self._apply_launcher_dest(res["dest"])
+        if getattr(self.app, "android_header", None) is not None:
+            self.app.android_header.refresh()
 
     def _closing_changed(self, wins):
         """A kérdező vagy lassan záruló ablak sorsa. Igaz, ha épp most zárult be: jön a következő kérdező app,
@@ -1818,7 +1713,8 @@ class NavigationController:
         self._seen_active_window = False
         self._set_question(False)
         self._cancel_exit_cover()
-        self._window_closed(first, key, wins, "close:answered", True)
+        # Ami mellette látszott, azt a bezárás nem rakta le: olyankor az marad elöl
+        self._window_closed(first, key, wins, "close:answered", not pth_toplevels.has_visible_app_window(wins))
         return True
 
     def show_questions(self, windows):
@@ -1829,8 +1725,6 @@ class NavigationController:
 
         def _front():
             for w in reversed(windows):
-                if w.get("paired"):         # a felbontott pár tagja fél szélességű maradt
-                    pth_toplevels.set_window_maximized(w, on=True)
                 pth_toplevels.activate_window(w)
             self._minimize_others(windows)
             GLib.idle_add(_shown)

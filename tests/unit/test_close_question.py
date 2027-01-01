@@ -110,7 +110,6 @@ class CloseButtonTest(unittest.TestCase):
             def __init__(self, target, args=(), daemon=None):
                 self.start = lambda: target(*args)
         self.left = ([], [])
-        self.pair = (None, "")
         T = navigation.pth_toplevels
         for p in (mock.patch.dict(os.environ),
                   mock.patch.object(navigation, "threading", types.SimpleNamespace(Thread=NowThread)),
@@ -120,16 +119,13 @@ class CloseButtonTest(unittest.TestCase):
                   mock.patch.object(navigation.pth_close, "wait_closed", side_effect=lambda *_a, **_k: self.left),
                   mock.patch.object(T, "close_window", side_effect=lambda w: self.log.append(("zár", w["id"]))),
                   mock.patch.object(T, "minimize_matching_windows", side_effect=lambda _p: self.log.append("többi le")),
-                  mock.patch.object(T, "set_window_maximized", side_effect=lambda *_a, **_k: self.log.append("teljes")),
+                  mock.patch.object(T, "set_window_maximized", side_effect=lambda *_a, **_k: self.fail("nem nőhet meg")),
                   mock.patch.object(T, "activate_window", side_effect=lambda w: self.log.append(("előre", w.get("id")))),
-                  mock.patch.object(navigation.pth_pairs, "remove_pair", side_effect=lambda _i: self.log.append("pár vége")),
-                  mock.patch.object(navigation.pth_pairs, "request_splitter_detach"),
                   mock.patch.object(navigation.pth_thumbs, "delete_thumb"),
                   mock.patch.object(navigation.pth_thumbs, "delete_window_thumbs"),
                   mock.patch.object(navigation.pth_android, "get_runtime_state", return_value={}),
                   mock.patch.object(navigation.pth_android, "get_open_packages", return_value=[]),
                   mock.patch.object(nav, "is_first_run", return_value=False),
-                  mock.patch.object(nav, "_active_pair_for_fg", side_effect=lambda *_a, **_k: self.pair),
                   mock.patch.object(nav, "_focus_launcher_window"),
                   mock.patch.object(nav, "_is_osk_settling", return_value=False),
                   mock.patch.object(nav, "_hide_osk_if_open"),
@@ -176,23 +172,28 @@ class CloseButtonTest(unittest.TestCase):
         self._windows(win(1, minimized=True))
         self.assertEqual(self.nav._closing, [])
 
-    def test_split_view(self):
-        self.pair = ({"id": "p1", "left": {"identifier": "id1"}, "right": {"identifier": "id2"}}, "left")
-        self.left = ([self.wins[0]], [self.wins[0]])
+    def test_window_beside_stays(self):
+        a, b = win(1, active=True, maximized=False), win(2, maximized=False)
+        self.wins[:] = [a, b]
+        self.left = ([a], [a])
         self.nav.close_active("dbus")
-        self.assertEqual(self.log, ["kép", ("zár", 1), "takarás el"], "a pár együtt marad")
-        self.log.clear()
-        self.left = ([], [])
+        self.assertEqual(self.log, [("zár", 1)], "a kérdező ablak mellől semmi nem tűnik el")
+        self._windows(dict(b, active=True))
+        self.assertEqual(self.log, [("zár", 1), "takarás el"], "a válasz után sem jön a Kezdőlap, és a másik nem nő meg")
+        self.assertEqual(self.nav.state.active_app["app_id"], b["app_id"])
+
+    def test_closed_beside_another(self):
+        a, b = win(1, active=True, maximized=False), win(2, maximized=True)
+        self.wins[:] = [a, b]
         self.nav.close_active("dbus")
-        self.assertNotIn("home", self.log)
-        self.assertEqual(self.log[2:5], ["pár vége", "teljes", ("előre", None)])
+        self.assertEqual(self.log, [("zár", 1)])
 
     def test_questions_from_the_switcher_come_one_after_the_other(self):
         self.nav.app.app_switcher = types.SimpleNamespace(is_visible=lambda: False, close=lambda **_k: self.log.append("Appváltó el"))
-        a, b = win(1, active=True), win(2, paired=True)
+        a, b = win(1, active=True), win(2)
         self.wins[:] = [a, b]
         self.nav.show_questions([a, b])
-        self.assertEqual(self.log[-5:], ["teljes", ("előre", 2), ("előre", 1), "többi le", "Appváltó el"])
+        self.assertEqual(self.log[-4:], [("előre", 2), ("előre", 1), "többi le", "Appváltó el"])
         self._windows(b)
         self.assertEqual(self.log[-1], ("előre", 2))
         self.assertNotIn("home", self.log)

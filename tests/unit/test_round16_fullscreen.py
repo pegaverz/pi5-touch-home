@@ -203,7 +203,6 @@ class TestFullscreenDecideCases(unittest.TestCase):
     def test_blocked_during_resize_cooldown_prevents_oscillation(self):
         self.assertTrue(fullscreen_watch.enter_blocked(100.0, rt_mtime=98.0, cooldown_s=3.5))
         self.assertFalse(fullscreen_watch.enter_blocked(105.0, rt_mtime=100.0, cooldown_s=3.5))
-        self.assertTrue(fullscreen_watch.enter_blocked(105.0, splitter_running=True))
         self.assertTrue(
             fullscreen_watch.enter_blocked(105.0, android_sz=(1280, 616), rest_sz=(1280, 620))
         )
