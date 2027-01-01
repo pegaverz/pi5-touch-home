@@ -73,6 +73,14 @@ MEDIA_QUERY = ("dumpsys media_session 2>/dev/null | "
 MEDIA_PLAYING, MEDIA_BUFFERING = 3, 6    # android.media.session.PlaybackState
 STALL_S = 12.0             # ennyi ideig álló pozíciójú töltés már gyanús
 STALL_REPEAT_S = 60.0      # tartós töltésnél ennyi idő múlva jelez újra
+# A mi elrejtésünk: csak az adott app Android-sávjai, csak a kézi teljes képernyő idejére. A tulajdonság az Android
+# újraindulásával elvész, a beállítás nem: a root segéd ebből látja, hogy a talált érték már csak maradvány
+IMMERSIVE_PROP = "waydroid.pth_immersive"
+IMMERSIVE_WAIT_S = 0.7     # ennyit várunk, amíg az Android tényleg átrendezi a sávokat
+IMMERSIVE_STEP_S = 0.03
+BARS_QUERY = "dumpsys window displays 2>/dev/null | grep -E 'InsetsSource type=ITYPE_(STATUS|NAVIGATION)_BAR ' | head -n 2"
+# Az értesítési panel és a gyorsbeállítás soha ne nyíljon le (újra elküldve nem változtat semmit)
+PANEL_LOCK_CMD = "cmd statusbar send-disable-flag statusbar-expansion >/dev/null 2>&1; cmd statusbar collapse >/dev/null 2>&1"
 DRAWN_QUERY = ("dumpsys window windows 2>/dev/null | "
                "grep -E 'Window #|mCurrentFocus=|mDrawState=|mHasSurface=|mViewVisibility=|isReadyForDisplay'")
 DRAWN_QUERY_TIMEOUT_S = 1.5
@@ -341,6 +349,25 @@ def parse_ime_top(text):
     return int(m.group(1)) if m and int(m.group(2)) > int(m.group(1)) else 0
 
 
+_BAR_RE = re.compile(r"type=ITYPE_(STATUS|NAVIGATION)_BAR [^\n]*?\bvisible=(true|false)")
+
+
+def parse_bars_visible(text):
+    """Látszanak-e az Android saját sávjai: True = mindkettő, False = egyik sem, None = vegyes vagy ismeretlen."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    seen = dict(_BAR_RE.findall(str(text or "")))
+    return seen["STATUS"] == "true" if len(seen) == 2 and seen["STATUS"] == seen["NAVIGATION"] else None
+
+
+def immersive_cmd(pkg):
+    """A sávok elrejtése a `pkg` appnál, vagy üres névvel mindenhol vissza; ha már úgy áll, nem ír."""
+    want = f"immersive.full={pkg}" if pkg else ""
+    return (f"cur=\"$(cmd settings get global policy_control 2>/dev/null)\"; [ \"$cur\" = null ] && cur=; "
+            f"setprop {IMMERSIVE_PROP} '{pkg}'; "
+            f"[ \"$cur\" = '{want}' ] || cmd settings put global policy_control '{want}' >/dev/null 2>&1")
+
+
 def parse_codec_hit(text, since):
     """A CODEC_QUERY kimenete → (a hiba ideje, csomagnév), vagy None, ha `since` óta nincs új hiba."""
     if isinstance(text, bytes):
@@ -465,6 +492,25 @@ def parse_window_drawn(text, pkg):
     return False
 
 
+def _set_immersive(proc, pkg, wait_s=IMMERSIVE_WAIT_S):
+    """Átállítja a sávokat, és megvárja, amíg az Android követi: (válasz, él-e még a héj).
+
+    A „late” nem hiba: ha az app maga is elrejti a sávokat, a visszakapcsolásnak nincs látható jele."""
+    t0 = time.monotonic()
+    if _run_in_shell(proc, immersive_cmd(pkg), FS_QUERY_TIMEOUT_S) is None:
+        return b"err\n", False
+    while True:
+        out = _run_in_shell(proc, BARS_QUERY, FS_QUERY_TIMEOUT_S)
+        if out is None:
+            return b"err\n", False
+        ms = int((time.monotonic() - t0) * 1000)
+        if parse_bars_visible(out) is (not pkg):
+            return f"ok {ms}\n".encode(), True
+        if ms >= wait_s * 1000:
+            return f"late {ms}\n".encode(), True
+        time.sleep(IMMERSIVE_STEP_S)
+
+
 def _close_proc(proc):
     if proc is None:
         return
@@ -538,6 +584,7 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
     next_poll = 0.0
     next_codec = 0.0
     stall = StallWatch()
+    lock_panel = False     # új figyelő jött (elöl van egy Android-app): a panel tiltását újra elküldjük
     codec_since = 0.0      # az utoljára látott dekóderhiba / lekérdezés ideje (epoch)
     sel = selectors.DefaultSelector()
     sel.register(srv, selectors.EVENT_READ, data="srv")
@@ -595,6 +642,9 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
                     next_poll = time.monotonic() + FS_POLL_S
                 else:
                     try:
+                        if lock_panel:
+                            lock_panel = False
+                            _run_in_shell(proc, PANEL_LOCK_CMD, FS_QUERY_TIMEOUT_S)
                         out = _run_in_shell(proc, FS_QUERY, FS_QUERY_TIMEOUT_S)
                     finally:
                         if wlock is not None:
@@ -684,6 +734,7 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
                     watchers.append(w)
                     sel.register(w, selectors.EVENT_READ, data="watcher")
                     fs_state = "init"
+                    lock_panel = True
                     next_poll = 0.0
                     last_req = time.monotonic()
                     continue
@@ -719,6 +770,28 @@ def run_daemon(attach_argv=None, sock_path=SOCK_PATH, lock_path=LOCK_PATH,
                         if wlock is not None:
                             os.close(wlock)
                     resp_b = b"drawn\n" if (out is not None and parse_window_drawn(out, pkg)) else b"wait\n"
+                    try:
+                        conn.sendall(resp_b)
+                    except OSError:
+                        pass
+                    continue
+                if action.startswith("immersive "):
+                    pkg = action.split(" ", 1)[1].strip()
+                    if pkg != "off" and not _PKG_RE.fullmatch(pkg):
+                        resp_b = b"err\n"
+                    elif state_fn() != "RUNNING":
+                        resp_b = b"frozen\n"
+                    else:
+                        last_req = time.monotonic()
+                        wlock = _shared_lock(2.0) if real else None
+                        try:
+                            resp_b, alive = _set_immersive(proc, "" if pkg == "off" else pkg)
+                        finally:
+                            if wlock is not None:
+                                os.close(wlock)
+                        if not alive:
+                            _close_proc(proc)
+                            proc = _spawn_shell(attach_argv)
                     try:
                         conn.sendall(resp_b)
                     except OSError:
@@ -914,6 +987,42 @@ def watch_fullscreen(sock_path=SOCK_PATH, state_fn=None, out=None):
     return 0
 
 
+def _ask_daemon(line, sock_path=SOCK_PATH, timeout=2.0):
+    """Egy kérés a démonhoz; ha nem fut, elindítja. Visszaadja a válasz sorát, vagy None-t."""
+    def _ask():
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        try:
+            s.connect(sock_path)
+            s.sendall(f"{line}\n".encode("utf-8"))
+            return s.recv(64).decode("utf-8", errors="replace").strip()
+        except OSError:
+            return None
+        finally:
+            s.close()
+
+    ans = _ask()
+    if ans is not None:
+        return ans
+    try:
+        subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
+            [sys.executable, os.path.abspath(__file__), "daemon"],
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "LANG": "C"},
+        )
+    except OSError:
+        return None
+    deadline = time.monotonic() + 1.5
+    while ans is None and time.monotonic() < deadline:
+        time.sleep(0.03)
+        if os.path.exists(sock_path):
+            ans = _ask()
+    return ans
+
+
 def query_drawn(pkg, sock_path=SOCK_PATH, state_fn=None, timeout=2.0):
     """Lekérdezi a tartós démonon át, hogy a kért Android csomag ablaka kirajzolódott-e.
 
@@ -926,43 +1035,27 @@ def query_drawn(pkg, sock_path=SOCK_PATH, state_fn=None, timeout=2.0):
     if state_fn() != "RUNNING":
         print("frozen")
         return 0
-
-    def _ask():
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(timeout)
-        try:
-            s.connect(sock_path)
-            s.sendall(f"drawn {p}\n".encode("utf-8"))
-            return s.recv(64).decode("utf-8", errors="replace").strip()
-        except OSError:
-            return None
-        finally:
-            s.close()
-
-    ans = _ask()
-    if ans is None:
-        try:
-            subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
-                [sys.executable, os.path.abspath(__file__), "daemon"],
-                start_new_session=True,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "LANG": "C"},
-            )
-        except OSError:
-            print("err")
-            return 1
-        deadline = time.monotonic() + 1.5
-        while ans is None and time.monotonic() < deadline:
-            time.sleep(0.03)
-            if os.path.exists(sock_path):
-                ans = _ask()
+    ans = _ask_daemon(f"drawn {p}", sock_path=sock_path, timeout=timeout)
     if ans in ("drawn", "wait", "frozen"):
         print(ans)
         return 0
     print("err")
     return 1
+
+
+def set_immersive(pkg, sock_path=SOCK_PATH, state_fn=None):
+    """Az Android sávjai a `pkg` appnál el, vagy "off"-ra vissza. Nem ébreszt fagyasztott konténert.
+
+    Kiírja: 'ok MS' | 'late MS' | 'frozen' | 'err'."""
+    p = str(pkg or "").strip()
+    if p != "off" and not _PKG_RE.fullmatch(p):
+        return 64
+    if (state_fn or container_state)() != "RUNNING":
+        print("frozen")
+        return 3
+    ans = _ask_daemon(f"immersive {p}", sock_path=sock_path, timeout=CLIENT_TIMEOUT_S) or "err"
+    print(ans)
+    return 0 if ans.startswith(("ok", "late")) else (3 if ans == "frozen" else 1)
 
 
 def main(argv):
@@ -972,9 +1065,11 @@ def main(argv):
         return watch_fullscreen()
     if len(argv) == 3 and argv[1] == "drawn":
         return query_drawn(argv[2])
+    if len(argv) == 3 and argv[1] == "immersive":
+        return set_immersive(argv[2])
     if len(argv) == 3 and argv[1] == "send" and argv[2] in KEYCODES:
         return send_action(argv[2])
-    print("Használat: waydroid_input.py send back | watch-fs | drawn PKG | daemon", file=sys.stderr)
+    print("Használat: waydroid_input.py send back | watch-fs | drawn PKG | immersive PKG|off | daemon", file=sys.stderr)
     return 64
 
 

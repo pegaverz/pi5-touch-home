@@ -180,9 +180,9 @@ class AndroidBarsTest(unittest.TestCase):
             return out, sum(ln.startswith(("overlay enable", "overlay disable", "overlay fabricate")) for ln in f)
 
     def test_written_only_when_something_changed(self):
-        self.assertEqual(self.apply(44, 56), ("bars=applied", 33))
+        self.assertEqual(self.apply(44, 56), ("bars=applied", 36))
         self.assertEqual(self.apply(44, 56), ("bars=unchanged", 0))
-        self.assertEqual(self.apply(0, 56), ("bars=applied", 33))
+        self.assertEqual(self.apply(0, 56), ("bars=applied", 36))
         self.assertEqual(self.apply(0, 56), ("bars=unchanged", 0))
 
     def test_missing_overlay_is_restored(self):
@@ -192,7 +192,7 @@ class AndroidBarsTest(unittest.TestCase):
             rest = [ln for ln in f if "pth_nb_gest" not in ln]
         with open(on, "w", encoding="utf-8") as f:
             f.writelines(rest)
-        self.assertEqual(self.apply(44, 56), ("bars=applied", 33))
+        self.assertEqual(self.apply(44, 56), ("bars=applied", 36))
         self.assertEqual(self.apply(44, 56), ("bars=unchanged", 0))
 
 
