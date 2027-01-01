@@ -402,7 +402,7 @@ DEMO_PAGE_ALIASES = {
 
 ALARM_SECONDS = 30  # a riasztás legfeljebb ennyi ideig szól, utána magától leáll
 ALARM_WAV = os.path.expanduser("~/.cache/pi5-touch-home/timer-v1.wav")
-LOW_VOLT = 4.80  # e alatt a táp kijelzés figyelmeztet
+LOW_VOLT = 4.70  # e alatt a táp kijelzés figyelmeztet (a firmware kb. 4,63 V-nál jelez; terhelés alatt 4,78 V még rendes)
 
 MODE_FILE = os.path.expanduser("~/.pi5-touch-home-mode")
 STATE_PATH = os.path.expanduser("~/.config/pi5-touch-home/state.json")

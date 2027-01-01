@@ -265,7 +265,7 @@ class TestRound6KO5VcgencmdBatching(unittest.TestCase):
             "read_int": lambda _p: 45000,
             "fan_is_manual": lambda cfg=None: isinstance((cfg or {}).get("fan"), int),
             "FAN_SAFE_TEMP": 80,
-            "LOW_VOLT": 4.80,
+            "LOW_VOLT": 4.70,
             "ROOT_HELPER": "/opt/pi5-touch-home/pi5-touch-home-root",
             "VCG_ROOT": "sudo -n /opt/pi5-touch-home/pi5-touch-home-root vcgencmd",
             "run_async": fake_run_async,
