@@ -115,7 +115,7 @@ def tap(x, y, double=False):
 
 def slot_x(right_edge, slot):
     """A jobb oldali gombsor slot-adik gombjának közepe (0 = Bezárás, 1 = rés, 2 = _,
-    3 = ▢, 4 = ▭, 5 = ⛶), a fejléc jobb szélétől számolva."""
+    3 = ▢, 4 = ⛶), a fejléc jobb szélétől számolva."""
     return right_edge - M["pad_x"] - slot * (M["btn_w"] + M["gap"]) - M["btn_w"] / 2
 
 
@@ -222,7 +222,7 @@ def main():
     ws = wait_for(lambda ws: ws[LINUX_ID].get("maximized"))
 
     # 6. ⛶ Teljes képernyő: se fejléc, se alsó sáv
-    tap(slot_x(W, 5), BAR_Y)
+    tap(slot_x(W, 4), BAR_Y)
     ws = wait_for(lambda ws: ws[LINUX_ID].get("fullscreen"))
     check(ws[LINUX_ID].get("fullscreen"), "⛶ gomb: teljes képernyő")
     time.sleep(0.4)
@@ -242,7 +242,7 @@ def main():
     check(not near(img.getpixel((W // 2, H - 3)), lin), "kilépés után az alsó sáv újra látszik")
 
     # 7b. Ugyanez az alsó szélre vitt egérrel
-    tap(slot_x(W, 5), BAR_Y)
+    tap(slot_x(W, 4), BAR_Y)
     wait_for(lambda ws: ws[LINUX_ID].get("fullscreen"))
     subprocess.run([sys.executable, os.path.join(SRC, "nav.py"), "edge-mouse"], check=False,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
