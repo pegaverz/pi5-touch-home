@@ -1582,8 +1582,8 @@ def close_app(pkg, home_dir=None, keep_hidden=True, wait=True, ticket=None):
     Élő app Wayland-felületét SOHA nem zárja be erőszakkal (`wlrctl toplevel close`), mert
     az `xdg_toplevel_handle_close` kiválthatja a `hwcomposer.waydroid.so` SIGSEGV-jét:
     az utolsó app leállásakor a Waydroid maga zárja be a felületet. Ha más app nyitva marad, a
-    Waydroid ott hagyja a leállított app halott ablakát (lerakva): azt az app újranyitásakor a
-    fullscreen_watch.py zárja be. Itt nem lehet, mert attól a másik app ablaka jönne elő.
+    Waydroid ott hagyja a leállított app ablakát: azt a bezárás szünteti meg, de csak ha az app
+    minden folyamata igazoltan leállt (`_close_dead_windows`).
 
     Alvó Androidnál a futásjel azonnal eltűnik, az ablak lekerül, aztán az Android felébred,
     bezárja az appot, és az alvásfigyelő a szokásos tétlenség után altatja vissza.
@@ -1624,6 +1624,72 @@ def _minimize_android(pkg=None):
         pth_event_log.log_event("android", "minimize_err", "android", ok=False, err=str(e))
 
 
+def app_processes(pkg, proc="/proc"):
+    """Az app futó folyamatai (pid, indulási idő) párokként; a konténeré a gépen is látszanak."""
+    out = set()
+    for pid in filter(str.isdigit, os.listdir(proc)):
+        try:
+            with open(f"{proc}/{pid}/cmdline", "rb") as f:
+                name = f.read(256).split(b"\0", 1)[0].decode("utf-8", "replace").strip()
+            if name != pkg and not name.startswith(pkg + ":"):
+                continue
+            with open(f"{proc}/{pid}/stat", encoding="utf-8", errors="replace") as f:
+                out.add((pid, f.read().rsplit(")", 1)[1].split()[19]))
+        except (OSError, IndexError):
+            continue        # közben kilépett
+    return out
+
+
+def _close_dead_windows(pkg, wins, procs, reopened, processes=app_processes, sleep=time.sleep):
+    """A leállított app bezárás előtti ablakainak (`wins`) megszüntetése; az eredmény szava a naplóba is kerül.
+
+    A Waydroid csak az utolsó app után zárja be az ablakot. Élő appéhoz nem nyúlunk: a bezárás előtti
+    folyamatainak (`procs`) mind el kell tűnnie. Az újranyitott app új ablakot kap, az nincs a listában."""
+    import toplevels as pth_toplevels
+    if not wins:
+        return "none"
+
+    def left():
+        now = {w.get("identifier") for w in pth_toplevels.list_windows()}
+        return [w for w in wins if w["identifier"] in now]
+
+    res = "no_process" if not procs else "alive"
+    for _ in range(40 if procs else 0):
+        if not procs & processes(pkg):
+            res = "dead"
+            break
+        sleep(0.05)
+    gone = False
+    for _ in range(12):             # amit a Waydroid maga zár be, azt megvárjuk
+        gone = not left()
+        if gone:
+            break
+        sleep(0.05)
+    if gone:
+        return "self"
+    if res == "dead":
+        if reopened():
+            res = "reopened"        # a régi ablakot a fullscreen_watch.py zárja be, ha az új már rajzol
+        else:
+            pth_toplevels.close_dead_surfaces(left())
+            sleep(0.15)
+            res = "closed" if not left() else "stuck"
+    pth_event_log.log_event("android", "dead_window", "android", ok=res in ("closed", "reopened"), pkg=pkg, res=res,
+                            n=len(wins), procs=len(procs))
+    return res
+
+
+def _android_windows_of(pkg):
+    """Az app ablakai, amelyeknek van állandó azonosítójuk."""
+    try:
+        import toplevels as pth_toplevels
+        return [w for w in pth_toplevels.list_windows()
+                if w.get("identifier") and str(w.get("app_id") or "").strip().lower() == f"waydroid.{pkg}".lower()]
+    except Exception as e:
+        pth_event_log.log_event("android", "dead_window", "android", ok=False, pkg=pkg, err=str(e))
+        return []
+
+
 def _close_running(pkg, opened, rem, keep_hidden, home_dir=None, was_open=True, started_at=0.0):
     """A bezárás Androidot igénylő része; `opened`: a megnyitások állása a bezárás kérésekor."""
     global _LAST_CLOSE_TS, _closing_pkg
@@ -1661,6 +1727,7 @@ def _close_running(pkg, opened, rem, keep_hidden, home_dir=None, was_open=True, 
                 pth_event_log.log_event("app", "close_skipped", "android", kind="android", pkg=pkg, reason="reopened")
                 return True
             _LAST_CLOSE_TS = time.monotonic()
+            wins, procs = _android_windows_of(pkg), app_processes(pkg) if os.path.isdir("/proc") else set()
             rc, _, _ = _run(
                 ["sudo", "-n", ROOT_HELPER, "android-window", "close-only", pkg],
                 timeout=ROOT_LXC_TIMEOUT,
@@ -1689,6 +1756,8 @@ def _close_running(pkg, opened, rem, keep_hidden, home_dir=None, was_open=True, 
             time.sleep(0.05)
         if waydroid_window_ids() and not _replaced():
             _minimize_android()
+    if rc == 0:
+        _close_dead_windows(pkg, wins, procs, _pkg_reopened)
     return rc == 0
 
 

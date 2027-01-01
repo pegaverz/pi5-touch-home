@@ -493,7 +493,7 @@ tablet-kezdőlap (`1280×720` alap, `1920×1080`-on is arányos, érintésre mé
     A szabály a `netops.radio_state`; amíg egy elveszett kapcsolat oka még kérdés, a kapszula a régi marad.
   - **Szűk helyen** (`fit`): előbb a nevek rövidülnek (`180` → `90 dp`), aztán a CPU rajza tűnik el, végül a jelzések felirata rövidül, majd
     kerek gomb marad belőlük (az alacsony tápé utoljára).
-  - **Alacsony táp (`LowPower`):** 4,80 V alatt, két egymás utáni alacsony mérés után jelenik meg, a `throttled` legalsó bitjére azonnal; kb. 1 perc rendes feszültség után tűnik el. A Beállítások a pillanatnyi értéket mutatják.
+  - **Alacsony táp (`LowPower`):** 4,70 V alatt, két egymás utáni alacsony mérés után jelenik meg, a `throttled` legalsó bitjére azonnal; kb. 1 perc rendes feszültség után tűnik el. A Beállítások a pillanatnyi értéket mutatják.
   - **Mozgás:** egyetlen elem rendezi el a kapszulákat, `queue_allocate`-tel; a sáv saját mérete állandó, ezért a Kezdőlap többi része soha nem
     rendeződik újra. Minden érték (`Tween`) a pillanatnyi állapotából indul új célra. Csak a kör és az ikon képe nagyul, felirat nem. Nincs mozgás
     az első ismert állapotnál, kikapcsolt animációnál, és ha a Kezdőlapot app takarja vagy réteg mutatja (`settle`). Nyugalomban nincs képkocka-figyelő.
@@ -729,7 +729,7 @@ a meglévő `android.py toggle-window` / `close-active` útvonallal), a Launcher
   - *Az ok:* az Android videódekódere (OMX), hangfolyamata és `mediaserver`-e 32 bites, a zárjuk 16 biten tárolja a tulajdonos szál számát. A teljes képernyő figyelése sok rövid folyamatot indít, így a konténer számlálója kb. 30–40 perc előtérben lévő app után túllépte a 65535-öt; onnantól minden új médiaszál önmagára várt, és egyetlen videó sem indult el. A dekóder `TIMED_OUT` hibája csak következmény.
   - *Megelőzés:* a `waydroid_input.py` démonja induláskor és az `android-tune` a konténer folyamat-névterében 65535-re állítja a `kernel.pid_max`-ot (`nsenter -p`; a konténerben a `/proc/sys` csak olvasható). A gép korlátja változatlan.
   - *Gyógyítás:* a démon 3 mp-enként nézi az új `MediaCodec`-hibasort és a lejátszó állapotát (csak elöl lévő Android-appnál). Jelez, ha van hibasor, vagy ha a lejátszó 12 mp-ig ugyanott tölt. Megerősítés után (nem szól semmi, nem jön adat, van internet) a három folyamat újraindul; ha ez kevés, a YouTube újranyílik; végül kérdés az Android újraindításáról. 5 percen belül legfeljebb két próba.
-- **Egy Android-app, egy ablak:** ha bezáráskor más Android-app is nyitva van, a Waydroid otthagyja a leállított app ablakát. Újranyitás után 1 mp-cel a `fullscreen_watch.py` a régit bezárja (`dead_android_ids`: mindig a legújabb az élő).
+- **Egy Android-app, egy ablak:** ha bezáráskor más Android-app is nyitva van, a Waydroid otthagyja a leállított app ablakát. Ezt a bezárás szünteti meg, de csak ha az app minden folyamata leállt (`_close_dead_windows`). Ha az appot közben újranyitották, 1 mp-cel később a `fullscreen_watch.py` a régit bezárja (`dead_android_ids`: mindig a legújabb az élő).
 - **Valódi teljes képernyő (`src/fullscreen_watch.py`, `src/fs_transition.py`):** az elöl lévő Android-app immerzív módját
   (pl. YouTube-videó) a root segéd `waydroid-fswatch` alparancsa figyeli. A meglévő tartós
   `lxc-attach` csatornán `0,25 mp`-enként lekérdezi a legfelső ablak valódi attribútumait
