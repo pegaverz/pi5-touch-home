@@ -66,7 +66,7 @@ DESKTOP_ALIASES = {
     "evince": "org.gnome.Papers.desktop",
 }
 SYSTEM_APP_IDS = frozenset({"squeekboard", "waybar", "swaybg", "wvkbd", "wvkbd-mobintl"})
-_FALLBACK_HIDDEN_ANDROID = frozenset({"com.android.systemui", "com.android.launcher3", "com.android.settings"})
+_FALLBACK_HIDDEN_ANDROID = frozenset({"com.android.systemui", "com.android.launcher3"})
 
 
 # ------------------------------------------------------------------ döntések

@@ -164,6 +164,82 @@ class UnpinnedRecognition(unittest.TestCase):
         ghost = bar_dock.unpinned_running(PINNED_TILES, {}, [wd], [], android_pkg="", open_pkgs=[])
         self.assertEqual(ghost, [])
 
+    def test_android_settings_appears_as_running_app_and_hidden_stay_hidden(self):
+        import android
+        import android_header
+
+        # 1. Android Beállítások egyedül nyitva (külön ablak és közös Waydroid ablak is)
+        ws = win("waydroid.com.android.settings", "Beállítások", wid=40, active=True)
+        got_alone = bar_dock.unpinned_running(
+            PINNED_TILES, {}, [ws], [ws],
+            android_pkg="com.android.settings",
+            open_pkgs=["com.android.settings"],
+        )
+        self.assertEqual([(g["key"], g["package"], g["front"]) for g in got_alone], [
+            ("run:android:com.android.settings", "com.android.settings", True),
+        ])
+        self.assertEqual(bar_dock.Dock._android_title("com.android.settings"), "Android beállítások")
+
+        # 2. Android Beállítások + egy másik Android-app (mindkettő elöl is)
+        wy = win("waydroid.com.google.android.youtube", "YouTube", wid=41, active=True)
+        ws_bg = win("waydroid.com.android.settings", "Beállítások", wid=40, minimized=True)
+        got_yt_front = bar_dock.unpinned_running(
+            PINNED_TILES, {}, [wy, ws_bg], [wy],
+            android_pkg="com.google.android.youtube",
+            open_pkgs=["com.google.android.youtube", "com.android.settings"],
+        )
+        self.assertEqual([(g["package"], g["front"]) for g in got_yt_front], [("com.android.settings", False)])
+        self.assertEqual(
+            bar_dock.states(PINNED_TILES, {}, [wy, ws_bg], [wy], "com.google.android.youtube",
+                            open_pkgs=["com.google.android.youtube", "com.android.settings"]),
+            [0, 0, 2],
+        )
+
+        # Beállítások elöl, YouTube háttérben (közös Waydroid ablaknál is)
+        wd = win("Waydroid", "Android", wid=42, active=True)
+        got_set_front = bar_dock.unpinned_running(
+            PINNED_TILES, {}, [wd], [wd],
+            android_pkg="com.android.settings",
+            open_pkgs=["com.android.settings", "com.google.android.youtube"],
+        )
+        self.assertEqual([(g["package"], g["front"]) for g in got_set_front], [("com.android.settings", True)])
+        self.assertEqual(
+            bar_dock.states(PINNED_TILES, {}, [wd], [wd], "com.android.settings",
+                            open_pkgs=["com.android.settings", "com.google.android.youtube"]),
+            [0, 0, 1],
+        )
+
+        # 3. Bezáráskor eltűnik (még ha a szellemablak még él is)
+        got_closed = bar_dock.unpinned_running(
+            PINNED_TILES, {}, [ws], [ws], android_pkg="", open_pkgs=[],
+        )
+        self.assertEqual(got_closed, [])
+
+        # 4. Valódi belső rendszerfelületek továbbra is rejtve maradnak
+        hidden_pkgs = [
+            "com.android.systemui",
+            "com.android.launcher3",
+            *android.HIDDEN_INTERNAL_PACKAGES,
+        ]
+        got_hidden = bar_dock.unpinned_running(
+            PINNED_TILES, {}, [wd], [wd],
+            android_pkg="com.android.systemui",
+            open_pkgs=hidden_pkgs,
+        )
+        self.assertEqual(got_hidden, [])
+
+        # 5. Másik Android-appból átlépve a Beállítások bekerül az open_packages listába
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, {"PTH_ANDROID_STATE": os.path.join(d, "aw.json")}):
+            android.set_runtime_state("com.google.android.youtube", "landscape",
+                                      open_packages=["com.google.android.youtube"])
+            self.assertTrue(android_header.sync_live_package("com.android.settings", now=100.0))
+            self.assertEqual(android.read_running_state(),
+                             ("com.android.settings", ["com.android.settings", "com.google.android.youtube"]))
+            # Belső csomag soha nem kerül be
+            self.assertFalse(android_header.sync_live_package("com.android.systemui", now=100.0))
+            self.assertFalse(android_header.sync_live_package("com.android.launcher3", now=100.0))
+
 
 class StableOrderTracker(unittest.TestCase):
     def _it(self, name, front=False):

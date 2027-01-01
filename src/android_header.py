@@ -96,12 +96,33 @@ def live_front_package(cfg=None, since_ts=0.0, now=None, closed_pkgs=None):
         if closed_at > 0.0 and pkg_ts <= closed_at and t - closed_at <= LIVE_PKG_TRUST_S:
             return ""
     # Csak valódi, indítható app adhat címet (rendszer-párbeszéd, Android-kezdőlap nem)
+    if pkg == "com.android.systemui" or pkg in getattr(pth_android, "HIDDEN_INTERNAL_PACKAGES", ()):
+        return ""
     if pkg in pth_android.get_open_packages():
         return pkg
     if any(x.get("type") == "android" and x.get("package") == pkg for x in ((cfg or {}).get("tiles") or [])):
         return pkg
     dp = os.path.join(pth_android._user_home(), ".local/share/applications", f"waydroid.{pkg}.desktop")
     return pkg if os.path.isfile(dp) else ""
+
+
+def sync_live_package(live_pkg, force_pkg="", forced_pkg="", forced_ts=0.0, now=None, home_dir=None):
+    """Ha másik Android-appból léptek át egy indítható appba (pl. Android beállítások), felveszi a nyitottak közé."""
+    pkg = str(live_pkg or "").strip()
+    if not pkg or not pth_android.valid_package(pkg):
+        return False
+    if pkg == "com.android.systemui" or pkg in getattr(pth_android, "HIDDEN_INTERNAL_PACKAGES", ()):
+        return False
+    t = time.time() if now is None else float(now)
+    if force_pkg or (forced_pkg and t - float(forced_ts or 0.0) <= LIVE_PKG_TRUST_S):
+        return False
+    if getattr(pth_android, "_closing_pkg", "") == pkg:
+        return False
+    active_pkg, open_pkgs = pth_android.read_running_state(home_dir=home_dir)
+    if not open_pkgs or (pkg == active_pkg and pkg in open_pkgs):
+        return False
+    pth_android.record_open_package(pkg, home_dir=home_dir)
+    return True
 
 
 def header_info(win, active_pkg="", cfg=None):
@@ -360,6 +381,8 @@ class AndroidHeader:
                 closed.pop(fp, None)
         live_pkg = live_front_package(cfg, since_ts=self._forced_ts, now=now, closed_pkgs=closed)
         if live_pkg:
+            sync_live_package(live_pkg, force_pkg=force_pkg, forced_pkg=self._forced_pkg,
+                              forced_ts=self._forced_ts, now=now)
             rt_pkg = live_pkg
         elif force_pkg or (self._forced_pkg and now - self._forced_ts <= LIVE_PKG_TRUST_S):
             rt_pkg = self._forced_pkg
