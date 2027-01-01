@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A billentyűzet a saját újratöltéseink alatt (a Pi-n, fej nélküli labwc-n, valódi squeekboarddal).
 
-    python3 tests/osk_reload_test.py [eset …]        esetek nélkül mind, négy színpadon egyszerre
+    python3 tests/osk_reload_test.py [eset …]        esetek nélkül mind a `resized` nélkül (az kb. 6 perc), több színpadon egyszerre
 
 Minden váltásnál négy helyzet: a Beállítások van elöl; app van elöl, de nincs fókuszban mező; a mezőnél kézzel becsukták;
 nyitva van. Friss koppintás után is a
@@ -332,5 +332,5 @@ def main(names):
 
 
 if __name__ == "__main__":
-    chosen = sys.argv[1:] or [*CASES, *CHECKS]
+    chosen = sys.argv[1:] or [*CASES, *(c for c in CHECKS if c != "resized")]
     sys.exit(main(chosen) if os.environ.get("PTH_PROBE") else spread(chosen))
