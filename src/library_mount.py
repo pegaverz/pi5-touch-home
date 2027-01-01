@@ -15,9 +15,8 @@ Megoldott védelmek (B-01):
   kanonizálási verseny, nincs szivárgó ``shared`` propagáció a Linux oldali
   ``~/Könyvtár/SSH``-ra, és egyetlen mikroszekundumig sem látszik az ``SSH`` mappa
   Androidból.
-- A nem biztonságos útvonal-alapú ``bindfs`` tartalék ág és a sima ``mount --bind``
-  visszaesés megszűnt: ha az ID-leképezett csatolás nem támogatott, biztonságos
-  hibával (``rc=2``) áll meg.
+- Nincs útvonal-alapú tartalék ág és sima ``mount --bind`` visszaesés: ha az
+  ID-leképezett csatolás nem támogatott, biztonságos hibával (``rc=2``) áll meg.
 - Leválasztás: ``/proc/self/mountinfo`` alapján igazolja, hogy a csatolás valóban
   a sajátunk (forrás + cél + ``fstype``), idegen csatolást soha nem választ le;
   a szülő leíróra ``fchdir`` + ``umount2(relatív_név, UMOUNT_NOFOLLOW)`` (nincs
@@ -1327,7 +1326,7 @@ def cmd_mount(
         except OSError:
             _err_msg(
                 "a Könyvtár csatolása nem sikerült (a kernel/fájlrendszer nem támogatja a biztonságos "
-                "ID-leképezett csatolást; a nem biztonságos bindfs tartalék ág tiltva)"
+                "ID-leképezett csatolást)"
             )
             return RC_FAILED
 

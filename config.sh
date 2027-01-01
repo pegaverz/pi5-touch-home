@@ -8,7 +8,7 @@
 #
 #  Mit csinál:
 #   - platform-ellenőrzés (Raspberry Pi OS Lite 64-bit / Debian 13 trixie)
-#   - hiányzó csomagok telepítése (packages.txt)
+#   - hiányzó csomagok telepítése (packages.txt), a kivezetettek levétele (packages-retired.txt)
 #   - launcher.py, display.py, speaker.py, pi5-touch-home-root (/opt/pi5-touch-home)
 #   - labwc: nagy ablakgombok, ablakszabályok, gyorsbillentyűk a dokkhoz
 #   - alsó sáv: saját (bar.py), tartaléknak a waybar
@@ -173,6 +173,14 @@ OPT_PKGS="$(awk '/#[[:space:]]*optional/{sub(/#.*/, ""); if ($1 != "") print $1}
 pkg_installed() {
     [ "$(dpkg-query -W -f='${Status}\n' "$1" 2>/dev/null || true)" = "install ok installed" ]
 }
+# Amit mi tettünk fel, feljegyezzük: a kivezetett csomagot csak ekkor veszi le a frissítő
+record_installed() {
+    local p
+    for p in "$@"; do
+        pkg_installed "$p" || continue
+        grep -qxF -- "$p" "$STATE/installed-packages" 2>/dev/null || echo "$p" >> "$STATE/installed-packages"
+    done
+}
 MISSING=""
 for p in $REQ_PKGS; do pkg_installed "$p" || MISSING="$MISSING $p"; done
 if [ -n "$MISSING" ]; then
@@ -193,6 +201,8 @@ if [ -n "$MISSING" ]; then
         echo "!! HIBA: a csomagtelepítés sikertelen ($MISSING ) – a frissítés megállt, hogy ne maradjon félkész rendszer." >&2
         exit 1
     fi
+    # shellcheck disable=SC2086  # szándékos szóbontás: csomagnevek
+    record_installed $MISSING
     STILL_MISSING=""
     for p in $REQ_PKGS; do pkg_installed "$p" || STILL_MISSING="$STILL_MISSING $p"; done
     if [ -n "$STILL_MISSING" ]; then
@@ -213,6 +223,8 @@ if [ -n "$OPT_MISSING" ]; then
     if ! apt-get -o DPkg::Lock::Timeout=900 -y install --no-install-recommends $OPT_MISSING; then
         warn "Az opcionális csomagok ($OPT_MISSING) telepítése most nem sikerült; a felület nélkülük is működik, a következő frissítés pótolja."
     fi
+    # shellcheck disable=SC2086  # szándékos szóbontás: csomagnevek
+    record_installed $OPT_MISSING
 fi
 
 # Magyar locale (Debian 13 / Raspberry Pi OS): /etc/locale.gen engedélyezés + locale-gen
@@ -407,6 +419,8 @@ install -m 755 "$SRC/scripts/pack-crx.py" "$APP/pack-crx.py"
 install -m 755 -o root -g root "$SRC/src/pi5-touch-home-root" "$APP/pi5-touch-home-root"
 install -m 644 -o root -g root "$SRC/src/library_mount.py" "$APP/library_mount.py"
 install -m 644 "$SRC/packages.txt" "$APP/packages.txt"
+install -m 644 "$SRC/packages-retired.txt" "$APP/packages-retired.txt"
+install -m 755 "$SRC/src/retire_packages.py" "$APP/retire_packages.py"
 printf '%s\n' "$SRC" > "$APP/source-dir"
 chmod 644 "$APP/source-dir"
 
@@ -480,7 +494,7 @@ if os.path.exists(os.path.join(src, ".git")):
         commit = git_out("rev-parse", "--short=7", "HEAD")
         datum = git_out("log", "-1", "--format=%cs")
         for ln in git_out("ls-tree", "-r", "HEAD", "setup.sh", "config.sh", "android.sh",
-                          "packages.txt", "VERSION", "PLATFORM", "src/").splitlines():
+                          "packages.txt", "packages-retired.txt", "VERSION", "PLATFORM", "src/").splitlines():
             meta, _tab, rel = ln.partition("\t")
             p = meta.split()
             if rel and len(p) == 3 and p[1] == "blob":
@@ -1830,6 +1844,12 @@ pam_ensure_greetd_env /etc/pam.d/greetd "$STATE/pam-greetd.bak" "$PAM_LINE" || t
 [ -e "$H/.pi5-touch-home-mode" ] || echo panel | user_put "$H/.pi5-touch-home-mode" 644
 
 user_mkdir "$H/.cache/pi5-touch-home"
+
+# ---------------------------------------------------------------------
+# A legvégén, amikor már minden más sikerült: egy visszaállításnak ne kelljen csomagot visszatennie
+log "Kivezetett csomagok (packages-retired.txt)"
+python3 "$APP/retire_packages.py" run ||
+    warn "A kivezetett csomagok átnézése nem sikerült, a következő frissítés újra próbálja."
 
 if [ "$USB_OK" = 1 ]; then
     if [ "${PTH_NO_REBOOT_HINT:-0}" != 1 ]; then

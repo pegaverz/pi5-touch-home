@@ -256,12 +256,11 @@ def mstate(line, status=None):
         open(st_f, "w").write(status + " 1700000000\n")
     return android.library_mount_state(lib_home, mountinfo_path=mi, status_path=st_f)
 assert mstate(f"300 29 179:2 /home/u/Könyvtár {real_t} rw,relatime,idmapped shared:1 - ext4 /dev/sda2 rw\n") == "idmap"
-assert mstate(f"300 29 0:55 / {real_t} rw,nosuid,nodev,relatime shared:1 - fuse.bindfs /home/u/Könyvtár rw\n") == "bindfs"
 assert mstate(f"300 29 179:2 /home/u/Könyvtár {real_t} rw,relatime shared:1 - ext4 /dev/sda2 rw\n") == "plain"
 assert mstate("") == "none"
 assert mstate("", status="failed") == "failed"
 assert mstate(f"300 29 179:2 /home/u/Könyvtár {real_t} rw,relatime,idmapped - ext4 /dev/sda2 rw\n", status="failed") == "idmap"
-print("  OK: library_mount_state (idmapped / bindfs / sima bind / sikertelen) (1.10)")
+print("  OK: library_mount_state (idmapped / sima bind / sikertelen) (1.10)")
 
 # 1f5. SessionLock: egyszerre csak egy Android-indítás (1.7)
 lk_p = os.path.join(tmp, "session.lock")

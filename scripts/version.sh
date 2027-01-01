@@ -7,6 +7,6 @@ git rev-parse -q --verify HEAD >/dev/null || exit 0
 {
     echo "commit $(git rev-parse --short=7 HEAD)"
     echo "date $(git log -1 --format=%cs)"
-    git ls-tree -r HEAD setup.sh config.sh android.sh packages.txt VERSION src/ |
+    git ls-tree -r HEAD setup.sh config.sh android.sh packages.txt packages-retired.txt VERSION src/ |
         awk '$2 == "blob" { print "file", $3, $4 }'
 } > .build-version.tmp && mv -f .build-version.tmp .build-version

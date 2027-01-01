@@ -40,7 +40,6 @@ class TestM1Packages(unittest.TestCase):
     def test_packages_txt_contains_the_gtk_bindings(self):
         with open(PACKAGES_TXT, encoding="utf-8") as f:
             pkgs = [ln.split("#", 1)[0].strip() for ln in f if ln.split("#", 1)[0].strip()]
-        self.assertIn("gir1.2-gtk-3.0", pkgs)
         self.assertIn("gir1.2-gtk-4.0", pkgs)
         self.assertIn("gir1.2-gtk4layershell-1.0", pkgs)
 

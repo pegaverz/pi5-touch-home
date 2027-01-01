@@ -8,7 +8,8 @@
 #  Kapcsolók:
 #    --yes  (--igen)    megerősítés kérése nélkül fut
 #    --full (--teljes)  eltávolítja a Waydroid/Android adatait és képfájljait,
-#                       valamint a packages.txt panel-csomagjait is
+#                       valamint a packages.txt panel-csomagjait és a még fent lévő
+#                       kivezetetteket is (packages-retired.txt, csak amit mi tettünk fel)
 #                       (SSH, NetworkManager, GNOME asztal és alapcsomagok maradnak)
 #    --delete-library   a ~/Könyvtár mappát is törli A BENNE LÉVŐ FÁJLOKKAL EGYÜTT
 #                       (alapból a Könyvtár és a fájljai megmaradnak)
@@ -109,6 +110,7 @@ if [ "$FULL" = 1 ]; then
     echo "  - Android (Waydroid) adatok és képfájlok (/var/lib/waydroid, /etc/waydroid-extra/images, $H/.local/share/waydroid, waydroid csomag)"
     echo "  - Panel-csomagok (packages.txt, az SSH/WiFi/GNOME alapcsomagok maradnak):"
     echo "    $REMOVE_PKGS"
+    echo "  - A telepítő által feltett, már kivezetett csomagok, ha más nem használja őket"
 fi
 echo
 echo "MEGMARAD (nem nyúl hozzá):"
@@ -457,6 +459,9 @@ rm -f "$H/.pi5-touch-home-mode"
 if [ -d "$H/.local/share/themes/pi5-touch-home" ] && [ ! -L "$H/.local/share/themes/pi5-touch-home" ]; then
     rm -rf -- "$H/.local/share/themes/pi5-touch-home"
 fi
+# A saját feljegyzésünk még kell a kivezetett csomagok levételéhez (lent, --full)
+PKG_RECORD="$(mktemp)"
+if [ -f "$STATE/installed-packages" ]; then cat "$STATE/installed-packages" > "$PKG_RECORD"; fi
 rm -rf "$H/.config/pi5-touch-home" \
        "$H/.cache/pi5-touch-home" \
        "$H/.cache/pi5-touch-home-test" \
@@ -488,7 +493,12 @@ if [ "$FULL" = 1 ]; then
         apt-get -y remove --purge $TO_REMOVE || true
         apt-get -y autoremove || true
     fi
+    # A Waydroid után: a neki kellő kivezetett csomag ekkor már levehető
+    if [ -f "$APP/retire_packages.py" ]; then
+        python3 "$APP/retire_packages.py" run --record "$PKG_RECORD" || true
+    fi
 fi
+rm -f "$PKG_RECORD"
 
 # Saját programok törlése a legvégén (a futó szkriptet nem baj unlinkelni Linuxon)
 rm -rf "$APP"

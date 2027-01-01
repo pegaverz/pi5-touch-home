@@ -1,5 +1,6 @@
 # Pi5 Touch Home – szükséges Raspberry Pi OS Lite (Debian 13 trixie) csomagok
 # Egyetlen csomaglista a setup.sh, a config.sh, a check és az uninstall számára.
+# Ami innen kikerül, a packages-retired.txt-be megy, hogy a már telepített gépekről is lekerüljön.
 #
 # Jelölés:
 #   # keep  → rendszerszintű alapcsomag (a pi5-touch-home-uninstall --full NEM távolítja el,
@@ -23,7 +24,6 @@ gvfs                     # keep
 shared-mime-info         # keep
 desktop-file-utils       # keep
 adwaita-icon-theme       # keep
-dmz-cursor-theme         # keep
 librsvg2-common          # keep
 network-manager          # keep
 wpasupplicant            # keep
@@ -71,13 +71,11 @@ wayvnc
 waybar
 gir1.2-gtk4layershell-1.0
 libgtk4-layer-shell0
-gir1.2-gtk-3.0
 libgtk-3-bin
 lisgd
 wtype
 wlrctl
 wl-clipboard
-bindfs
 grim
 wlr-randr
 ddcutil

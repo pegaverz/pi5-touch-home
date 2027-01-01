@@ -2716,7 +2716,6 @@ def library_mount_state(home_dir=None, mountinfo_path="/proc/self/mountinfo", st
     """A ~/Könyvtár → Android Belső tárhely csatolás valódi állapota a mountinfo alapján.
 
     'idmap'  – UID-leképezett bind csatolás (Androidból írható),
-    'bindfs' – FUSE bindfs csatolás (Androidból írható),
     'plain'  – sima bind csatolás UID-leképezés nélkül (Androidból csak olvasható),
     'failed' – nincs csatolva, és a root segéd utolsó csatolási kísérlete nem sikerült,
     'none'   – nincs csatolva.
@@ -2727,18 +2726,15 @@ def library_mount_state(home_dir=None, mountinfo_path="/proc/self/mountinfo", st
     try:
         with open(mountinfo_path, encoding="utf-8", errors="surrogateescape") as f:
             for ln in f:
-                left, sep, right = ln.rstrip("\n").partition(" - ")
+                left, sep, _fs = ln.rstrip("\n").partition(" - ")
                 lp = left.split(" ")
                 if not sep or len(lp) < 6:
                     continue
                 if _mountinfo_unescape(lp[4]) != target:
                     continue
-                fstype = right.split(" ", 1)[0]
                 mnt_opts = lp[5].split(",")
                 if "idmapped" in mnt_opts:
                     found = "idmap"
-                elif fstype.startswith("fuse"):
-                    found = "bindfs"
                 else:
                     found = "plain"
                 # az utolsó (legfelső) csatolás számít
@@ -2757,7 +2753,7 @@ def library_mount_state(home_dir=None, mountinfo_path="/proc/self/mountinfo", st
 
 def library_mount_active(home_dir=None):
     """Igaz, ha a ~/Könyvtár közös mappa csatolva van a Waydroid Belső tárhelyébe."""
-    return library_mount_state(home_dir) in ("idmap", "bindfs", "plain")
+    return library_mount_state(home_dir) in ("idmap", "plain")
 
 
 def night_mode_for_settings(settings_path=None, home_dir=None):

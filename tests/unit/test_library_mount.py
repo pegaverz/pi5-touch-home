@@ -420,11 +420,11 @@ class TestLibraryMountSecurity(unittest.TestCase):
         self.assertIn("idegen csatolás", err_u)
         self.assertFalse(any(c[0] == "umount_at" for c in self.ops.calls))
 
-    def test_unsupported_idmap_fails_safely_without_bindfs_or_plain_bind(self) -> None:
+    def test_unsupported_idmap_fails_safely_without_plain_bind(self) -> None:
         self.ops.fail_idmap = OSError(errno.EOPNOTSUPP, "not supported")
         rc, err = self._run_mount()
         self.assertEqual(rc, lm.RC_FAILED)
-        self.assertIn("bindfs", err)
+        self.assertIn("nem támogatja a biztonságos ID-leképezett csatolást", err)
         self.assertFalse(any(c[0] == "move_mount_fd" for c in self.ops.calls))
         self.assertIsNone(lm.find_mount_at(lm.read_mountinfo(self.mi), self.target))
 

@@ -94,6 +94,16 @@ else
         warn "Hiányzó opcionális csomagok (a következő online frissítés pótolja):$OPT_MISSING_PKGS"
     fi
 fi
+# A kivezetett csomag fent maradása nem hiba, csak tájékoztatás
+RETIRE_PY="$APP/retire_packages.py"
+if [ "$BRIEF" = 0 ] && [ -f "$RETIRE_PY" ]; then
+    RETIRED_LEFT="$(python3 "$RETIRE_PY" status 2>/dev/null || true)"
+    if [ -z "$RETIRED_LEFT" ]; then
+        ok "Nincs fent kivezetett csomag (packages-retired.txt)"
+    else
+        while read -r line; do info "Kivezetett csomag még fent: $line"; done <<< "$RETIRED_LEFT"
+    fi
+fi
 if command -v chromium >/dev/null 2>&1; then
     ok "Chromium (deb) telepítve"
 else
@@ -338,6 +348,8 @@ REQ_FILES=(
     "$APP/waydroid-bin/ip6tables-legacy"
     "$APP/pi5-touch-home-root"
     "$APP/library_mount.py"
+    "$APP/retire_packages.py"
+    "$APP/packages-retired.txt"
     "$APP/PLATFORM"
     "$APP/VERSION"
     "$APP/labwc/rc.xml"

@@ -1,0 +1,27 @@
+name: Friss telepítés (Debian 13 arm64)
+
+on:
+  push:
+    branches: [dev, main]
+    paths: [packages.txt, packages-retired.txt, src/retire_packages.py, tests/test-fresh-install.sh, .github/workflows/fresh-install.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fresh-install:
+    name: Csomaglista, Python-modulok és kivezetés
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    container:
+      image: debian:trixie
+
+    steps:
+      - name: Tároló letöltése
+        uses: actions/checkout@v5
+
+      - name: Telepítés és próba eldobható konténerben
+        run: |
+          echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/ci-gyors
+          PTH_FRESH_CONTAINER=1 bash tests/test-fresh-install.sh

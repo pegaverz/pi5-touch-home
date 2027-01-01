@@ -143,10 +143,11 @@ Az első grafikus induláskor egy rövid varázsló végigvezet:
   pi5-touch-home-check
   ```
   *(Fejlesztői csatornához: `sudo /opt/pi5-touch-home/pi5-touch-home-root app-update dev dev "$USER"`.)*
+- **Kivezetett csomagok:** amire egy új változatnak már nincs szüksége (`packages-retired.txt`), azt a frissítő leveszi, de csak akkor, ha a telepítő tette fel, és más csomag nem használja. Ha nem állapítható meg, ki telepítette (például az `apt` naplója már törlődött), a csomag fent marad. Hogy mi maradt fent és miért, a `pi5-touch-home-check` kiírja.
 - **SMB fájlmegosztás (`Könyvtár`):** alapértelmezésben ki van kapcsolva; a **Beállítások › Szolgáltatások › Fájlmegosztás** menüben kapcsolható be.
 - **Eltávolítás:**
   - Felület és konfiguráció eltávolítása (`~/Könyvtár`, Chromium profil és `usb_max_current_enable=1` megmarad): `sudo pi5-touch-home-uninstall`
-  - Teljes eltávolítás csomagokkal és Waydroid adatokkal: `sudo pi5-touch-home-uninstall --full` *(a `~/Könyvtár` törléséhez: `--delete-library`)*
+  - Teljes eltávolítás csomagokkal és Waydroid adatokkal: `sudo pi5-touch-home-uninstall --full` *(a telepítő által feltett, már kivezetett csomagokat is leveszi; a `~/Könyvtár` törléséhez: `--delete-library`)*
 
 ---
 

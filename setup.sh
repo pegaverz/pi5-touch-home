@@ -256,9 +256,17 @@ if ! dpkg -s xdg-desktop-portal-gnome >/dev/null 2>&1; then
     # A nautilus ajánlja az xdg-desktop-portal-gnome csomagot, ami behúzná a gnome-shell/gdm3-at.
     EXTRA_APT="xdg-desktop-portal-gnome-"
 fi
+# Ami most még hiányzik, azt mi tesszük fel: feljegyezzük, mert a kivezetett csomagot csak ekkor veszi le a frissítő
+pkg_installed() { [ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)" = "install ok installed" ]; }
+NEW_PKGS=()
+for p in $PKGS; do pkg_installed "$p" || NEW_PKGS+=("$p"); done
 # shellcheck disable=SC2086  # szándékos szóbontás: a csomaglista elemei külön argumentumok
 retry_net "Csomagok telepítése (packages.txt)" \
     apt-get "${APT_LOCK_WAIT[@]}" -y install $PKGS $EXTRA_APT
+install -d -m 755 /var/lib/pi5-touch-home
+for p in "${NEW_PKGS[@]}"; do
+    pkg_installed "$p" && echo "$p" >> /var/lib/pi5-touch-home/installed-packages
+done
 
 # ---------------------------------------------------------------------
 log "3/7 Érintőfelület beállítása (config.sh)"
