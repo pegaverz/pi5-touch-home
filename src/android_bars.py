@@ -28,7 +28,8 @@ RETRY_S = 2.0
 # Mikor kész az app az új elrendezéssel: az élő képe ott mutatja-e ugyanazt, ahol a rögzített kép áll
 REDRAW_MAX_S = 1.1       # legfeljebb ennyit takarunk utána (pl. folyamatosan mozgó kép)
 REDRAW_STEP_S = 0.03
-REDRAW_DONE = 0.8        # a megkülönböztető pontok ekkora része a helyén: kész
+REDRAW_DONE = 0.8        # a megkülönböztető pontok ekkora része a helyén: kész, ha
+REDRAW_STAY_S = 0.25     # ennyi ideig úgy is marad (a YouTube a helyére ugrás után még kiüríti és újraépíti a listáját)
 REDRAW_PART = 0.35       # ennyi REDRAW_HOLD_S ideig: a többi videó vagy animáció
 REDRAW_HOLD_S = 0.3
 REDRAW_SAME_S = 0.45     # ennyi ideig a régi helyén maradt: ez az app nem rendeződik át
@@ -69,24 +70,24 @@ def reflows_on_exit(st):
 def redraw_share(shot, top0, frame, top, other, rows):
     """Az élő app hol tart: (az új helyén, a régi helyén lévő pontok aránya), vagy None, ha nem dönthető el (sima kép).
 
-    `shot`: a rögzített képernyőkép (w, h, rgb), benne az app tartalma `top0`-nál kezdődik; `frame`: az ablak élő képe
-    (`toplevels.toplevel_pixels`), ahol a tartalomnak `top`-nál kell kezdődnie, a váltás előtt `other`-nél volt.
+    `shot`: az ablak rögzített képe, benne a tartalom `top0`-nál kezdődik; `frame`: az élő képe, ahol a tartalomnak
+    `top`-nál kell kezdődnie, a váltás előtt `other`-nél volt (mindkettő `toplevels.toplevel_pixels`).
     Csak azok a pontok számítanak, amelyeken a két helyzet különbözik."""
-    sw, _sh, rgb = shot
+    rgb, sw, sh, sstride, (si, sj, sk) = shot
     raw, fw, fh, stride, (ri, gi, bi) = frame
     hit = was = n = 0
     for iy in range(36):
         k = int(rows * (iy + 0.5) / 36)
         k2 = k + top - other            # ugyanez a képpont a régi elrendezésben a tartalomnak ez a sora volt
-        if k2 < 0 or top0 + max(k, k2) >= shot[1] or top + k >= fh:
+        if k2 < 0 or top0 + max(k, k2) >= sh or top + k >= fh:
             continue
         for ix in range(64):
             x = int(sw * (ix + 0.5) / 64)
             if x >= fw:
                 continue
-            a = (top0 + k) * sw * 3 + x * 3
-            b = (top0 + k2) * sw * 3 + x * 3
-            new, old = rgb[a:a + 3], rgb[b:b + 3]
+            a = (top0 + k) * sstride + x * 4
+            b = (top0 + k2) * sstride + x * 4
+            new, old = (rgb[a + si], rgb[a + sj], rgb[a + sk]), (rgb[b + si], rgb[b + sj], rgb[b + sk])
             if max(abs(new[0] - old[0]), abs(new[1] - old[1]), abs(new[2] - old[2])) <= 2 * PIXEL_TOL:
                 continue
             n += 1
@@ -104,7 +105,7 @@ def wait_redraw(grab, shot, top0, top, other, clock=time.monotonic, sleep=time.s
 
     `grab()`: az ablak élő képe vagy None."""
     t0 = clock()
-    part = same = None
+    done = part = same = None
     last = None
     while True:
         now = clock()
@@ -116,16 +117,17 @@ def wait_redraw(grab, shot, top0, top, other, clock=time.monotonic, sleep=time.s
         if frame is None or not shot:
             why = "blind" if now - t0 >= REDRAW_BLIND_S else ""
         else:
-            share = redraw_share(shot, top0, frame, top, other, int((shot[1] - abs(top - other)) * 0.75))
+            share = redraw_share(shot, top0, frame, top, other, int((shot[2] - abs(top - other)) * 0.75))
             if share is None:
                 # Sima vagy teljesen más kép: két egyforma egymás után
                 why = "still" if last is not None and last == frame[0] and now - t0 >= REDRAW_BLIND_S else ""
             else:
                 hit, was = share
+                done = (done or now) if hit >= REDRAW_DONE else None
                 part = (part or now) if hit >= REDRAW_PART else None
                 same = (same or now) if was >= REDRAW_DONE else None
-                if hit >= REDRAW_DONE:
-                    why = "done"
+                if done is not None:
+                    why = "done" if now - done >= REDRAW_STAY_S else ""
                 elif part is not None and now - part >= REDRAW_HOLD_S:
                     why = "part"
                 elif same is not None and now - same >= REDRAW_SAME_S:
@@ -141,6 +143,8 @@ def reflow(pkg, app_id):
     def _run(shot=None, top0=0, top=0, other=0):
         if apply(pkg) != "ok" or shot is None:
             return
+        if shot[1:3] != pth_android.fixed_display_size():
+            return          # nagyított kimenet: a képpontok nem vethetők össze a fejléc magasságával
         why, ms = wait_redraw(lambda: pth_toplevels.toplevel_pixels(app_id), shot, top0, top, other)
         pth_event_log.log_event("android", "bars_redraw", "android_bars", hide=pkg, why=why, ms=ms)
     return _run

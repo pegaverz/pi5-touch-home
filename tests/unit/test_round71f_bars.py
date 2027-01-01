@@ -242,7 +242,7 @@ class RedrawTest(unittest.TestCase):
     W, H, BAR = 64, 180, 11
 
     def setUp(self):
-        self.full = (self.W, self.H, b"".join(picture(self.W, self.H, 0)))       # teljes képernyőn rögzítve
+        self.full = as_frame(picture(self.W, self.H, 0), self.W)       # teljes képernyőn rögzítve
         self.t = 0.0
 
     def wait(self, frames):
@@ -262,13 +262,20 @@ class RedrawTest(unittest.TestCase):
         """A Play Áruház a sávok után még 300 ms-ig a fejléc alatt rajzolt."""
         why, ms = self.wait([(0, self.frame(0)), (0.3, self.frame(self.BAR))])
         self.assertEqual(why, "done")
-        self.assertTrue(300 <= ms <= 400, ms)
+        self.assertTrue(540 <= ms <= 680, ms)
 
     def test_half_drawn_app_is_not_ready(self):
         """A YouTube egy pillanatra csak a felső részét rajzolta ki."""
         why, ms = self.wait([(0, self.frame(0)), (0.1, self.frame(self.BAR, blank=60)), (0.25, self.frame(self.BAR))])
         self.assertEqual(why, "done")
         self.assertGreaterEqual(ms, 250)
+
+    def test_app_that_empties_itself_after_the_jump(self):
+        """A YouTube a helyére ugrás után 200 ms-ra még kiüríti a listáját: a rögzített kép addig marad."""
+        good, empty = self.frame(self.BAR), self.frame(self.BAR, blank=60)
+        why, ms = self.wait([(0, self.frame(0)), (0.05, good), (0.15, empty), (0.4, good)])
+        self.assertEqual(why, "done")
+        self.assertGreaterEqual(ms, 640)
 
     def test_playing_video_does_not_hold_it_for_long(self):
         why, ms = self.wait([(0, self.frame(0)), (0.1, self.frame(self.BAR, blank=70))])
@@ -285,14 +292,17 @@ class RedrawTest(unittest.TestCase):
         self.assertEqual(self.wait([(0, None)])[0], "blind")
 
     def test_plain_picture(self):
-        self.full = (self.W, self.H, bytes(self.W * self.H * 3))
+        self.full = as_frame([bytes(self.W * 3)] * self.H, self.W)
         self.assertEqual(self.wait([(0, as_frame([bytes(self.W * 3)] * self.H, self.W))])[0], "still")
 
     def test_edge_is_never_striped(self):
-        calm = (80, 1, bytes((10, 10, 10)) * 40 + bytes((90, 90, 90)) * 40)
-        self.assertEqual(fs_transition.edge_rows(calm), calm, "két hasáb: a saját színükkel folytatódnak")
-        busy = (80, 1, b"".join(bytes((200, 0, 0)) if x % 8 < 4 and x > 30 else bytes((20, 20, 20)) for x in range(80)))
-        self.assertEqual(set(fs_transition.edge_rows(busy)[2]), {20})
+        def pic(last):
+            rows = [bytes((20, 20, 20)) * 80] * 47 + [last]
+            return as_frame(rows, 80)
+        calm = fs_transition.edge_rows(pic(bytes((10, 10, 10)) * 40 + bytes((90, 90, 90)) * 40))[0]
+        self.assertEqual((set(calm[:160]), set(calm[160:])), ({10, 0}, {90, 0}), "két hasáb: a saját színükkel folytatódnak")
+        cards = b"".join(bytes((250, 250, 250)) if x % 12 < 8 else bytes((20, 20, 20)) for x in range(80))
+        self.assertEqual(set(fs_transition.edge_rows(pic(cards))[0]), {20, 0}, "nem a kártyák fehérje, hanem a háttér")
 
 
 class Clock:
@@ -328,14 +338,16 @@ class TransitionTest(unittest.TestCase):
     """Az app átrendeződése soha nem látszik: a rögzített kép addig takar, amíg az Android nem kész."""
 
     def setUp(self):
-        self.clk, self.log, self.late, self.asked = Clock(), [], False, []
+        self.clk, self.log, self.late, self.asked, self.strips = Clock(), [], False, [], []
         self.app = mock.Mock()
         self.app.current_ds_theme.return_value = "dark"
         self.app.settings_dict.return_value = {"display": {"animations": True}}
-        rows = b"".join(bytes([y % 251]) * 30 for y in range(720))
+        pic = (bytes(10 * 720 * 4), 10, 720, 40, (2, 1, 0))
         for p in (mock.patch.dict(os.environ, {"PTH_TEST": "1"}), mock.patch.object(fs_transition, "GLib", self.clk),
-                  mock.patch.object(fs_transition, "capture_region", side_effect=self._shot(rows)),
+                  mock.patch.object(fs_transition, "capture_region", side_effect=lambda *g: self.strips.append(g)),
+                  mock.patch.object(fs_transition, "capture_app", side_effect=lambda a: self.log.append(f"kép {a}") or pic),
                   mock.patch.object(fs_transition, "region_texture", side_effect=lambda p: p),
+                  mock.patch.object(fs_transition, "app_texture", side_effect=lambda p: p),
                   mock.patch.object(fs_transition, "run_window_op", side_effect=self._op)):
             p.start()
             self.addCleanup(p.stop)
@@ -346,9 +358,6 @@ class TransitionTest(unittest.TestCase):
         mock.patch.object(ft, "_refresh_metrics", side_effect=lambda: "key").start()
         self.addCleanup(mock.patch.stopall)
         ft._mon_w, ft._mon_h, ft._bar_h, ft._dock_h = 10, 720, 44, 56
-
-    def _shot(self, rows):
-        return lambda x, y, w, h: self.log.append(f"kép {y}+{h}") or (10, h, rows[y * 30:(y + h) * 30])
 
     def _op(self, op, done=None):
         op()
@@ -375,21 +384,24 @@ class TransitionTest(unittest.TestCase):
 
     def test_enter(self):
         self.begin("fs_enter")
-        self.assertEqual(self.ft._mid_tex[1], 620, "belépéskor a két sáv közti rész a kép")
+        self.assertEqual(self.ft._mid_tex[2], 620, "belépéskor a két sáv közti rész a kép")
+        self.assertEqual(sorted(self.strips), [(0, 0, 10, 44), (0, 664, 10, 56)])
         fr = self.play()
         self.assertEqual(self.asked[0][1:], (44, 0, 44), "a tartalom 44-ről 0-ra megy")
-        self.assertEqual(self.log, ["kép 0+720", "fejléc", "ablak", "sávok", "vége"])
+        self.assertEqual(self.log, ["kép a", "fejléc", "ablak", "sávok", "vége"])
         self.assertEqual((fr[0][1], fr[-1][1]), (44, 0), "a tartalom teteje a fejléc aljával együtt megy fel")
         self.assertTrue(all(a == 1.0 for s, _t, a in fr if s != "fading"))
         self.assertLess(len(fr) * 16, 700)
 
     def test_exit_shows_the_app_only_below_the_header(self):
         self.begin("fs_exit")
-        self.assertEqual(self.ft._mid_tex[1], 720, "kilépéskor az app az egész képernyő")
+        self.assertEqual(self.ft._mid_tex[2], 720, "kilépéskor az app az egész képernyő")
+        self.assertEqual(self.strips, [], "a sávok képe már megvan")
         fr = self.play()
         self.assertEqual(self.asked[0][1:], (0, 44, 0))
-        self.assertEqual(self.log, ["kép 0+720", "sávok", "ablak", "fejléc", "vége"])
-        self.assertEqual((fr[0][1], fr[-1][1]), (0, 44))
+        self.assertEqual(self.log, ["kép a", "sávok", "ablak", "fejléc", "vége"])
+        self.assertEqual(fr[-1][1], 44)
+        self.assertLess(fr[0][1], 15, "rögtön indul, a helyéről")
         self.assertTrue(all(a == 1.0 for s, _t, a in fr if s != "fading"))
 
     def test_slow_android_stays_covered(self):
@@ -412,16 +424,16 @@ class TransitionTest(unittest.TestCase):
         self.begin("fs_exit", timeout_s=1.0)
         self.play()
         self.assertEqual(self.ft.state, "idle")
-        self.assertEqual(self.log, ["kép 0+720", "sávok", "ablak", "fejléc", "vége"], "a függő lépések is lefutnak")
+        self.assertEqual(self.log, ["kép a", "sávok", "ablak", "fejléc", "vége"], "a függő lépések is lefutnak")
 
     def test_cancel_runs_what_is_pending(self):
         self.begin("fs_exit")
         self.ft.cancel()
-        self.assertEqual(self.log, ["kép 0+720", "sávok", "ablak"])
+        self.assertEqual(self.log, ["kép a", "sávok", "ablak"])
         self.log = []
         self.begin("fs_enter")
         self.ft.cancel(drop_enter=True)
-        self.assertEqual(self.log, ["kép 0+720"], "másik app veszi át a helyét: a belépés elmarad")
+        self.assertEqual(self.log, ["kép a"], "másik app veszi át a helyét: a belépés elmarad")
 
     def test_turning_back_midway_does_not_photograph_itself(self):
         self.begin("fs_enter")
@@ -429,7 +441,7 @@ class TransitionTest(unittest.TestCase):
             self.clk.frame()
         self.assertEqual(self.ft.state, "moving")
         self.begin("fs_exit")
-        self.assertEqual([x for x in self.log if x.startswith("kép")], ["kép 0+720"])
+        self.assertEqual([x for x in self.log if x.startswith("kép")], ["kép a"])
         self.play()
         self.assertEqual(self.log[-4:], ["sávok", "ablak", "fejléc", "vége"])
 
