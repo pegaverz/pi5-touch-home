@@ -315,6 +315,11 @@ def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=Non
         return 1
     fs_win = active_fullscreen_window()
     if fs_win is not None:
+        st_fs = pth_fs.read_state() if pth_fs is not None else {}
+        if is_android_app_id(fs_win.get("app_id")) and st_fs.get("manual") and st_fs.get("android_fs") is True:
+            # A gazda teljes képernyőjén az app maga is teljes képernyős (pl. videó): a Vissza csak az appot lépteti,
+            # a gazdáé marad. A következő Vissza lép ki belőle.
+            return _run_cmd(["sudo", "-n", root_helper or ROOT_HELPER, "waydroid-back"], timeout=WAYDROID_BACK_TIMEOUT_S)
         if (is_android_app_id(fs_win.get("app_id")) and pth_fs is not None
                 and pth_fs.read_state().get("auto")):
             # Előbb a Back megy az appnak (mielőtt a restore_window_mode átméretezné az ablakot),

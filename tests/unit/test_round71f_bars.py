@@ -79,7 +79,7 @@ class FakeAndroidTest(unittest.TestCase):
             time.sleep(0.02)
         ans = wi._ask_daemon("immersive com.example.video", sock_path=sock)
         self.assertRegex(ans, r"^ok \d+$")
-        self.assertEqual((self.read("pc"), self.read("prop")), ("immersive.full=com.example.video", "com.example.video"))
+        self.assertEqual((self.read("pc"), self.read("prop")), ("immersive.full=*", "com.example.video"))
         writes = self.read("calls").count("settings put")
         self.assertRegex(wi._ask_daemon("immersive com.example.video", sock_path=sock), r"^ok")
         self.assertEqual(self.read("calls").count("settings put"), writes, "ha már úgy áll, nem ír")
@@ -96,9 +96,9 @@ class FakeAndroidTest(unittest.TestCase):
         return self.read("pc")
 
     def test_root_helper_keeps_only_our_live_value(self):
-        self.write("pc", "immersive.full=com.example.video")
+        self.write("pc", "immersive.full=*")
         self.write("prop", "com.example.video")
-        self.assertEqual(self.clear(), "immersive.full=com.example.video", "élő teljes képernyő: marad")
+        self.assertEqual(self.clear(), "immersive.full=*", "élő teljes képernyő: marad")
         self.write("prop", "")
         self.assertEqual(self.clear(), "", "Android-újraindítás után a maradvány törlődik")
         self.write("pc", "immersive.status=*")

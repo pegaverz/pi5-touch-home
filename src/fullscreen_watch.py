@@ -19,6 +19,9 @@ A váltás után VERIFY_S múlva összeveti az app és az ablak állapotát, és
 egyszer közvetlenül javítja (a launcher csak a kérést igazolja vissza, a váltást nem). A
 fejléc ⛶ gombjával bekapcsolt teljes képernyőt („manual”) és a kézi kilépést nem írja felül.
 
+Az Android saját sávjait a gazda teljes képernyőjén az `android_bars.py` rejti el; itt a `Keeper` ügyel rá, hogy minden
+más esetben visszajöjjenek.
+
 Parancsok:
   fullscreen_watch.py            a figyelő (a labwc autostart indítja)
   fullscreen_watch.py state      a jelenlegi állapotfájl kiírása (hibakereséshez)
@@ -35,6 +38,7 @@ import tempfile
 import time
 
 import android as pth_android
+import android_bars as pth_bars
 import codec_heal as pth_codec
 import toplevels as pth_toplevels
 
@@ -264,7 +268,7 @@ def leave_for_home(win, state=None):
     app sajátjából (pl. YouTube-videó) pedig egy Android-Vissza léptet ki."""
     new = dict(state if state is not None else read_state())
     is_android = pth_toplevels.is_android_app_id((win or {}).get("app_id"))
-    need_back = bool(is_android and new.get("auto") and new.get("android_fs") is True)
+    need_back = bool(is_android and (new.get("auto") or new.get("manual")) and new.get("android_fs") is True)
     new.update({"auto": False, "suppressed": False, "manual": False})
     return new, need_back
 
@@ -450,7 +454,7 @@ def _front_package():
 
 def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
         exit_fn=None, stop_flag=None, clock_fn=None, select_fn=None,
-        self_action_cooldown_s=SELF_ACTION_COOLDOWN_S, verify_s=VERIFY_S, healer=None):
+        self_action_cooldown_s=SELF_ACTION_COOLDOWN_S, verify_s=VERIFY_S, healer=None, bars=None):
     own_cli = cli is None
     if own_cli:
         if not os.environ.get("WAYLAND_DISPLAY"):
@@ -480,6 +484,8 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
 
     if healer is None and own_cli:
         healer = pth_codec.Healer(front_fn=_front_package)
+    if bars is None and own_cli:
+        bars = pth_bars.Keeper()
     retry_at = 0.0
     start_failures = 0
     reconcile_pending = False
@@ -607,6 +613,8 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
                 if stream.start():
                     start_failures = 0
                     reconcile_pending = True
+                    if bars is not None:
+                        bars.forget()
                     log("figyelés indul: " + str(front.get("app_id")))
                 else:
                     start_failures += 1
@@ -633,6 +641,8 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
             if pending_enter:
                 _maybe_fire_pending(front, now)
             _verify(front, now)
+            if bars is not None:
+                bars.feed(pth_bars.wanted(front, read_state(st_path)), now)
 
             fds = [cli.sock.fileno()]
             if wake_r >= 0:
@@ -649,6 +659,9 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
                 timeout = left if timeout is None else min(timeout, left)
             if verify_at is not None:
                 left = max(0.02, verify_at - now)
+                timeout = left if timeout is None else min(timeout, left)
+            if bars is not None and bars.due is not None:
+                left = max(0.02, bars.due - now)
                 timeout = left if timeout is None else min(timeout, left)
             try:
                 r, _, _ = _select(fds, [], [], timeout)

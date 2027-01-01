@@ -179,6 +179,7 @@ REQ_FILES=(
     "$APP/live_home.py"
     "$APP/switcher_flight.py"
     "$APP/codec_heal.py"
+    "$APP/android_bars.py"
     "$APP/close_question.py"
     "$APP/waybar_nav.py"
     "$APP/fullscreen_watch.py"

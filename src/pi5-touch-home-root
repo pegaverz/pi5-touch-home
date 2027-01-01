@@ -1438,7 +1438,7 @@ PC="$(settings get global policy_control 2>/dev/null | tr -d "\r\n")"
 OWN="$(getprop waydroid.pth_immersive 2>/dev/null | tr -d "\r\n")"
 case "$PC" in
     ""|null) ;;
-    *) if [ -z "$OWN" ] || [ "$PC" != "immersive.full=$OWN" ]; then
+    *) if [ -z "$OWN" ] || [ "$PC" != "immersive.full=*" ]; then
            settings delete global policy_control >/dev/null 2>&1 || true
            settings put global policy_control "" >/dev/null 2>&1 || true
        fi ;;

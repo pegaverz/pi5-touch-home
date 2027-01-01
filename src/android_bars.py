@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Pi5 Touch Home – az Android saját felső és alsó sávja a gazda teljes képernyőjén.
+
+Ablakban az Android sávjai a mi fejlécünk és alsó sávunk alatt foglalják a helyet. A fejléc ⛶ gombjával kért teljes
+képernyőn eltűnnek, és az app a helyüket is kitölti; az Android kijelzőjének mérete közben nem változik.
+
+Két külön állapot, nem keverhető:
+- a gazda kérése (`manual` a fullscreen.json-ban): csak ekkor rejtünk el, és csak az elöl lévő appnál;
+- az app saját teljes képernyője (`android_fs`, pl. YouTube-videó): a sávokat ilyenkor az app rejti el, mi nem nyúlunk hozzá.
+
+A gyors utat a felület átmenete hívja (`apply`). A `Keeper` a figyelő folyamatában minden más után rendet tesz: lerakás,
+bezárás, appváltás, összeomlás, Android-újraindítás vagy alvás után is az legyen, ami a képernyőhöz illik.
+"""
+import os
+import subprocess
+import threading
+
+import android as pth_android
+import event_log as pth_event_log
+import toplevels as pth_toplevels
+
+ROOT_HELPER = os.environ.get("PTH_ROOT_HELPER", "/opt/pi5-touch-home/pi5-touch-home-root")
+APPLY_TIMEOUT_S = 6.0
+SETTLE_S = 0.6       # a figyelő ennyi ideig változatlan igényt hajt végre: a gyors be-ki váltás a felületé
+RETRY_S = 2.0
+
+
+def window_package(win):
+    """Az Android-ablak csomagja az azonosítójából (`waydroid.<csomag>`), vagy ""."""
+    aid = str((win or {}).get("app_id") or "")
+    pkg = aid.split(".", 1)[1] if aid.lower().startswith("waydroid.") else ""
+    return pkg if pth_android.valid_package(pkg) else ""
+
+
+def wanted(win, st):
+    """Melyik appnál legyenek elrejtve az Android sávjai; "" = sehol.
+
+    `win`: az elöl lévő ablak, `st`: a fullscreen_watch állapota. Az élő csomagnév az erősebb: ugyanabban az ablakban
+    másik app is előtérbe kerülhet (pl. a YouTube-ból megnyitott Chrome)."""
+    if not win or win.get("minimized") or not win.get("fullscreen") or not st.get("manual"):
+        return ""
+    if not pth_toplevels.is_android_app_id(win.get("app_id")):
+        return ""
+    live = str(st.get("pkg") or "")
+    return live if pth_android.valid_package(live) else window_package(win)
+
+
+def apply(pkg):
+    """Elrejti a `pkg` app sávjait, vagy üres névvel visszaadja mindet. Megvárja, amíg az Android átrendezi.
+
+    Visszaad: "ok" | "late" (nem látszott a változás) | "frozen" (alvó Android) | "err"."""
+    if os.environ.get("PTH_TEST"):
+        return "ok"
+    try:
+        r = subprocess.run(  # noqa: S603  # fix parancslista, ellenőrzött csomagnév
+            ["sudo", "-n", ROOT_HELPER, "waydroid-immersive", pkg or "off"],
+            capture_output=True, text=True, timeout=APPLY_TIMEOUT_S,
+        )
+        ans, _, ms = (r.stdout or "").strip().partition(" ")
+    except (OSError, subprocess.SubprocessError) as e:
+        ans, ms = "err", type(e).__name__
+    ans = ans if ans in ("ok", "late", "frozen") else "err"
+    pth_event_log.log_event("android", "bars", "android_bars", ok=ans != "err", hide=pkg, res=ans, ms=ms)
+    return ans
+
+
+class Keeper:
+    """A figyelő oldala: az igényt háttérszálon hajtja végre, ha SETTLE_S ideje ugyanaz. `due`: mikor kell újra ránézni."""
+
+    def __init__(self, apply_fn=apply):
+        self._apply = apply_fn
+        self._want = ""
+        self._since = 0.0
+        self._done = None       # amit az Android biztosan megkapott; None: nem tudni
+        self._busy = None
+        self.due = None
+
+    def forget(self):
+        """Új kapcsolat az Androiddal (ébredés, újraindulás): az eddigi állapot nem számít."""
+        self._done = None
+
+    def feed(self, want, now):
+        if want != self._want:
+            self._want, self._since = want, now
+        if self._busy is not None:
+            if self._busy.is_alive():
+                self.due = now + 0.1
+                return
+            self._busy = None
+        if self._done == self._want:
+            self.due = None
+            return
+        if now - self._since < SETTLE_S:
+            self.due = self._since + SETTLE_S
+            return
+        target = self._want
+
+        def _work():
+            ans = self._apply(target)
+            # Alvó Androidnál a következő ébredés (`forget`) után kell újra; hibánál RETRY_S múlva
+            self._done = target if ans != "err" else None
+
+        self._since = now + RETRY_S - SETTLE_S
+        self.due = now + 0.1
+        self._busy = threading.Thread(target=_work, name="android-bars", daemon=True)
+        self._busy.start()

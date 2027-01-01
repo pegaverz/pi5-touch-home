@@ -73,8 +73,10 @@ MEDIA_QUERY = ("dumpsys media_session 2>/dev/null | "
 MEDIA_PLAYING, MEDIA_BUFFERING = 3, 6    # android.media.session.PlaybackState
 STALL_S = 12.0             # ennyi ideig álló pozíciójú töltés már gyanús
 STALL_REPEAT_S = 60.0      # tartós töltésnél ennyi idő múlva jelez újra
-# A mi elrejtésünk: csak az adott app Android-sávjai, csak a kézi teljes képernyő idejére. A tulajdonság az Android
+# A mi elrejtésünk, csak a kézi teljes képernyő idejére. A Waydroid Androidja (13) pontosan ezt az értéket figyeli, egy
+# appra szólót (`immersive.full=<csomag>`) nem ismer. Hogy melyik appé, azt a tulajdonság mondja meg; az az Android
 # újraindulásával elvész, a beállítás nem: a root segéd ebből látja, hogy a talált érték már csak maradvány
+IMMERSIVE_VALUE = "immersive.full=*"
 IMMERSIVE_PROP = "waydroid.pth_immersive"
 IMMERSIVE_WAIT_S = 0.7     # ennyit várunk, amíg az Android tényleg átrendezi a sávokat
 IMMERSIVE_STEP_S = 0.03
@@ -361,8 +363,8 @@ def parse_bars_visible(text):
 
 
 def immersive_cmd(pkg):
-    """A sávok elrejtése a `pkg` appnál, vagy üres névvel mindenhol vissza; ha már úgy áll, nem ír."""
-    want = f"immersive.full={pkg}" if pkg else ""
+    """A sávok elrejtése, amíg a `pkg` app teljes képernyős; üres névvel vissza. Ha már úgy áll, nem ír."""
+    want = IMMERSIVE_VALUE if pkg else ""
     return (f"cur=\"$(cmd settings get global policy_control 2>/dev/null)\"; [ \"$cur\" = null ] && cur=; "
             f"setprop {IMMERSIVE_PROP} '{pkg}'; "
             f"[ \"$cur\" = '{want}' ] || cmd settings put global policy_control '{want}' >/dev/null 2>&1")
