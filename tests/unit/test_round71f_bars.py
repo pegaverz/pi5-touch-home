@@ -221,6 +221,80 @@ class KeeperTest(unittest.TestCase):
         self.assertEqual(len(self.calls), 3)
 
 
+def picture(w, h, top, seed=3, blank=0):
+    """Próbakép: a tartalom `top`-nál kezdődik, minden sora más; az első `blank` utáni rész üres."""
+    rows = []
+    for y in range(h):
+        k = y - top
+        rows.append(b"".join(bytes(((k * 37 + x * seed) % 256, (k * 91 + x) % 256, (k * 13) % 256)) if k >= 0 and not (blank and k > blank)
+                             else b"\0\0\0" for x in range(w)))
+    return rows
+
+
+def as_frame(rows, w):
+    """Ugyanez az ablak képének formájában (BGRX)."""
+    raw = b"".join(bytes((r[x * 3 + 2], r[x * 3 + 1], r[x * 3], 0)) for r in rows for x in range(w))
+    return raw, w, len(rows), w * 4, (2, 1, 0)
+
+
+class RedrawTest(unittest.TestCase):
+    """Az áttűnés az app valódi képére vár, nem az Android jelzésére."""
+    W, H, BAR = 64, 180, 11
+
+    def setUp(self):
+        self.full = (self.W, self.H, b"".join(picture(self.W, self.H, 0)))       # teljes képernyőn rögzítve
+        self.t = 0.0
+
+    def wait(self, frames):
+        """Kilépés: a tartalomnak a fejléc alá kell kerülnie. `frames`: [(ettől az időtől, kép)]."""
+        def grab():
+            self.t += 0.035
+            return [f for at, f in frames if at <= self.t][-1]
+
+        def sleep(s):
+            self.t += s
+        return ab.wait_redraw(grab, self.full, 0, self.BAR, 0, clock=lambda: self.t, sleep=sleep)
+
+    def frame(self, top, **kw):
+        return as_frame(picture(self.W, self.H, top, **kw), self.W)
+
+    def test_waits_until_the_app_left_the_header(self):
+        """A Play Áruház a sávok után még 300 ms-ig a fejléc alatt rajzolt."""
+        why, ms = self.wait([(0, self.frame(0)), (0.3, self.frame(self.BAR))])
+        self.assertEqual(why, "done")
+        self.assertTrue(300 <= ms <= 400, ms)
+
+    def test_half_drawn_app_is_not_ready(self):
+        """A YouTube egy pillanatra csak a felső részét rajzolta ki."""
+        why, ms = self.wait([(0, self.frame(0)), (0.1, self.frame(self.BAR, blank=60)), (0.25, self.frame(self.BAR))])
+        self.assertEqual(why, "done")
+        self.assertGreaterEqual(ms, 250)
+
+    def test_playing_video_does_not_hold_it_for_long(self):
+        why, ms = self.wait([(0, self.frame(0)), (0.1, self.frame(self.BAR, blank=70))])
+        self.assertEqual(why, "part")
+        self.assertLess(ms, 600)
+
+    def test_app_that_does_not_move(self):
+        why, ms = self.wait([(0, self.frame(0))])
+        self.assertEqual(why, "same")
+        self.assertLess(ms, 600)
+
+    def test_never_waits_forever(self):
+        self.assertEqual(self.wait([(0, self.frame(0, seed=77, blank=1))])[0], "max")
+        self.assertEqual(self.wait([(0, None)])[0], "blind")
+
+    def test_plain_picture(self):
+        self.full = (self.W, self.H, bytes(self.W * self.H * 3))
+        self.assertEqual(self.wait([(0, as_frame([bytes(self.W * 3)] * self.H, self.W))])[0], "still")
+
+    def test_edge_is_never_striped(self):
+        calm = (80, 1, bytes((10, 10, 10)) * 40 + bytes((90, 90, 90)) * 40)
+        self.assertEqual(fs_transition.edge_rows(calm), calm, "két hasáb: a saját színükkel folytatódnak")
+        busy = (80, 1, b"".join(bytes((200, 0, 0)) if x % 8 < 4 and x > 30 else bytes((20, 20, 20)) for x in range(80)))
+        self.assertEqual(set(fs_transition.edge_rows(busy)[2]), {20})
+
+
 class Clock:
     """A GLib időzítői és a képkocka-óra kézzel léptetve."""
     def __init__(self):
@@ -254,7 +328,7 @@ class TransitionTest(unittest.TestCase):
     """Az app átrendeződése soha nem látszik: a rögzített kép addig takar, amíg az Android nem kész."""
 
     def setUp(self):
-        self.clk, self.log, self.late = Clock(), [], False
+        self.clk, self.log, self.late, self.asked = Clock(), [], False, []
         self.app = mock.Mock()
         self.app.current_ds_theme.return_value = "dark"
         self.app.settings_dict.return_value = {"display": {"animations": True}}
@@ -286,7 +360,7 @@ class TransitionTest(unittest.TestCase):
 
     def begin(self, mode, **kw):
         self.ft.begin(mode, app_key="a", on_commit=lambda: self.log.append("fejléc"),
-                      window_op=lambda: self.log.append("ablak"), reflow=lambda: self.log.append("sávok"),
+                      window_op=lambda: self.log.append("ablak"), reflow=lambda *a: self.log.append("sávok") or self.asked.append(a),
                       on_idle=lambda: self.log.append("vége"), **kw)
 
     def play(self, n=200):
@@ -303,6 +377,7 @@ class TransitionTest(unittest.TestCase):
         self.begin("fs_enter")
         self.assertEqual(self.ft._mid_tex[1], 620, "belépéskor a két sáv közti rész a kép")
         fr = self.play()
+        self.assertEqual(self.asked[0][1:], (44, 0, 44), "a tartalom 44-ről 0-ra megy")
         self.assertEqual(self.log, ["kép 0+720", "fejléc", "ablak", "sávok", "vége"])
         self.assertEqual((fr[0][1], fr[-1][1]), (44, 0), "a tartalom teteje a fejléc aljával együtt megy fel")
         self.assertTrue(all(a == 1.0 for s, _t, a in fr if s != "fading"))
@@ -312,6 +387,7 @@ class TransitionTest(unittest.TestCase):
         self.begin("fs_exit")
         self.assertEqual(self.ft._mid_tex[1], 720, "kilépéskor az app az egész képernyő")
         fr = self.play()
+        self.assertEqual(self.asked[0][1:], (0, 44, 0))
         self.assertEqual(self.log, ["kép 0+720", "sávok", "ablak", "fejléc", "vége"])
         self.assertEqual((fr[0][1], fr[-1][1]), (0, 44))
         self.assertTrue(all(a == 1.0 for s, _t, a in fr if s != "fading"))

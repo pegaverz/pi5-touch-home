@@ -475,17 +475,15 @@ class AndroidHeader:
                 if GLib is not None:
                     GLib.idle_add(self.refresh)
 
-        def _hide_bars():
-            pth_bars.apply(pth_bars.app_package(w, pth_fs.read_state()))
-
+        hide_bars = pth_bars.reflow(pth_bars.app_package(w, pth_fs.read_state()), prefer_aid)
         splash = getattr(self.app, "android_splash", None)
         if splash is not None:
             splash.show_transition(
-                "fs_enter", on_commit=self.hide_immediate, window_op=_window_enter, app_key=prefer_aid, reflow=_hide_bars)
+                "fs_enter", on_commit=self.hide_immediate, window_op=_window_enter, app_key=prefer_aid, reflow=hide_bars)
         else:
             self.hide_immediate()
             _window_enter()
-            _hide_bars()
+            hide_bars()
 
     def reveal_for_package(self, pkg="", assume_windowed=False):
         """Az indítókép ALATT szinkronban megjeleníti a fejlécet a kért Android-csomaghoz.

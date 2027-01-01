@@ -2789,7 +2789,7 @@ class Launcher(Gtk.Application):
             hide = pth_bars.app_package(front, st_fs) if st_fs.get("manual") else ""
             splash.show_transition(
                 "fs_enter", on_commit=_commit_enter, window_op=_window_enter, app_key=aid,
-                reflow=(lambda: pth_bars.apply(hide)) if hide else None)
+                reflow=pth_bars.reflow(hide, aid) if hide else None)
         elif c in ("fs_exit", "fs_exit_bars"):
             hdr = getattr(self, "android_header", None)
             wins_now = self._toplevel_monitor_wins or pth_toplevels.list_windows()
@@ -2817,7 +2817,7 @@ class Launcher(Gtk.Application):
                     hdr.reveal_for_package(assume_windowed=True)
             splash.show_transition(
                 "fs_exit", on_commit=_commit_exit, window_op=_window_exit, app_key=aid,
-                reflow=(lambda: pth_bars.apply("")) if c == "fs_exit_bars" else None)
+                reflow=pth_bars.reflow("", aid) if c == "fs_exit_bars" else None)
         elif c == "ready":
             def _rev():
                 if splash.sm.mode == "fs_exit" and getattr(self, "android_header", None) is not None:

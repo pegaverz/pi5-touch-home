@@ -835,6 +835,7 @@ class TestS02AndS04BackgroundSafety(unittest.TestCase):
                 "pth_toplevels": fake_tl,
                 "pth_android": fake_android,
                 "pth_fs": mock.Mock(),
+                "pth_bars": mock.Mock(),
                 "GLib": fake_glib,
                 "threading": types.SimpleNamespace(Thread=SyncThread),
             },
