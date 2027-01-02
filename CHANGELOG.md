@@ -1,5 +1,10 @@
 # Változásnapló
 
+## v0.8.2 – tervezett
+
+### Kezdőlap
+- **Több hely a widgeteknek, ha az appok az alsó sávon vannak:** a rács ilyenkor 8 × 5 kockás, a kockák mérete közel ugyanaz marad. A Kezdőlapon lévő appsornál marad a 8 × 4. A program a két elrendezést külön megjegyzi, és magától vált köztük; amelyikhez nem nyúltál, az a másikat követi.
+
 ## v0.8.1 – 2027-01-02
 
 ### Android

@@ -408,6 +408,10 @@ class HomeView:
         if self.board is not None:
             self.board.show_through(self)
 
+    def renew(self):
+        """Az egész kép elavult (az appsor átköltözött)."""
+        self.base, self.patches = self._render(0, 0, self.w, self.h), {}
+
     def resume(self):
         """A koppintáskor eltett kép újra kell: ami közben változott, az az első képkockán már az új."""
         if self.board is None or self.board.sight.layer is self:

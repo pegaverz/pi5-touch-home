@@ -22,6 +22,7 @@ from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk, Pango, PangoCairo  # no
 import design as pth_design  # noqa: E402
 import ds as pth_ds  # noqa: E402
 from widget_motion import Motion  # noqa: E402
+from widget_pose import alike, fill  # noqa: E402
 from widget_scene import MOVING, RADIUS, SEEN, VALUES, Job, Shade  # noqa: E402
 
 PAD_X, PAD_Y = 22, 18               # a szöveg margója, dp
@@ -334,7 +335,7 @@ class Picture:
             then()
         if old is None and self._old is not None:
             self._start_fade(self._old, LIGHT_UP_S)
-        elif old is not None and blend:
+        elif old is not None and blend and alike((old.get_width(), old.get_height()), (texture.get_width(), texture.get_height())):
             self._start_fade(old, blend, hold)
         self.owner.redraw()
         self.board.later()                      # jöhet, ami erre a képre várt
@@ -364,6 +365,16 @@ class Picture:
         t = (self.board.frames.now - self._fade_t0) / self._fade_s if self._fade_t0 is not None else 0.0
         return 1.0 - (1.0 - max(0.0, min(1.0, t))) ** 3
 
+    def settled(self):
+        """Semmi nem készül épp: a kép és a rétegei is a kért méretűek."""
+        return not self.waiting and self.motion.settled()
+
+    def spread(self, w, h):
+        """A kép helye egy w × h-s kártyán: mindig a saját arányaival tölti ki, ami nem fér ki belőle, az levágódik."""
+        if self.texture is None:
+            return rect(0, 0, w, h)
+        return rect(*fill((self.texture.get_width(), self.texture.get_height()), self.focus, w, h))
+
     def draw(self, snap, place):
         light = self.light()
         if self.texture is None:
@@ -387,6 +398,7 @@ class Card(Gtk.Widget):
         self.rect = self.goal = None            # a pillanatnyi és a végső hely (x, y, szélesség, magasság)
         self.spot = None                        # a pillanatnyi hely transzformációként (Board.do_size_allocate)
         self.size = None                        # a kért méret: (oszlop, sor, szélesség, magasság)
+        self._still = None                      # váltáskor a régi kép, amíg az új elkészül (hold_still)
         self.failed = False
         self.level = AWAY                       # SEEN: látszik, NEAR: a szomszéd oldalon van, AWAY: egyik sem
         self.version = -1                       # a tábla melyik állapotából való a kép (Board.version)
@@ -479,7 +491,7 @@ class Card(Gtk.Widget):
         return False
 
     def set_size(self, size):
-        """A végső méret; a kép ehhez készül, közben a régi nyúlik."""
+        """A végső méret; a kép ehhez készül, addig a régi tölti ki a helyet, a saját arányaival."""
         if size == self.size:
             return
         self.size = size
@@ -610,9 +622,11 @@ class Card(Gtk.Widget):
         return 0, 0, -1, -1
 
     def do_size_allocate(self, w, h, _baseline):
-        if self._content is not None:
+        if self._content is not None:               # a végső méretében rendeződik el, és útközben arányosan nagyít
             self._content.measure(Gtk.Orientation.HORIZONTAL, -1)
-            self._content.allocate(w, h, -1, None)
+            cw, ch = self.size[2:] if self.size is not None else (w, h)
+            zoom = min(w / cw, h / ch)
+            self._content.allocate(cw, ch, -1, None if (cw, ch) == (w, h) else moved(0, h - ch * zoom, zoom))
         side, out = math.ceil(CONTROL * self.k), round(CONTROL_OUT * self.k)
         for child, x, y in ((self._drop_btn, -out, -out), (self._handle, w + out - side, h + out - side)):
             if child is not None and child.get_visible():
@@ -623,8 +637,11 @@ class Card(Gtk.Widget):
         w, h = self.get_width(), self.get_height()
         if self.size is None:
             return
+        if self._still is not None:
+            snap.append_node(self._still)
+            return
         snap.push_rounded_clip(rounded(0, 0, w, h, RADIUS * self.k))
-        self.image.draw(snap, rect(0, 0, w, h))
+        self.image.draw(snap, self.image.spread(w, h))
         snap.pop()
         if self._content is not None:
             self.snapshot_child(self._content, snap)
@@ -632,6 +649,16 @@ class Card(Gtk.Widget):
             snap.append_border(rounded(0, 0, w, h, RADIUS * self.k), [2 * self.k] * 4, [FRAME] * 4)
             for child in (self._drop_btn, self._handle):
                 self.snapshot_child(child, snap)
+
+    def hold_still(self, on):
+        """`on`: innentől pontosan az látszik, ami most, akármi készül is alatta."""
+        if on and self._still is None and self.get_child_visible():
+            snap = Gtk.Snapshot()
+            self.do_snapshot(snap)
+            self._still = snap.to_node()
+        elif not on and self._still is not None:
+            self._still = None
+            self.redraw()
 
     def snapshot_content(self, snap):
         """Csak a felirat, a kép nélkül."""

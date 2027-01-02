@@ -39,6 +39,19 @@ def cover(size, focus, w, h, x, y):
     return max([w / sw, h / sh, *(need / have for need, have in parts if have > 0.5)])
 
 
+def fill(size, focus, w, h):
+    """Egy kép (x, y, szélesség, magasság) helye, ahol a saját arányaival kitölti a w × h-s keretet; a `focus` (0–1) pontja
+    felőli részt tartja meg."""
+    s = max(w / size[0], h / size[1])
+    fw, fh = (w, h) if alike(size, (w, h), 0.004) else (size[0] * s, size[1] * s)
+    return (w - fw) * inside(0.0, focus[0], 1.0), (h - fh) * inside(0.0, focus[1], 1.0), fw, fh
+
+
+def alike(a, b, slack=0.02):
+    """Ugyanolyan arányú-e két (szélesség, magasság); a kerekítés nem számít."""
+    return abs(a[0] * b[1] - b[0] * a[1]) <= slack * b[0] * a[1]
+
+
 def inside(low, value, high):
     return max(low, min(high, value))
 

@@ -2689,10 +2689,11 @@ class Launcher(Gtk.Application):
 
     def dock_moved(self):
         """Az appsor átköltözött a Kezdőlap és az alsó sáv közt: a felszabadult hely a widgeteké, a domb lejjebb kerül."""
-        self.dock_wrap.set_visible(not self.dock.on)
-        if self.home_board is not None:
-            self.home_board.glide_next()
+        board = self.home_board
+        self.dock_wrap.set_visible(not self.dock.on or (board is not None and board.arranging))     # ott van a tálca
         self.rebuild_home_tiles()
+        if board is not None:
+            board.dock_moved()
         self.apply_wallpaper()
 
     def dock_room(self, on):

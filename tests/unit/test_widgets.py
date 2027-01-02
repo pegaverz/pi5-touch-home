@@ -139,23 +139,26 @@ class SolveTest(Checks):
 
 class LayoutTest(Checks):
     def layout(self, *pages):
-        return W.Layout([list(p) for p in pages])
+        out = W.Plans()
+        out.view.pages = [list(p) for p in pages]
+        out.rearranged()
+        return out
 
     def test_default_is_the_clock_in_the_second_row(self):
-        out = W.Layout.parse(widget_list.DEFAULT, SPECS)
-        self.assertEqual([places(p) for p in out.pages], [{"clock-1": (0, 1, 4, 2)}])
+        out = W.Plans.parse(widget_list.DEFAULT, SPECS)
+        self.assertEqual([places(p) for p in out.view.pages], [{"clock-1": (0, 1, 4, 2)}])
 
     def test_adding_until_the_page_is_full(self):
         out = self.layout([])
         added = 0
         while out.add(0, "clock", SPECS["clock"]) is not None:
             added += 1
-            self.check_page(out.pages[0])
+            self.check_page(out.view.pages[0])
         self.assertGreaterEqual(added, 4)                      # négy teljes méretű, utána kisebbek
-        self.assertEqual(len({i.id for i in out.pages[0]}), added)
+        self.assertEqual(len({i.id for i in out.view.pages[0]}), added)
 
     def test_pages_limit_and_pruning(self):
-        out = self.layout([item("a", 0, 0, 1, 1)])
+        out = W.Layout([[item("a", 0, 0, 1, 1)]])
         for n in range(1, W.MAX_PAGES):
             self.assertEqual(out.empty_page(), n)
             out.pages[n].append(item(f"p{n}", 0, 0, 1, 1))
@@ -171,28 +174,28 @@ class LayoutTest(Checks):
     def test_unknown_widget_is_kept_but_not_shown(self):
         saved = {"version": 1, "pages": [[{"id": "x-1", "type": "ismeretlen", "x": 0, "y": 0, "w": 3, "h": 2, "settings": {"q": 1}},
                                           {"id": "clock-1", "type": "clock", "x": 0, "y": 0, "w": 4, "h": 2}]]}
-        out = W.Layout.parse(saved, SPECS)
-        self.assertEqual([i.id for i in out.pages[0]], ["clock-1"])
-        again = W.Layout.parse(json.loads(json.dumps(out.dump())), SPECS)
+        out = W.Plans.parse(saved, SPECS)
+        self.assertEqual([i.id for i in out.view.pages[0]], ["clock-1"])
+        again = W.Plans.parse(json.loads(json.dumps(out.dump())), SPECS)
         self.assertEqual(again.parked[0]["settings"], {"q": 1})
-        later = W.Layout.parse(again.dump(), {**SPECS, "ismeretlen": ((1, 1), (3, 2))})     # egy későbbi változat már ismeri
-        self.assertEqual({i.id for i in later.pages[0]}, {"x-1", "clock-1"})
-        self.check_page(later.pages[0])
+        later = W.Plans.parse(again.dump(), {**SPECS, "ismeretlen": ((1, 1), (3, 2))})     # egy későbbi változat már ismeri
+        self.assertEqual({i.id for i in later.view.pages[0]}, {"x-1", "clock-1"})
+        self.check_page(later.view.pages[0])
         self.assertEqual(later.parked, [])
 
     def test_bad_entries_are_repaired(self):
         saved = {"pages": [[{"type": "clock", "x": -5, "y": "z", "w": 99, "h": True}, {"type": "clock", "id": "clock-1", "x": 0, "y": 0},
                             "szemét", {"x": 1}, {"type": "clock", "id": "clock-1", "w": 1, "h": 1}], "szemét"]}
-        out = W.Layout.parse(saved, SPECS)
-        self.assertEqual(sum(map(len, out.pages)), 3)
-        for page in out.pages:
+        out = W.Plans.parse(saved, SPECS)
+        self.assertEqual(sum(map(len, out.view.pages)), 3)
+        for page in out.view.pages:
             self.check_page(page)
-        self.assertEqual(len({i.id for p in out.pages for i in p}), 3)
+        self.assertEqual(len({i.id for p in out.view.pages for i in p}), 3)
 
     def test_not_a_layout(self):
         for bad in (None, [], {}, {"pages": 3}, "x"):
             with self.assertRaises(ValueError):
-                W.Layout.parse(bad, SPECS)
+                W.Plans.parse(bad, SPECS)
 
 
 class StoreTest(unittest.TestCase):
@@ -220,7 +223,7 @@ class StoreTest(unittest.TestCase):
                 f.write(text if isinstance(text, bytes) else text.encode())
             self.log.reset_mock()
             out = self.store.load(SPECS, widget_list.DEFAULT)
-            self.assertEqual([i.id for i in out.pages[0]], ["clock-1"])
+            self.assertEqual([i.id for i in out.view.pages[0]], ["clock-1"])
             self.log.assert_called_once()
             self.assertFalse(os.path.exists(self.path))
         self.assertTrue(any(".broken-" in n for n in os.listdir(os.path.dirname(self.path))))
@@ -681,6 +684,17 @@ class MotionTest(unittest.TestCase):
         snap.append_texture.assert_called_once()
 
 
+class Tex(str):
+    """Egy kész kép helyett a neve."""
+    __slots__ = ()
+
+    def get_width(self):
+        return 200
+
+    def get_height(self):
+        return 100
+
+
 @needs_gtk
 class LayerSyncTest(unittest.TestCase):
     """Hiányzó, késő és hibás rétegek; kártya-átúszás és részletablak-nyitás időkorláttal."""
@@ -701,7 +715,7 @@ class LayerSyncTest(unittest.TestCase):
         pic = widget_base.Picture(owner, ("c", False), board, lambda: 1.0, mock.Mock(), mock.Mock())
         fog = widget_motion.Layer(widget_clock_scene.FOG, fps=10, scale=0.5)
         pic.request(widget_clock_scene.SCENE, (200, 100), 1.0, (0.0,) * 19, rank=widget_scene.SEEN)
-        board._studio.request.call_args.args[2]("derült")
+        board._studio.request.call_args.args[2](Tex("derült"))
         board._studio.request.reset_mock()
         # Átvált ködösre: a réteg is SEEN elsőbbséggel készül, de nem ugrik rá a régi derült képre
         pic.request(widget_clock_scene.SCENE, (200, 100), 1.0, (0.0,) * 19, blend=1.5, layers=[fog], rank=widget_scene.SEEN)
@@ -714,7 +728,7 @@ class LayerSyncTest(unittest.TestCase):
         pic.draw(snap, None)
         self.assertEqual([c.args[0] for c in snap.append_texture.call_args_list], ["derült"])
         # Megérkezik az új alapkép: együtt úszik át a köddel
-        calls[("c", False)][0]("köd-alap")
+        calls[("c", False)][0](Tex("köd-alap"))
         self.assertTrue(pic.layers_ready())
         pic._on_fade(1.0)
         board.frames.now = 1.75
@@ -726,7 +740,7 @@ class LayerSyncTest(unittest.TestCase):
         pic._on_fade(3.0)
         board._studio.request.reset_mock()
         pic.request(widget_clock_scene.SCENE, (200, 100), 1.0, (0.0,) * 19, blend=0.25, layers=[fog], rank=widget_scene.SEEN)
-        board._studio.request.call_args.args[2]("köd-alap-2")
+        board._studio.request.call_args.args[2](Tex("köd-alap-2"))
         pic._on_fade(3.0)
         board.frames.now = 3.0
         snap.reset_mock()

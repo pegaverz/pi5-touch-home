@@ -512,7 +512,7 @@ tablet-kezdőlap (`1280×720` alap, `1920×1080`-on is arányos, érintésre mé
         külső változásokat (Hang oldal, Bluetooth-gombok) élőben követi, a bemondás közbeni
         halkítást (`speaker.py`) nem írja felül, csúszka-lépésnél nem szól billentyűhang.
     - Egyéb technikai adat (tápfeszültség, RAM, hőmérséklet) **nem** szerepel a Kezdőlapon.
-- **Középső rész:** a widgetek 8 × 4 kockás rácsa (10. pont). Az időzítő üvegkártyája (`home_card_w = 432 dp`,
+- **Középső rész:** a widgetek rácsa (10. pont): 8 × 4 kocka, ha pedig az appok az alsó sávon vannak, 8 × 5. Az időzítő üvegkártyája (`home_card_w = 432 dp`,
   jobbra lent) csak futó vagy lejárt időzítőnél látszik; az időjárás kártyája nem épül fel, de az adata
   (`src/weather.py`, Open-Meteo, 30 perces gyorsítótár) frissül, a képkeret és a hőmérséklet-oldal használja.
 - **Appsor a dombon (`src/dock.py`, `src/dock_layout.py`, `src/tiles.py`):** doboz nincs, az ikonok az Égbolt dombjain állnak.
@@ -622,7 +622,7 @@ Minden régi `theme.py` / `.modal-panel` / `.mono` felugró ablak (`TileContextM
     (`bar-dock`, csak változáskor), a jeleket (`run`: 0, 1 fut, 2 elöl van; `busy`) a Kezdőlap ablakfigyelője adja.
     Jel: `6 × 3 dp`, az elöl lévőé `18 × 3 dp` a kiemelőszínnel. Az appsor helyéről a `Dock.on` dönt: a tartalék sáv alatt visszajön a
     Kezdőlapra. A mozgások célja egy helyen: `LiveHome._tile_rect` → `Dock.rect` (ami nem fért ki, azé a logó); a réteg ilyenkor
-    a sáv fölé is leér, de ott csak a repülő kép látszik. A Kezdőlapon az appsor nem épül fel, a rács sorai magasabbak, a látóhatár `0.93`.
+    a sáv fölé is leér, de ott csak a repülő kép látszik. A Kezdőlapon az appsor nem épül fel, a rács öt soros, a látóhatár `0.93`.
     Próba: `tests/dock_probe.py`.
   - **Gombok vagy Gesztusok (`src/nav_mode.py`, `display.nav_mode`, alapból `buttons`):** Gesztusoknál a `compute(nav=False)` ága fut, a navigációs
     buborék helyben elhalványul (a nagyítása 1 → 0,86), a többi `OPEN_MS` alatt a mostani helyéről a helyére csúszik (`Bar.set_nav`, `_boxes`). A `bar_layout`
@@ -1227,7 +1227,7 @@ bash test-wm.sh                 # 1280x720 + 1920x1080, Világos + Sötét → o
 | Fájl | Dolga |
 |---|---|
 | `widget_list.py` | a widgetek listája és az alap elrendezés |
-| `widget_layout.py` | GTK nélkül: rács, ütközés, arrébb csúsztatás, oldalak, mentés (`~/.config/pi5-touch-home/widgets.json`) |
+| `widget_layout.py` | GTK nélkül: rács, ütközés, arrébb csúsztatás, oldalak, a két elrendezés (`Plans`), mentés (`~/.config/pi5-touch-home/widgets.json`) |
 | `widget_scene.py` | a jelenetek közös GLSL-része és a képkészítő szál (`Studio`), GPU nélkül Cairóval |
 | `widget_motion.py` | a kész kép fölött mozgó, olcsó rétegek (`Layer`) |
 | `widget_base.py` | `Widget` (ebből származik mind), `Card` (kártya, perem, árnyék, hibakezelés), `Picture` (kép, átúszás), `Text`, `Canvas` |
@@ -1276,6 +1276,12 @@ class Hello(Widget):
 - **Hiba:** bármelyik metódus kivétele csak a saját kártyáját érinti („Ez a widget most nem működik”), a naplóban `widget_err`.
 - **Saját beállítás:** `self.settings`, mentése `self.card.keep({...})`; ugyanabból a widgetből több is lehet, mindegyiknek a sajátja.
 - **Elrendezés:** a húzás minden lépése a mozdulat előtti állapotból indul (`solve`), ezért elengedésig semmi nem vész el. Ismeretlen fajta a fájlban `parked`-ként megmarad; a sérült fájl `.broken-<idő>` néven félrekerül.
+- **Két rács, közös widgetek (`Plans`, 76. kör):** a rács 8 × 4 kocka, amíg az appok a Kezdőlapon vannak (`Dock.on` hamis), és 8 × 5, amíg az alsó sávon; így a kocka mindkét helyen kb. ugyanakkora (720p-n 102 és 106 képpont). A sorok száma csak ettől függ, mérettől és felbontástól nem.
+  - A két elrendezés a helyeket és a méreteket külön tudja; a felvétel, a levétel és a widget beállítása közös. Amelyiket a felhasználó kézzel rendezte (`touched`), az az övé. Amelyikhez nem nyúlt, az a másikból (`base`) számolódik, a változáskor, ezért maga a váltás soha nem ír fájlt; a tartalék sáv miatti ideiglenes sem.
+  - *4 → 5 sor:* semmi nem mozdul, az ötödik sor üres. *5 → 4 sor (`derive`):* ami belefér, marad; a többi a saját oldalán a legközelebbi szabad helyre megy, ha kell, kisebben (a legkisebb méretéig), aztán a következő oldalra, ahol a méretében elfér, végül új oldalra. Ha az öt oldal betelt, ideiglenesen több is lehet; addig új widget nem tehető fel.
+  - *Fájl (2. változat):* a `pages` a négysoros elrendezés a régi alakban, így egy régebbi program is elindul vele; az ötsoros hely minden bejegyzésben a `bar`. A régi fájl elrendezése ahhoz a helyhez kerül, ahol az appok épp vannak.
+  - *Mozgás (`Board.dock_moved`):* a kártyák a régi képükkel állnak, amíg mindnek el nem készül az új méretű (`hold_still`), és egyszerre indulnak, az appsor pedig velük együtt tűnik elő. A kép mindig a saját arányaival tölti ki a kártyát (`widget_pose.fill`), a szöveg arányosan nagyít. Húzás közben a váltás megvárja az elengedést; app mögött minden azonnal a helyére kerül, és a kép előre elkészül.
+  - *Mérve (Pi 5, 720p):* az átszámolás legfeljebb 1 ms; a mozgás 2–4 widgettel 60–130 ms múlva indul. Próba: `tests/widget_probe.py`, `tests/unit/test_widget_plans.py --random 20000`.
 - **Az óra elrendezése** (`digit_size`, `free_sky`, `orbit`): a szám a dombokon áll, a látóhatár a teteje fölött van, az égitest csak a fölötte (egy sor magasan a mellette) maradó szabad égen jár. Három kockától a dátum a szám alapvonalán, jobbra áll; ha szűk a hely, előbb a betűje kisebb, aztán az alakja rövidebb, hogy a szám legalább háromszor akkora maradjon. A hold fázisa a dátumból jön (`moon_phase`). Az időjárás felirata a dombokon, a dátum fölött áll, két kockán fent jobbra; ha hosszú, a betűje kisebb, de 14 dp alá nem megy, inkább a szám zsugorodik.
 - **Home Assistant-adat egy widgetben:** a `home(snap)` a közös kapcsolat pillanatképéből (`ha_client.py`) kiveszi, ami kell, és visszaadja; ez lesz a `self.card.data`. Csak addig fut, amíg a widget látszik, és `refresh` csak akkor jön, ha az eredménye más lett, ezért csak a kiírt értékeket add vissza (kerekítve), ne az egész állapotot. A csempék (`tiles`), a hőmérők (`temps`) és az időjárás (`weather`) mindig benne vannak; bármi más entitást az `entities()` kérjen azonosító szerint, az állapota a `snap["entities"]`-be kerül. Saját kapcsolatot ne nyiss.
 

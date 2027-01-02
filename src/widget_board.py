@@ -26,8 +26,8 @@ import toplevels as pth_toplevels  # noqa: E402
 import widget_life as life  # noqa: E402
 import widget_list  # noqa: E402
 from widget_base import AWAY, RADIUS, Card, Widget, card_shadow, faded, moved, rect, rgba, rounded  # noqa: E402
-from widget_layout import COLS, ROWS, Grid, Store, inside, solve  # noqa: E402
-from widget_scene import BIG, NEAR, SEEN, Studio  # noqa: E402
+from widget_layout import COLS, ROWS, ROWS_BAR, Grid, Plans, Store, inside, solve  # noqa: E402
+from widget_scene import BIG, MOVING, NEAR, SEEN, Studio  # noqa: E402
 from widget_window import Sheet, Window, clipped, paint  # noqa: E402
 
 TOP, BOTTOM = 12, 19            # a rács és az állapotsor, illetve az appsor közti hely, dp
@@ -39,6 +39,7 @@ EDGE, EDGE_HOLD_S = 40, 0.45    # a képernyő szélén ennyi ideig tartott widg
 CHORE_MS = 40                   # a ráérős lépések közti szünet: közte minden más sorra kerül
 WAIT_S = 0.012                  # előkerüléskor legfeljebb ennyit vár a friss képre (egy képkockánál rövidebb)
 NOTE_S = 1.8
+SWITCH_WAIT_S = 1.5             # váltáskor legfeljebb ennyit várnak a kártyák az új képükre (a Pi-n pár képkocka)
 PACE_MOVING = 0.5               # lapozás és ablaknyílás közben a mozgó rétegek ennyivel ritkábban lépnek
 PACE_BEHIND = 0.5               # a nyitott részletablak mögött is
 
@@ -70,7 +71,7 @@ class Board(Gtk.Widget):
         self.specs = {kind: (c.least, c.usual) if c else ((1, 1), (2, 2)) for kind, c in self.widgets.items()}
         self.store = store or Store(log=lambda **kw: pth_event_log.log_event(
             "ui", "widget_layout_err", "widget_board", ok=False, **kw))
-        self.layout = self.store.load(self.specs, widget_list.DEFAULT)
+        self.plans = self.store.load(self.specs, widget_list.DEFAULT, self._rows())
         self.arranging = False
         self.page, self.scroll = 0, 0.0          # a kiválasztott oldal, és hol tart a lapozás
         self.cards, self.tray = {}, None
@@ -86,6 +87,8 @@ class Board(Gtk.Widget):
         self._studio, self._shadows = None, {}
         self._mix = 0.0                          # 0: használat, 1: rendezés
         self._stretch = False                    # a következő méretváltásra a kártyák átcsúsznak az új helyükre
+        self._switch = None                      # váltás az új képekre várva: (a kártyák, meddig várnak)
+        self._dock_light = 1.0                   # mennyire látszik a Kezdőlapra visszaérkező appsor
         self._gliding = False                    # úton vannak a kártyák, a lapozás vagy a rendezés sötétje
         self._note_src = self._chore_src = self._watch = 0
         self._last = None
@@ -103,6 +106,14 @@ class Board(Gtk.Widget):
         self.connect("map", lambda *_: self._on_map())
         self.connect("unmap", lambda *_: self._on_unmap())
         self._sync_cards()
+
+    @property
+    def layout(self):
+        """A látszó elrendezés."""
+        return self.plans.view
+
+    def _rows(self):
+        return ROWS_BAR if self.app.dock.on else ROWS
 
     # ------------------------------------------------------------------ amit a kártyák használnak
     def studio(self, make=True):
@@ -130,11 +141,8 @@ class Board(Gtk.Widget):
         return bool((self.app.settings_dict().get("display") or {}).get("animations", True))
 
     def keep_settings(self, item_id, settings):
-        n, item = self.layout.find(item_id)
-        if item is not None:
-            page = self.layout.pages[n]
-            page[page.index(item)] = replace(item, settings=dict(settings))
-            self.store.save(self.layout)
+        if self.plans.keep(item_id, settings):
+            self.store.save(self.plans)
 
     def widget_failed(self, kind, error):
         what = f"{type(error).__name__}: {error}" if isinstance(error, Exception) else str(error)
@@ -327,6 +335,8 @@ class Board(Gtk.Widget):
                 GLib.source_remove(self._chore_src)
                 self._chore_src = 0
         self._sync_active()
+        if not on and self._switch is not None:      # a váltást már nem látja senki
+            self._arrive()
         self.motion_changed()
 
     def _sync_active(self):
@@ -521,27 +531,127 @@ class Board(Gtk.Widget):
                 card = self.cards[item.id]
                 x, y, w, h = self._grid.rect(item.x, item.y, item.w, item.h)
                 card.item, card.goal = item, (x + n * self.get_width(), y, w, h)
-                if card.rect is None or not self.animated():
+                if card.rect is None or not (self.animated() or self._switch):
                     card.rect = card.goal
                 card.set_size((item.w, item.h, w, h))
         self._run()
 
     def glide_next(self):
-        """Az appsor eltűnt vagy visszajött: a sorok magassága változik, a widgetek helye kockában nem."""
+        """A rendezés tálcája jön vagy megy: a sorok magassága változik, a widgetek helye kockában nem."""
         self._stretch = True
+
+    # ------------------------------------------------------------------ az appsor átköltözött
+    def dock_moved(self):
+        """A rács sorainak száma követi, hol vannak az appok. Magától a fájlba semmi nem íródik. Amíg egy widget az ujj
+        alatt van, a váltás megvárja az elengedését."""
+        rows = self._rows()
+        if rows == self.plans.rows or (self._drag is not None and self._drag["what"] in ("move", "size")):
+            return
+        if self.window is not None and self.window.to == 0.0:
+            self.close_window(animate=False)         # épp a régi helyére csukódna
+        w, seen = self.get_width(), self._on_screen()
+        page = self.plans.show(rows, self.page)
+        step, self.page = page - self.page, page
+        self.scroll += step                          # a widgetek a képernyőn maradnak ott, ahol vannak
+        if self._drag is not None and "from" in self._drag:
+            self._drag["from"] += step
+        for card in self.cards.values():
+            if card.rect is not None:
+                card.rect = (card.rect[0] + step * w, *card.rect[1:])
+        pth_event_log.log_event("ui", "widget_rows", "widget_board", rows=rows, pages=len(self.layout.pages))
+        size = self._room()
+        if size is None:                             # még sosem volt elrendezve: az első kép már ezzel készül
+            self._sync_active()
+            return
+        smooth = self._alive and self.sight.layer is None
+        if smooth:
+            for card in seen:
+                card.hold_still(True)
+            self._switch = seen, None
+            if not self.app.dock.on and not self.arranging and self.animated():
+                self._dock_light = 0.0
+                self.app.dock_wrap.set_opacity(0.0)
+        self._stretch = smooth
+        self._lay(*size)
+        self._sync_active()
+        self._aim()
+        if smooth:
+            self._refresh()
+            before, seen = seen, seen + [c for c in self._on_screen(goal=True) if c not in seen]
+            for card in seen:
+                if card.active:
+                    card.image.motion.prime(SEEN)    # a mozgó rétegei is az új mérethez
+                else:
+                    card.refresh(MOVING)             # a szomszéd oldalra megy: odáig az is jól nézzen ki
+            cold = any(c.image.texture is None and not c.failed for c in before)      # induláskor: még nincs mi miatt várni
+            self._switch = seen, time.monotonic() + (0.0 if cold else SWITCH_WAIT_S)
+            self._run()
+        else:
+            self._arrive()
+
+    def _room(self):
+        """A tábla mérete az appsor mostani helyével, mielőtt a GTK elrendezné; None, ha a Kezdőlap még nem volt elrendezve."""
+        mid, dock = self.get_parent(), self.app.dock_wrap
+        box = mid.get_parent()
+        ok, r = mid.compute_bounds(box)
+        if not ok or self._grid is None:
+            return None
+        below = dock.measure(Gtk.Orientation.VERTICAL, -1)[1] if dock.get_visible() else 0
+        return self.get_width(), max(1, round(box.get_height() - r.get_y() - below))
+
+    def _on_screen(self, goal=False):
+        """A kártyák, amelyek most látszanak, vagy (`goal`) amelyek a helyükre érve fognak."""
+        w = self.get_width()
+        spots = ((c, c.goal if goal else c.rect) for c in self.cards.values())
+        shift = (self.page if goal else self.scroll) * w
+        return [c for c, r in spots if r is not None and r[0] + r[2] > shift and r[0] < shift + w]
+
+    def _arrive(self):
+        """A váltás vége mozgás nélkül: minden a helyén, és a következő megjelenéshez a kép is készül."""
+        self._switch = None
+        for card in self.cards.values():
+            card.rect = card.goal or card.rect
+            card.hold_still(False)
+        self._light_dock(1.0)
+        if self._studio is not None:
+            for item in self.layout.pages[self.page]:
+                card = self.cards[item.id]
+                if not card.active:
+                    card.refresh(NEAR)
+        self.queue_allocate()
+        layer = self.sight.layer
+        if layer is not None:
+            layer.renew()
+
+    def _light_dock(self, light):
+        self._dock_light = light
+        if not self.arranging:                       # rendezés közben a tálca van a helyén
+            self.app.dock_wrap.set_opacity(light)
+
+    def _switched(self, now):
+        """Elindulhatnak-e a kártyák: mind az új képével, egyszerre."""
+        cards, until = self._switch
+        if until is None or (now < until and not all(c.failed or c.image.settled() for c in cards)):
+            return False
+        self._switch = None
+        for card in self.cards.values():
+            card.hold_still(False)
+        return True
+
+    def _lay(self, w, h):
+        self._size = w, h, self.plans.rows
+        self._grid, self._cells, self._shadows = Grid(w, h, self.k, TOP, BOTTOM, self.plans.rows), None, {}
 
     def do_measure(self, _orientation, _for_size):
         return 0, 0, -1, -1
 
     def do_size_allocate(self, w, h, _baseline):
-        size = (w, h)
-        if self._grid is None or self._size != size:
-            self._size = size
-            self._grid, self._cells, self._shadows = Grid(w, h, self.k, TOP, BOTTOM), None, {}
+        if self._grid is None or self._size != (w, h, self.plans.rows):
+            self._lay(w, h)
             for card in self.cards.values() if not (self._stretch and self._alive) else ():
                 card.rect = None
-            self._stretch = False
             self._aim()
+        self._stretch = False
         shift = self.scroll * w
         held = self._drag["card"] if self._drag and self._drag["what"] == "move" else None
         for card in self.cards.values():
@@ -570,7 +680,7 @@ class Board(Gtk.Widget):
     # ------------------------------------------------------------------ rajz
     def _cell_node(self):
         snap = Gtk.Snapshot()
-        for n in range(COLS * ROWS):
+        for n in range(COLS * self.plans.rows):
             x, y, w, h = self._grid.rect(n % COLS, n // COLS, 1, 1)
             snap.push_rounded_clip(rounded(x, y, w, h, RADIUS * self.k))
             snap.append_color(rgba(1, 1, 1, 0.08), rect(x, y, w, h))
@@ -632,8 +742,13 @@ class Board(Gtk.Widget):
         if d is not None and d["what"] == "move":
             busy = self._flip_at_edge(now)
             d["card"].rect = (*self._under_finger(), *d["card"].goal[2:])
+        wait = self._switch is not None and not self._switched(time.monotonic())
+        busy = busy or wait
+        if not wait and self._dock_light < 1.0:
+            self._light_dock(near(self._dock_light, 1.0, 0.01))
+            busy = True
         for card in self.cards.values():
-            if card.rect is None or (d is not None and d["what"] == "move" and card is d["card"]):
+            if wait or card.rect is None or (d is not None and d["what"] == "move" and card is d["card"]):
                 continue
             card.rect = tuple(near(a, b, 0.4) for a, b in zip(card.rect, card.goal, strict=True))
             busy = busy or card.rect != card.goal
@@ -736,7 +851,7 @@ class Board(Gtk.Widget):
         self._shadows = {}                           # a rendezés közben kipróbált méreteké nem kell tovább
         self.page = self.layout.prune(self.page)
         self.scroll = min(self.scroll, float(len(self.layout.pages) - 1))
-        self.store.save(self.layout)
+        self.store.save(self.plans)
         pth_event_log.log_event("ui", "arrange_end", "widget_board", pages=len(self.layout.pages),
                                 widgets=sum(map(len, self.layout.pages)))
         self._show_arranging()
@@ -753,18 +868,21 @@ class Board(Gtk.Widget):
         self._run()
 
     def add(self, kind):
-        item = self.layout.add(self.page, kind, self.specs[kind])
+        if self.layout.crowded(self.page):           # az appsor átköltözésekor nem fért el minden öt oldalon
+            self.say("Már öt oldal betelt. Előbb vegyél le egy widgetet")
+            return
+        item = self.plans.add(self.page, kind, self.specs[kind])
         if item is None:
             self.say("Ezen az oldalon nincs több hely")
             return
         self._sync_cards()
-        self.store.save(self.layout)
+        self.store.save(self.plans)
 
     def take_off(self, item_id):
         self._end_drag()
-        self.layout.remove(item_id)
+        self.plans.remove(item_id)
         self._sync_cards()
-        self.store.save(self.layout)
+        self.store.save(self.plans)
 
     def new_page(self):
         n = self.layout.empty_page()
@@ -775,13 +893,13 @@ class Board(Gtk.Widget):
         self.say("Új, üres oldal. Ha üresen marad, eltűnik")
 
     def reset(self):
-        """Alaphelyzet; amit a program nem ismer, az megmarad a fájlban."""
-        parked = self.layout.parked
-        self.layout = type(self.layout).parse(widget_list.DEFAULT, self.specs)
-        self.layout.parked += parked
+        """Alaphelyzet, mindkét elrendezésben; amit a program nem ismer, az megmarad a fájlban."""
+        parked = self.plans.parked
+        self.plans = Plans.fresh(widget_list.DEFAULT, self.specs, self._rows())
+        self.plans.parked += parked
         self._sync_cards()
         self.go_to(0)
-        self.store.save(self.layout)
+        self.store.save(self.plans)
 
     def say(self, text, ghost=False):
         """Rövid üzenet a képernyő tetején; `ghost`: a legkisebb méret szaggatott kerete is látszik."""
@@ -856,6 +974,7 @@ class Board(Gtk.Widget):
         shift = self.scroll * self.get_width()
         self._drag = {"what": what, "card": card, "item": card.item, "x": x, "y": y, "at": (x, y),
                       "grab": (x + shift - card.rect[0], y - card.rect[1]), "before": [list(p) for p in self.layout.pages],
+                      "spots": self.layout.spots(),
                       "page": self.page, "edge": None, "tried": None}
         self.say("")
         self._run()
@@ -918,8 +1037,10 @@ class Board(Gtk.Widget):
             if n is not None:
                 self.page = n                        # ha a mozdulat nem volt érvényes, vissza az eredeti oldalra
             self._aim()
-            if self.layout.pages != d["before"]:
-                self.store.save(self.layout)
+            if self.layout.spots() != d["spots"]:
+                self.plans.rearranged()
+                self.store.save(self.plans)
+            self.dock_moved()                        # ha közben átköltözött az appsor
         self._run()
 
     # ------------------------------------------------------------------ mozdulatok
@@ -932,7 +1053,7 @@ class Board(Gtk.Widget):
         d = self._drag
         left, up = self._under_finger()
         x, y = self._grid.cell_at(left - self.page * self.get_width(), up)
-        self._try(inside(replace(d["item"], x=x, y=y)), "Ezen az oldalon nincs több hely")
+        self._try(inside(replace(d["item"], x=x, y=y), self.plans.rows), "Ezen az oldalon nincs több hely")
 
     def _try_size(self, dx, dy):
         d = self._drag
@@ -940,7 +1061,7 @@ class Board(Gtk.Widget):
         _x, _y, w, h = self._grid.rect(item.x, item.y, item.w, item.h)
         cols, rows = self._grid.span(w + dx, h + dy)
         small = cols < least_w or rows < least_h
-        size = replace(item, w=max(least_w, min(COLS - item.x, cols)), h=max(least_h, min(ROWS - item.y, rows)))
+        size = replace(item, w=max(least_w, min(COLS - item.x, cols)), h=max(least_h, min(self.plans.rows - item.y, rows)))
         self._try(size, "Nincs több hely ezen az oldalon")
         if small and not self._ghost.get_visible():
             name = d["card"].cls.name if d["card"].cls else "Widget"
@@ -956,7 +1077,7 @@ class Board(Gtk.Widget):
             return
         d["tried"] = self.page, item
         pages = [[i for i in p if i.id != item.id] for p in d["before"]]
-        solved = solve(pages[self.page], item)
+        solved = solve(pages[self.page], item, self.plans.rows)
         if solved is None:
             self.layout.pages = [list(p) for p in d["before"]]
             self.say(refusal)

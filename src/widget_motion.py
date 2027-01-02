@@ -128,6 +128,10 @@ class Motion:
         """Minden folyamatos rétegnek van már képe."""
         return all(layer.scene.name in self._tex for layer in self.layers if layer.pulse is None)
 
+    def settled(self):
+        """Nincs úton réteg képe."""
+        return not self._busy
+
     def bytes(self):
         return sum(t.get_width() * t.get_height() * 4 for t in self._tex.values())
 
