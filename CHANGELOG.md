@@ -4,6 +4,7 @@
 
 ### Android
 - **Valódi teljes képernyő:** a fejléc teljes képernyő gombjával az Android saját felső és alsó sávja is eltűnik, az app az egész kijelzőt kitölti, az átmenet közben az app átrendeződése sem látszik. Az Android értesítési panelje és gyorsbeállítása többé nem húzható le.
+- **Kevesebb háttérmunka Android-app mellett:** a teljes képernyő figyelése csak érintés vagy appváltás után kérdez sűrűn, nyugalomban ritkán, és kevesebb folyamatot indít.
 
 ## v0.8.0 – 2027-01-01
 
