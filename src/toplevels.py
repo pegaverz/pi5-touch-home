@@ -1724,6 +1724,16 @@ def _capture_toplevel_frame(app_id=None, identifier=None, socket_path=None, time
             pass
 
 
+def toplevel_pixels(app_id, timeout=0.4):
+    """Az ablak mostani képe a fölötte lévő rétegek nélkül: (bájtok, szélesség, magasság, sorhossz, az r, g, b helye) vagy None."""
+    res = _capture_toplevel_frame(app_id=app_id, timeout=timeout)
+    if res is None or res[5]:
+        return None
+    raw, w, h, stride, fmt, _transform = res
+    order = _SHM_RAW_MODES[fmt][1]
+    return raw, w, h, stride, tuple(order.index(c) for c in "RGB")
+
+
 def capture_toplevel_png(out_path, app_id=None, identifier=None, scale=0.40,
                          socket_path=None, timeout=1.5):
     """Ablak-pillanatkép rögzítése PNG-be ext-image-copy-capture + wl_shm segítségével.

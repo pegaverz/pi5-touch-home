@@ -8,9 +8,10 @@ kilépéskor visszaállítja.
 
 Terhelés: a Wayland ablaklistát eseményvezérelten figyeli (zwlr_foreign_toplevel, 0%
 üresjárati CPU). Az Androidot csak akkor kérdezi, ha Android-ablak van elöl: ilyenkor a
-root segéd `waydroid-fswatch` alparancsa a meglévő tartós lxc-attach csatornán ~1,2 mp-
-enként lekérdezi az állapotot, és csak változáskor küld sort. Alvó (fagyasztott)
-Androidot nem ébreszt.
+root segéd `waydroid-fswatch` alparancsa a meglévő tartós lxc-attach csatornán lekérdezi
+az állapotot, és csak változáskor küld sort: érintés után sűrűn, nyugalomban ritkán
+(`Activity` szól neki, a kompozitor tétlenségi jelzéséből). Alvó (fagyasztott) Androidot
+nem ébreszt.
 
 Kézi kilépés (felső / alsó szélről húzás, Vissza) után nem lép vissza magától, amíg az
 app ki nem lép a saját teljes képernyős módjából (a nav.py ezt az állapotfájlból látja).
@@ -18,6 +19,9 @@ app ki nem lép a saját teljes képernyős módjából (a nav.py ezt az állapo
 A váltás után VERIFY_S múlva összeveti az app és az ablak állapotát, és ha nem egyeznek,
 egyszer közvetlenül javítja (a launcher csak a kérést igazolja vissza, a váltást nem). A
 fejléc ⛶ gombjával bekapcsolt teljes képernyőt („manual”) és a kézi kilépést nem írja felül.
+
+Az Android saját sávjait a gazda teljes képernyőjén az `android_bars.py` rejti el; itt a `Keeper` ügyel rá, hogy minden
+más esetben visszajöjjenek.
 
 Parancsok:
   fullscreen_watch.py            a figyelő (a labwc autostart indítja)
@@ -35,7 +39,9 @@ import tempfile
 import time
 
 import android as pth_android
+import android_bars as pth_bars
 import codec_heal as pth_codec
+import idle_watch as pth_idle
 import toplevels as pth_toplevels
 
 ROOT_HELPER = os.environ.get("PTH_ROOT_HELPER", "/opt/pi5-touch-home/pi5-touch-home-root")
@@ -49,6 +55,7 @@ VERIFY_S = 1.0                 # ennyivel egy esemény után: app és ablak áll
 VERIFY_BLOCKED_RETRY_S = 0.3   # zár alatt ennyivel később újra
 VERIFY_BLOCKED_TRIES = 10
 MANUAL_SETTLE_S = 2.0          # a ⛶ koppintás után ennyi ideig lehet az ablak még kicsi
+CALM_AFTER_S = 4.0             # ennyi érintés, egér és billentyű nélküli idő után ritkulhat az Android kérdezése
 PENDING_POLL_S = 0.12          # rövid ébredés, ha zár alatt érkezett fs=1 kérés
 
 
@@ -264,7 +271,7 @@ def leave_for_home(win, state=None):
     app sajátjából (pl. YouTube-videó) pedig egy Android-Vissza léptet ki."""
     new = dict(state if state is not None else read_state())
     is_android = pth_toplevels.is_android_app_id((win or {}).get("app_id"))
-    need_back = bool(is_android and new.get("auto") and new.get("android_fs") is True)
+    need_back = bool(is_android and (new.get("auto") or new.get("manual")) and new.get("android_fs") is True)
     new.update({"auto": False, "suppressed": False, "manual": False})
     return new, need_back
 
@@ -281,9 +288,10 @@ class _Stream:
             cmd = shlex.split(TEST_CMD) if TEST_CMD else ["sudo", "-n", ROOT_HELPER, "waydroid-fswatch"]
             self.proc = subprocess.Popen(  # noqa: S603  # fix parancslista, nincs felhasználói bemenet
                 cmd,
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                start_new_session=True,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                start_new_session=True, bufsize=0,
             )
+            os.set_blocking(self.proc.stdin.fileno(), False)
             self.buf = b""
             return True
         except OSError:
@@ -295,6 +303,15 @@ class _Stream:
 
     def alive(self):
         return self.proc is not None and self.proc.poll() is None
+
+    def tell(self, word):
+        """Jelzés a figyelőnek: "active" | "idle" | "poke" (waydroid_input.Pace). Ha nem megy át, a sűrű kérdezés marad."""
+        if self.proc is None or self.proc.stdin is None:
+            return
+        try:
+            self.proc.stdin.write(word.encode("ascii") + b"\n")
+        except (OSError, ValueError):
+            pass        # a folyamat épp leállt: a kimenete lezárultát a fő ciklus kezeli
 
     def read_lines(self):
         """Visszaadja a beolvasott teljes sorokat; üres lista + EOF esetén None."""
@@ -323,11 +340,48 @@ class _Stream:
                 self.proc.wait(timeout=1.0)
             except (OSError, subprocess.TimeoutExpired):
                 pass
-        try:
-            self.proc.stdout.close()
-        except (OSError, AttributeError):
-            pass
+        for f in (self.proc.stdin, self.proc.stdout):
+            try:
+                f.close()
+            except (OSError, AttributeError):
+                pass
         self.proc = None
+
+
+class Activity:
+    """Az érintés, egér (VNC is) és billentyű jele a figyelőnek, a kompozitor tétlenségi jelzéséből (idle_watch.py).
+
+    Csak akkor él, amíg Android-app van elöl; közben nincs lekérdezés. Ha a jelzés nem érhető el vagy megszakad, a
+    figyelő „active”-ot kap, vagyis sűrűn kérdez tovább."""
+
+    def __init__(self, tell, watch=None):
+        self._tell = tell
+        self._watch = watch or pth_idle.IdleWatch(self._on_idle)
+
+    def _on_idle(self, _name, idle):
+        self._tell("idle" if idle else "active")
+
+    def start(self):
+        if self._watch.sock is None:
+            try:
+                if not self._watch.connect():
+                    log("nincs tétlenségi jelzés: az Android kérdezése sűrű marad")
+                    return
+            except OSError as e:
+                log(f"a tétlenségi jelzés nem érhető el ({e}): az Android kérdezése sűrű marad")
+                return
+        self._watch.watch("fs", CALM_AFTER_S * 1000)
+
+    def stop(self):
+        self._watch.unwatch("fs")
+
+    def fileno(self):
+        return self._watch.sock.fileno() if self._watch.sock is not None else -1
+
+    def pump(self):
+        if not self._watch.pump():
+            self._watch.close()
+            self._tell("active")
 
 
 def _signal_splash(cmd):
@@ -377,19 +431,20 @@ def enter_android_fullscreen(cli, win, signal_splash=True):
     return ok
 
 
-def exit_android_fullscreen(cli, win, signal_splash=True):
+def exit_android_fullscreen(cli, win, signal_splash=True, bars=False):
     """Kilép a teljes képernyőből (átméretezés nélkül, valódi sáv-becsúszással).
 
     Ha a launcher válaszol a D-Bus jelzésre, a `fs_transition` még teljes képernyő
     felett csúsztatja be a valódi sávokat 250 ms alatt, majd a végén villanásmentesen
     kapcsolja ki a labwc teljes képernyőt. Különben közvetlenül `set_fullscreen(False)` fut.
+    `bars`: az Android sávjai is visszajönnek, ezért az app átrendeződését is takarja.
     """
     if win is None:
         return False
     use_splash = bool(signal_splash) and not os.environ.get("PTH_TEST")
     if not os.environ.get("PTH_TEST"):
         pth_android.touch_runtime_state()
-    if use_splash and _signal_splash("fs_exit"):
+    if use_splash and _signal_splash("fs_exit_bars" if bars else "fs_exit"):
         return True
     ok = bool(cli.set_fullscreen(win["id"], on=False))
     if not os.environ.get("PTH_TEST"):
@@ -413,8 +468,9 @@ def toggle_active_fullscreen():
         is_android = pth_toplevels.is_android_app_id(win.get("app_id"))
         if win.get("fullscreen"):
             if is_android:
-                write_state(note_manual_exit(read_state()))
-                ok = exit_android_fullscreen(cli, win)
+                st = read_state()
+                write_state(note_manual_exit(st))
+                ok = exit_android_fullscreen(cli, win, bars=pth_bars.reflows_on_exit(st))
             else:
                 ok = cli.set_fullscreen(win["id"], on=False)
         else:
@@ -450,7 +506,7 @@ def _front_package():
 
 def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
         exit_fn=None, stop_flag=None, clock_fn=None, select_fn=None,
-        self_action_cooldown_s=SELF_ACTION_COOLDOWN_S, verify_s=VERIFY_S, healer=None):
+        self_action_cooldown_s=SELF_ACTION_COOLDOWN_S, verify_s=VERIFY_S, healer=None, bars=None, activity=None):
     own_cli = cli is None
     if own_cli:
         if not os.environ.get("WAYLAND_DISPLAY"):
@@ -480,6 +536,11 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
 
     if healer is None and own_cli:
         healer = pth_codec.Healer(front_fn=_front_package)
+    if bars is None and own_cli:
+        bars = pth_bars.Keeper()
+    if activity is None and own_cli:
+        activity = Activity(stream.tell)
+    told_win = None         # az elöl lévő ablak, amelyről a figyelő tud
     retry_at = 0.0
     start_failures = 0
     reconcile_pending = False
@@ -607,6 +668,10 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
                 if stream.start():
                     start_failures = 0
                     reconcile_pending = True
+                    if bars is not None:
+                        bars.forget()
+                    if activity is not None:
+                        activity.start()
                     log("figyelés indul: " + str(front.get("app_id")))
                 else:
                     start_failures += 1
@@ -617,6 +682,8 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
             elif front is None:
                 start_failures = 0
                 _clear_pending()
+                if activity is not None:
+                    activity.stop()
                 if stream.alive():
                     stream.stop()
                     # A fájlból újra: a nav.py közben jelezhetett kézi kilépést („suppressed”),
@@ -629,16 +696,26 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
                     reconcile_pending = False
                 verify_at = None
 
+            win_now = front and (front.get("id"), front.get("app_id"), bool(front.get("fullscreen")))
+            if win_now != told_win:
+                if activity is not None and told_win and win_now and stream.alive():
+                    stream.tell("poke")     # ablak- vagy appváltás érintés nélkül is lehet
+                told_win = win_now
+
             # A1: új sor nélkül is nézzük meg, lejárt-e a zár egy függőben lévő fs=1 kérésnél
             if pending_enter:
                 _maybe_fire_pending(front, now)
             _verify(front, now)
+            if bars is not None:
+                bars.feed(pth_bars.wanted(front, read_state(st_path)), now)
 
             fds = [cli.sock.fileno()]
             if wake_r >= 0:
                 fds.append(wake_r)
             if stream.alive():
                 fds.append(stream.fileno())
+            if activity is not None and activity.fileno() >= 0:
+                fds.append(activity.fileno())
             timeout = None
             if pending_enter:
                 timeout = PENDING_POLL_S
@@ -650,10 +727,15 @@ def run(cli=None, stream=None, st_path=None, blocked_fn=None, enter_fn=None,
             if verify_at is not None:
                 left = max(0.02, verify_at - now)
                 timeout = left if timeout is None else min(timeout, left)
+            if bars is not None and bars.due is not None:
+                left = max(0.02, bars.due - now)
+                timeout = left if timeout is None else min(timeout, left)
             try:
                 r, _, _ = _select(fds, [], [], timeout)
             except InterruptedError:
                 continue
+            if activity is not None and activity.fileno() in r:
+                activity.pump()
             if cli.sock.fileno() in r:
                 cli.pump_nonblocking()
                 front_after = _android_front(cli)

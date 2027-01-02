@@ -327,6 +327,7 @@ install -m 644 "$SRC/src/edge_glow.py" "$APP/edge_glow.py"
 install -m 644 "$SRC/src/live_home.py" "$APP/live_home.py"
 install -m 644 "$SRC/src/switcher_flight.py" "$APP/switcher_flight.py"
 install -m 644 "$SRC/src/codec_heal.py" "$APP/codec_heal.py"
+install -m 644 "$SRC/src/android_bars.py" "$APP/android_bars.py"
 install -m 644 "$SRC/src/close_question.py" "$APP/close_question.py"
 install -m 755 "$SRC/src/fullscreen_watch.py" "$APP/fullscreen_watch.py"
 install -m 644 "$SRC/src/fullscreen_edge.py" "$APP/fullscreen_edge.py"
@@ -758,7 +759,7 @@ case "${XDG_CURRENT_DESKTOP:-}" in
 esac
 EOF
 
-# YouTube VP9 (AV1 tiltás) + max 720p bővítmény és munkamenet-visszaállítás tiltása deb Chromium policy-val
+# YouTube VP9 (AV1 tiltás) + a kijelző felbontásához kötött (720p / 1080p) bővítmény és munkamenet-visszaállítás tiltása deb Chromium policy-val
 if command -v chromium >/dev/null 2>&1 || [ -d /etc/chromium ]; then
     POL_OK=0
     POL_DIR=/etc/chromium/policies/managed

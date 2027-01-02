@@ -130,8 +130,11 @@ def exit_fullscreen(win, mark_suppressed=True):
     )
     if is_android and pth_android is not None and not os.environ.get("PTH_TEST"):
         pth_android.touch_runtime_state()
+    cmd = "fs_exit"
     if pth_fs is not None and is_android:
         cur = pth_fs.read_state()
+        if pth_fs.pth_bars.reflows_on_exit(cur):
+            cmd = "fs_exit_bars"
         if mark_suppressed:
             pth_fs.write_state(pth_fs.note_manual_exit(cur))
         else:
@@ -139,7 +142,7 @@ def exit_fullscreen(win, mark_suppressed=True):
             cur["suppressed"] = False
             cur["manual"] = False
             pth_fs.write_state(cur)
-    if use_splash and _signal_android_splash("fs_exit"):
+    if use_splash and _signal_android_splash(cmd):
         return 0
     if not is_android and not os.environ.get("PTH_TEST") and pth_toplevels.ask_ui("unfull"):
         return 0            # a felület kicsinyíti vissza, mozgással
@@ -315,6 +318,12 @@ def go_back(from_keybind=False, wlrctl_bin=None, wtype_bin=None, root_helper=Non
         return 1
     fs_win = active_fullscreen_window()
     if fs_win is not None:
+        st_fs = pth_fs.read_state() if pth_fs is not None else {}
+        if (is_android_app_id(fs_win.get("app_id")) and st_fs.get("manual")
+                and (st_fs.get("android_fs") is True or st_fs.get("ime_top"))):
+            # A gazda teljes képernyőjén az app maga is teljes képernyős (pl. videó), vagy nyitva van az Android
+            # billentyűzete: a Vissza csak az appot lépteti, a gazdáé marad. A következő Vissza lép ki belőle.
+            return _run_cmd(["sudo", "-n", root_helper or ROOT_HELPER, "waydroid-back"], timeout=WAYDROID_BACK_TIMEOUT_S)
         if (is_android_app_id(fs_win.get("app_id")) and pth_fs is not None
                 and pth_fs.read_state().get("auto")):
             # Előbb a Back megy az appnak (mielőtt a restore_window_mode átméretezné az ablakot),

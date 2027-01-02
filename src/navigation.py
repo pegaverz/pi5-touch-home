@@ -29,6 +29,7 @@ import threading
 import time
 
 import android as pth_android
+import android_bars as pth_bars
 import app_exit as pth_app_exit
 import close_question as pth_close
 import event_log as pth_event_log
@@ -1188,6 +1189,8 @@ class NavigationController:
                 )
             except (OSError, subprocess.SubprocessError) as e:
                 pth_event_log.log_event("nav", "bg_error", "navigation", ok=False, fn="_finish_fullscreen_exit", err=str(e))
+        if any(pth_toplevels.is_android_app_id(w.get("app_id")) for w in fs_wins):
+            pth_bars.apply("")      # visszahozáskor az app már a fejléc alatt kezdődjön
 
     def show_page(self, page, path="", push=True, reason="ui"):
         if page == "home" and push:

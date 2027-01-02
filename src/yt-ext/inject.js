@@ -1,8 +1,18 @@
 (() => {
   "use strict";
   const BLOCKED_RE = /\bav0?1\b|codecs\s*=[^;]*av0?1/i;
-  const MAX_W = 1280;
-  const MAX_H = 720;
+
+  // A korlát a kijelző felbontása: 1080p csak FullHD-tól, efölött soha. A screen mérete a kompozitoré, a böngésző
+  // nagyítása és a felületméret (--force-device-scale-factor) nem változtatja, ellentétben a devicePixelRatio-val.
+  // Minden használatkor újra kiolvassuk, így felbontásváltás után a következő videó már az új értékkel indul.
+  const limit = () => {
+    const a = Number(screen.width) || 0;
+    const b = Number(screen.height) || 0;
+    return Math.max(a, b) >= 1920 && Math.min(a, b) >= 1080
+      ? { w: 1920, h: 1080, name: "hd1080" }
+      : { w: 1280, h: 720, name: "hd720" };
+  };
+  const LEVELS = ["tiny", "small", "medium", "large", "hd720", "hd1080", "hd1440", "hd2160", "hd2880", "highres"];
 
   if (typeof MediaSource !== "undefined" && typeof MediaSource.isTypeSupported === "function") {
     const origIsType = MediaSource.isTypeSupported.bind(MediaSource);
@@ -30,7 +40,8 @@
       const v = cfg && cfg.video;
       if (v) {
         const ct = typeof v.contentType === "string" ? v.contentType : "";
-        if (BLOCKED_RE.test(ct) || (v.height && v.height > MAX_H) || (v.width && v.width > MAX_W)) {
+        const max = limit();
+        if (BLOCKED_RE.test(ct) || (v.height && v.height > max.h) || (v.width && v.width > max.w)) {
           return Promise.resolve({ supported: false, smooth: false, powerEfficient: false });
         }
       }
@@ -38,34 +49,43 @@
     };
   }
 
-  try {
-    const now = Date.now();
-    localStorage.setItem(
-      "yt-player-quality",
-      JSON.stringify({
-        data: JSON.stringify({ quality: 720, previousQuality: 720 }),
-        expiration: now + 365 * 24 * 3600 * 1000,
-        creation: now,
-      })
-    );
-  } catch (_) {}
+  let stored = 0;
+  const storeQuality = (h) => {
+    if (stored === h) {
+      return;
+    }
+    stored = h;
+    try {
+      const now = Date.now();
+      localStorage.setItem(
+        "yt-player-quality",
+        JSON.stringify({
+          data: JSON.stringify({ quality: h, previousQuality: h }),
+          expiration: now + 365 * 24 * 3600 * 1000,
+          creation: now,
+        })
+      );
+    } catch (_) {}
+  };
+  storeQuality(limit().h);
 
   const hookedPlayers = new WeakSet();
   let capTimer = 0;
 
   const capPlayer = () => {
     try {
+      const max = limit();
+      storeQuality(max.h);
       const p = document.getElementById("movie_player");
       if (!p) {
         return false;
       }
       if (typeof p.setPlaybackQualityRange === "function") {
-        p.setPlaybackQualityRange("small", "hd720");
+        p.setPlaybackQualityRange("small", max.name);
       }
       if (typeof p.getPlaybackQuality === "function" && typeof p.setPlaybackQuality === "function") {
-        const q = p.getPlaybackQuality();
-        if (q === "hd1080" || q === "hd1440" || q === "hd2160" || q === "highres") {
-          p.setPlaybackQuality("hd720");
+        if (LEVELS.indexOf(p.getPlaybackQuality()) > LEVELS.indexOf(max.name)) {
+          p.setPlaybackQuality(max.name);
         }
       }
       if (!hookedPlayers.has(p) && typeof p.addEventListener === "function") {

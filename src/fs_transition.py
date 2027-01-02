@@ -16,6 +16,9 @@ pillanatképet. Az élő videó mindvégig mozdulatlanul fut:
   - kikapcsolt animációnál (`display.animations == False`) azonnali váltás;
   - megszakításkor (Ház, Lerakás, Appváltó, új indítás) a még függő be- vagy kikapcsolás
     nem vész el, hanem azonnal lefut (`cancel`);
+  - ha az app is átrendeződik (`reflow`: a gazda ⛶ teljes képernyőjén az Android sávjai is eltűnnek vagy visszajönnek),
+    az app képét is rögzítjük: a fejléccel együtt csúszik, alatta rendeződik át az élő app, és csak utána tűnik át bele.
+    A rögzített kép teteje mindkét irányban az app tartalmának teteje, ezért a kettő végig fedi egymást;
   - biztonsági időkorlát (`SAFETY_TIMEOUT_S`): a takarás tényleges eltűnéséig él
     (a `mark_ready()` nem törli!), így beragadt takarás nem keletkezhet.
 """
@@ -28,6 +31,7 @@ import time
 
 import design as pth_design
 import event_log as pth_event_log
+import toplevels as pth_toplevels
 
 try:
     import cairo
@@ -67,6 +71,8 @@ CALM_FRAME_MS = 22.0
 SETTLE_MAX_FRAMES = 8     # ha nem nyugszik meg, akkor is elindul (~130 ms)
 MAX_ASPECT_RATIO_DIFF = 1.28
 GRIM_TIMEOUT_S = 0.6
+REFLOW_SETTLE_MS = 20     # az app ablaka már az új képet adta, a képernyőre a következő képkockán kerül
+EDGE_CALM = 1             # ennyi színváltásnál (két hasáb) több az alsó sorban: csík vagy tömb lenne, egy színnel folytatjuk
 
 
 def ease_out_cubic_bezier(t, x1=0.22, y1=1.0, x2=0.36, y2=1.0):
@@ -297,6 +303,52 @@ def capture_region(x, y, w, h):
     return parse_ppm_p6(r.stdout)
 
 
+def capture_app(app_id):
+    """Az app ablakának képe, a fölötte lévő rétegek nélkül (`toplevels.toplevel_pixels`), vagy None."""
+    if os.environ.get("PTH_TEST") or not os.environ.get("WAYLAND_DISPLAY"):
+        return None
+    try:
+        return pth_toplevels.toplevel_pixels(app_id)
+    except (OSError, ValueError, KeyError) as e:
+        pth_event_log.log_event("android", "bg_error", "fs_transition", ok=False, fn="capture_app", err=str(e))
+        return None
+
+
+def cut_rows(shot, mon_h, y0, y1):
+    """Az ablakkép `y0`..`y1` sorai (a képernyő egységében), ugyanabban a formában, vagy None."""
+    if not shot or mon_h <= 0:
+        return None
+    raw, w, h, stride, order = shot
+    k = h / float(mon_h)
+    a, b = max(0, round(y0 * k)), min(h, round(y1 * k))
+    return (raw[a * stride:b * stride], w, b - a, stride, order) if b > a else None
+
+
+def edge_rows(mid):
+    """A rövidebb kép folytatása egyetlen sorban: az alsó sora, vagy ha az mintás (kép, szöveg), a kép uralkodó színe."""
+    if not mid:
+        return None
+    raw, w, h, stride, order = mid
+
+    def _row(y, step):
+        return [raw[y * stride + x * 4:y * stride + x * 4 + 4] for x in range(0, w, step)]
+    px = _row(h - 1, 4)
+    jumps = sum(1 for a, b in zip(px, px[1:], strict=False) if max(abs(a[i] - b[i]) for i in order) > 24)
+    if jumps > EDGE_CALM:
+        px = [p for y in range(0, h, max(1, h // 24)) for p in _row(y, 16)]
+        return max(set(px), key=px.count) * w, w, 1, w * 4, order
+    return raw[(h - 1) * stride:h * stride], w, 1, stride, order
+
+
+def app_texture(pic):
+    """Az ablakkép-részletből GTK-textúra (csak a fő szálon)."""
+    if not pic or Gdk is None or GLib is None:
+        return None
+    raw, w, h, stride, order = pic
+    fmt = Gdk.MemoryFormat.B8G8R8X8 if order == (2, 1, 0) else Gdk.MemoryFormat.R8G8B8X8
+    return Gdk.MemoryTexture.new(w, h, fmt, GLib.Bytes.new(raw), stride)
+
+
 def region_texture(parsed):
     """A beolvasott képrészletből GTK-textúra (csak a fő szálon)."""
     if not parsed or Gdk is None or GLib is None:
@@ -354,6 +406,17 @@ if Gtk is not None:
                 bar_hex = st["bar_hex"]
                 hdr_hex = st["hdr_hex"]
 
+                mid = st["mid_tex"]
+                if mid is not None and st["mid_alpha"] > 0.0:
+                    top, mh = hdr_y + bh, float(st["mid_h"])
+                    snapshot.push_opacity(st["mid_alpha"])
+                    snapshot.append_texture(mid, Graphene.Rect().init(0.0, top, mw, mh))
+                    # Az app képe a növekvő képernyőnél rövidebb: az alsó sora folytatódik, amíg az élő app át nem veszi
+                    left = float(st["mon_h"]) - top - mh
+                    if left > 0.0 and st["mid_edge"] is not None:
+                        snapshot.append_texture(st["mid_edge"], Graphene.Rect().init(0.0, top + mh, mw, left))
+                    snapshot.pop()
+
                 if bh > 0.0:
                     hr = Graphene.Rect().init(0.0, hdr_y, mw, bh)
                     if hdr_tex is not None:
@@ -383,7 +446,7 @@ class FullscreenTransition:
         self.canvas = None
         self._layer_mode = False
         self.gen = 0
-        # 'idle' | 'preparing' | 'covering' | 'settling' | 'moving' | 'finishing'
+        # 'idle' | 'preparing' | 'covering' | 'settling' | 'moving' | 'finishing' | 'waiting' | 'fading'
         self.state = "idle"
         self.mode = "fs_enter"
         self.animations = True
@@ -406,6 +469,14 @@ class FullscreenTransition:
         self._on_reveal = None
         self._window_op = None
         self._on_idle = None
+        self._reflow = None         # az app átrendezése; amíg nem futott le, itt vár
+        self._reflowing = False     # a rögzített kép még takar: az app nem kész
+        self._has_reflow = False
+        self._mid_tex = self._mid_edge = None
+        self._shot, self._shot_top = None, 0
+        self._mid_h = 0.0
+        self._fade_start_us = 0
+        self._begin_us = 0
         self._committed = False
         self._app_key = ""
         self._frames_seen = 0
@@ -589,6 +660,8 @@ class FullscreenTransition:
             "avg_ms": round(sum(ivals) / len(ivals), 2),
             "max_ms": round(max(ivals), 2),
             "gt33": sum(1 for x in ivals if x > 33.3),
+            "total_ms": round((GLib.get_monotonic_time() - self._begin_us) / 1000.0) if self._begin_us else 0,
+            "reflow": self._has_reflow,
         }
         self.last_transition_stats = stats
         try:
@@ -608,11 +681,13 @@ class FullscreenTransition:
         return self.state != "idle"
 
     def begin(self, mode="fs_enter", timeout_s=SAFETY_TIMEOUT_S, on_commit=None, app_key="",
-              window_op=None, on_idle=None):
+              window_op=None, on_idle=None, reflow=None):
         """Megkezdi a 250 ms-os valódi ikonos sáv-csúsztatást.
 
         `window_op`: az ablak be-/kikapcsolása (szálbiztos, a fő szálon kívül fut),
-        `on_commit`: a hozzá tartozó fejléc-lépés a fő szálon, `on_idle`: az átmenet vége.
+        `on_commit`: a hozzá tartozó fejléc-lépés a fő szálon, `on_idle`: az átmenet vége,
+        `reflow(shot, top0, top, other)`: az app átrendezése (szálbiztos, megvárja az új képét); közben az app rögzített
+        képe takar. `app_key`: az ablak azonosítója, `shot`: az ablak rögzített képe, benne a tartalom `top0`-nál; az új helye `top`, a régi `other`.
         """
         new_mode = "fs_exit" if mode == "fs_exit" else "fs_enter"
         if self.is_running(new_mode, app_key):
@@ -630,6 +705,11 @@ class FullscreenTransition:
         self._on_reveal = None
         self._window_op = window_op
         self._on_idle = on_idle
+        self._reflow = reflow
+        self._has_reflow = self._reflowing = reflow is not None
+        if reflow is None:
+            self._mid_tex = self._mid_edge = None
+        self._begin_us = GLib.get_monotonic_time() if GLib is not None else 0
         self._committed = False
         self._frame_intervals_ms = []
         self._last_tick_us = 0
@@ -642,13 +722,23 @@ class FullscreenTransition:
 
         if not self.animations or not self._layer_mode or self.win is None or GLib is None:
             self.state = "covering"
+            self._window_op = self._plain_op()
             self._run_commit(then=lambda: self._finish(cur_gen))
             return cur_gen
 
         self._move_start_us = 0
         # Biztonsági időkorlát a teljes életciklusra (A3)
         self._arm_safety_timeout(cur_gen, timeout_s)
-        if self.mode == "fs_exit":
+        if self._has_reflow and not (was_active and self._mid_tex is not None):
+            # Előbb a teljes kép: a sávokkal együtt az app is takarásba kerül
+            self.state = "preparing"
+            self._capture_app(cur_gen, key)
+        elif self._has_reflow:
+            # A képernyőn a saját rögzített képünk van: az folytatja, a teteje ugyanott van
+            if self.mode == "fs_enter":
+                self._use_cached_strips(key, True)
+            self._cover(cur_gen)
+        elif self.mode == "fs_exit":
             # Kilépésnél rögtön indul a csúszás a még teljes képernyős élő videó fölött
             self.state = "covering"
             self._show_overlay()
@@ -662,6 +752,88 @@ class FullscreenTransition:
             self.state = "preparing"
             self._capture_strips(cur_gen, key)
         return cur_gen
+
+    def _plain_op(self):
+        """Mozgás nélküli váltás egyetlen lépése: az app soha ne látszódjon a fejléc alatt, sem Android-sávval."""
+        win, reflow, exiting = self._window_op, self._reflow, self.mode == "fs_exit"
+        self._reflow, self._reflowing = None, False
+        ops = [f for f in ((reflow, win) if exiting else (win, reflow)) if callable(f)]
+        return (lambda: [f() for f in ops]) if ops else None
+
+    def _capture_app(self, gen, key):
+        mw, mh, bh, dh = self._mon_w, self._mon_h, self._bar_h, self._dock_h
+        entering, app_id = self.mode == "fs_enter", self._app_key
+        got = {}
+
+        def _grab(name, *geom):
+            got[name] = capture_region(*geom)
+
+        def _work():
+            # Belépéskor a két sáv is kell, egyszerre az app képével; kilépéskor a mostani képük (`set_dock`) megvan
+            others = [threading.Thread(target=_grab, args=a, daemon=True) for a in
+                      ((("hdr", 0, 0, mw, bh), ("dock", 0, mh - dh, mw, dh)) if entering else ())]
+            for t in others:
+                t.start()
+            shot = capture_app(app_id)
+            # Kilépéskor az app az egész képernyő; belépéskor a két sáv közti rész
+            top, bottom = (bh, mh - dh) if entering else (0, mh)
+            mid = cut_rows(shot, mh, top, bottom)
+            edge = edge_rows(mid) if entering else None
+            for t in others:
+                t.join(GRIM_TIMEOUT_S + 0.2)
+            args = (gen, key, got.get("hdr"), got.get("dock"), mid, edge, bottom - top, shot, top)
+            if os.environ.get("PTH_TEST"):
+                self._on_app(*args)
+            else:
+                GLib.idle_add(self._on_app, *args)
+
+        if os.environ.get("PTH_TEST"):
+            _work()
+            return
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _on_app(self, gen, key, hdr_px, dock_px, mid, edge, mid_h, shot, top):
+        if gen != self.gen or self.state != "preparing":
+            return False
+        self._mid_tex, self._mid_edge, self._mid_h = app_texture(mid), app_texture(edge), float(mid_h)
+        self._shot, self._shot_top = shot, int(top)
+        if self.mode == "fs_enter":
+            self._keep_strips(key, region_texture(hdr_px), region_texture(dock_px))
+            self._cover(gen)
+        else:
+            # Kilépéskor az ablak csak a végén vált, az app pedig később rendeződik át, mint ahogy a takarás megjelenik
+            self.state = "covering"
+            self._show_overlay()
+            self._start_reflow(gen)
+            self._start_move(gen)
+        return False
+
+    def _keep_strips(self, key, hdr, dock):
+        """A két sáv friss képe a gyorsítótárba; ami nem sikerült, ott az azonos kinézetű régi marad."""
+        if hdr is not None or dock is not None:
+            self._cache_key, self._cache_app_key = key, self._app_key
+            self._cached_hdr_tex, self._cached_dock_tex = hdr or self._cached_hdr_tex, dock or self._cached_dock_tex
+        self._use_cached_strips(key, True)
+
+    def _start_reflow(self, gen):
+        """Az app átrendezése a takarás alatt indul; a mozgás nem vár rá, csak az áttűnés."""
+        op, self._reflow = self._reflow, None
+        if op is None:
+            self._reflowing = False
+            return
+
+        def _settled():
+            if gen == self.gen:
+                self._reflowing = False
+            return False
+
+        def _done():
+            if gen == self.gen:
+                GLib.timeout_add(REFLOW_SETTLE_MS, _settled)
+            return False
+        shot, top0, bh = self._shot, self._shot_top, int(self._bar_h)
+        top, other = (0, bh) if self.mode == "fs_enter" else (bh, 0)
+        run_window_op(lambda: op(shot, top0, top, other), _done)
 
     def set_dock(self, width, height, stride, data):
         """A takart alsó sáv friss képe a sávtól (bar.py): visszacsúszáskor a mostani idő látszik rajta."""
@@ -705,14 +877,7 @@ class FullscreenTransition:
     def _on_strips(self, gen, key, hdr_px, dock_px):
         if gen != self.gen or self.state != "preparing":
             return False
-        ht, dt = region_texture(hdr_px), region_texture(dock_px)
-        if ht is not None or dt is not None:
-            self._cache_key = key
-            self._cache_app_key = self._app_key
-            self._cached_hdr_tex = ht or self._cached_hdr_tex
-            self._cached_dock_tex = dt or self._cached_dock_tex
-        self._hdr_tex = ht or (self._cached_hdr_tex if self._cache_key == key else None)
-        self._dock_tex = dt or (self._cached_dock_tex if self._cache_key == key else None)
+        self._keep_strips(key, region_texture(hdr_px), region_texture(dock_px))
         self._cover(gen)
         return False
 
@@ -737,7 +902,14 @@ class FullscreenTransition:
             return False
         self.state = "settling"
         self._op_done = False
+        if self.mode == "fs_exit":
+            # Átrendeződő app kilépése: a takarás kint van, az ablak csak a mozgás végén vált
+            self._start_reflow(gen)
+            self._start_move(gen)
+            return False
         self._run_commit(then=lambda: self._begin_settle(gen))
+        if self._has_reflow:
+            self._start_reflow(gen)
         return False
 
     def _begin_settle(self, gen):
@@ -796,6 +968,19 @@ class FullscreenTransition:
             if self._calm_frames >= CALM_FRAMES or self._frames_seen >= SETTLE_MAX_FRAMES:
                 self._start_move(self.gen)
             return True
+        if self.state == "waiting":
+            self.canvas.queue_draw()
+            if not self._reflowing:
+                self._reveal_app()
+            return True
+        if self.state == "fading":
+            self.canvas.queue_draw()
+            if (GLib.get_monotonic_time() - self._fade_start_us) / 1000.0 < FADE_MS:
+                return True
+            self._tick_id = 0
+            self._log_frame_stats(self.mode)
+            self._finish(self.gen)
+            return False
         if self.state != "moving":
             self._tick_id = 0
             return False
@@ -806,6 +991,10 @@ class FullscreenTransition:
                 self._frame_intervals_ms.append(dt_ms)
         self._last_tick_us = now_us
         elapsed_ms = (now_us - self._move_start_us) / 1000.0
+        if elapsed_ms >= MOVE_MS and self._has_reflow:
+            self.state = "waiting"
+            self.canvas.queue_draw()
+            return True
         if elapsed_ms >= MOVE_MS:
             self._tick_id = 0
             self._log_frame_stats(self.mode)
@@ -821,6 +1010,20 @@ class FullscreenTransition:
         if self.canvas is not None:
             self.canvas.queue_draw()
         return True
+
+    def _reveal_app(self):
+        """Az élő app kész a rögzített kép alatt: az ablak is vált (kilépéskor), aztán a kép áttűnik bele."""
+        self.state = "finishing"
+
+        def _fade(gen=self.gen):
+            if gen == self.gen and self.state == "finishing":
+                self._fade_start_us = GLib.get_monotonic_time()
+                self.state = "fading"
+                self._ensure_tick()
+        if self.mode == "fs_exit":
+            self._run_commit(then=lambda: GLib.timeout_add(REVEAL_COMMIT_MS, lambda: (_fade(), False)[1]))
+        else:
+            _fade()
 
     def mark_ready(self, gen=None, on_reveal=None):
         """A3: a biztonsági időkorlát NEM törlődik itt – él a takarás tényleges eltűnéséig."""
@@ -854,6 +1057,7 @@ class FullscreenTransition:
         self._timeout_tid = 0
         if gen != self.gen or self.state == "idle":
             return False
+        self._run_pending_reflow()
         self._run_commit()
         self._finish(gen)
         return False
@@ -865,6 +1069,9 @@ class FullscreenTransition:
         self._on_reveal = None
         self._window_op = None
         self._on_idle = None
+        self._reflow = None
+        self._has_reflow = self._reflowing = False
+        self._mid_tex = self._mid_edge = self._shot = None
         self._hdr_tex = None
         self._dock_tex = None
         if self.win is not None:
@@ -878,8 +1085,15 @@ class FullscreenTransition:
         if callable(on_idle):
             on_idle()
 
+    def _run_pending_reflow(self):
+        op, self._reflow = self._reflow, None
+        if op is not None:
+            run_window_op(op)
+
     def _settle_pending(self, drop_enter=False):
         """A még el nem végzett be-/kikapcsolás azonnali végrehajtása mozgás nélkül."""
+        if self.state != "idle" and not (self.mode == "fs_enter" and drop_enter):
+            self._run_pending_reflow()
         if self.state == "idle" or self._committed:
             return
         self._committed = True
@@ -903,6 +1117,11 @@ class FullscreenTransition:
         self._reset()
         return was
 
+    def _mid_alpha(self, now_us):
+        if self.state != "fading":
+            return 1.0
+        return max(0.0, 1.0 - (now_us - self._fade_start_us) / 1000.0 / float(FADE_MS))
+
     def _current_bar_state(self, width, height):
         if self.state == "idle" or width <= 0 or height <= 0:
             return None
@@ -913,7 +1132,7 @@ class FullscreenTransition:
             move_p = 0.0
         elif self.state == "moving":
             move_p = min(1.0, max(0.0, (now_us - self._move_start_us) / 1000.0 / float(MOVE_MS)))
-        else:  # 'finishing'
+        else:  # 'finishing' | 'waiting' | 'fading'
             move_p = 1.0
         off = compute_bar_slide_offsets(self.mode, move_p, height, self._bar_h, self._dock_h)
         return {
@@ -925,6 +1144,10 @@ class FullscreenTransition:
             "dock_y": off["dock_y"],
             "hdr_tex": self._hdr_tex,
             "dock_tex": self._dock_tex,
+            "mid_tex": self._mid_tex,
+            "mid_edge": self._mid_edge,
+            "mid_h": self._mid_h,
+            "mid_alpha": self._mid_alpha(now_us),
             "hdr_hex": self._bar_hex,
             "bar_hex": self._bar_hex,
         }

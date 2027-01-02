@@ -1088,14 +1088,17 @@ class AndroidSplash:
         return self.bare and self.sm.is_loading()
 
     def show_transition(self, mode="fs_enter", pkg="", title="", timeout_s=TRANSITION_TIMEOUT_S,
-                        on_commit=None, app_key="", window_op=None):
-        """Sima, valódi ikonos 250 ms-os sáv-csúsztatás teljes képernyő be/ki lépéshez."""
+                        on_commit=None, app_key="", window_op=None, reflow=None):
+        """Sima, valódi ikonos 250 ms-os sáv-csúsztatás teljes képernyő be/ki lépéshez.
+
+        `reflow`: az Android sávjainak elrejtése vagy visszaadása; az app átrendeződését az átmenet takarja."""
         ft = getattr(self, "fs_transition", None)
         if self.sm.is_loading() and pth_fs_transition is not None:
             # Egy app indítóképe takar: alatta mozgás nélkül vált az ablak, a takarás marad
             # (a fejlécet a feltárás a kész állapothoz igazítja)
-            if callable(window_op):
-                pth_fs_transition.run_window_op(window_op)
+            for op in (window_op, reflow):
+                if callable(op):
+                    pth_fs_transition.run_window_op(op)
             return self.sm.gen
         if ft is not None and getattr(ft, "_layer_mode", False):
             if ft.is_running(mode, app_key):
@@ -1113,8 +1116,10 @@ class AndroidSplash:
                 pkg=pkg or "", app_kind="android", app_key=self.sm.app_key, mode=mode,
             )
             ft.begin(mode=mode, timeout_s=timeout_s, on_commit=on_commit, app_key=app_key,
-                     window_op=window_op, on_idle=lambda: self._on_transition_idle(gen))
+                     window_op=window_op, on_idle=lambda: self._on_transition_idle(gen), reflow=reflow)
             return gen
+        if callable(reflow) and pth_fs_transition is not None:
+            pth_fs_transition.run_window_op(reflow)
         if callable(window_op):
             window_op()
         if callable(on_commit):

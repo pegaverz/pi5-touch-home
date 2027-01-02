@@ -308,6 +308,7 @@ class HomeFromFullscreenTest(unittest.TestCase):
                 mock.patch.object(ctl, "_run_with_exit_cover", side_effect=lambda *a, **k: k["hide_fn"]()), \
                 mock.patch.object(navigation.pth_toplevels, "minimize_all_app_windows", side_effect=lambda: done.append("min")), \
                 mock.patch.object(navigation.pth_toplevels, "set_window_fullscreen", side_effect=lambda _w, on: done.append("fs_off")), \
+                mock.patch.object(navigation.pth_bars, "apply", side_effect=lambda pkg: done.append(f"bars:{pkg}")), \
                 mock.patch.object(navigation.subprocess, "run", side_effect=lambda c, **k: done.append(c[-1])):
             os.environ.pop("PTH_TEST", None)
             fullscreen_watch.write_state(dict(fullscreen_watch.read_state(), **st))
@@ -317,13 +318,21 @@ class HomeFromFullscreenTest(unittest.TestCase):
 
     def test_youtube_video(self):
         done, st = self._run(dict(YT_WIN, **FS), {"auto": True, "android_fs": True})
-        self.assertEqual(done, ["min", "fs_off", "waydroid-back"])
+        self.assertEqual(done, ["min", "fs_off", "waydroid-back", "bars:"])
         self.assertFalse(st["auto"] or st["suppressed"] or st["manual"])
         self.assertIsNone(fullscreen_watch.mismatch(dict(st, android_fs=True), False), "nem lép vissza magától")
 
     def test_no_back_unless_the_app_itself_is_fullscreen(self):
         for st in ({"manual": True, "android_fs": False}, {"auto": True, "android_fs": None}, {"android_fs": True}):
-            self.assertEqual(self._run(dict(YT_WIN, **FS), st)[0], ["min", "fs_off"], st)
+            self.assertEqual(self._run(dict(YT_WIN, **FS), st)[0], ["min", "fs_off", "bars:"], st)
+
+    def test_video_inside_the_owners_fullscreen_also_steps_back(self):
+        """71f: a ⛶ teljes képernyőjén belül a videó is teljes képernyős: lerakáskor mindkettőből kilép."""
+        done, st = self._run(dict(YT_WIN, **FS), {"manual": True, "android_fs": True})
+        self.assertEqual(done, ["min", "fs_off", "waydroid-back", "bars:"])
+        self.assertFalse(st["auto"] or st["suppressed"] or st["manual"])
+
+    def test_linux_fullscreen_leaves_android_alone(self):
         self.assertEqual(self._run(dict(CHROMIUM, **FS), {"auto": True, "android_fs": True})[0], ["min", "fs_off"])
 
     def test_normal_window(self):
