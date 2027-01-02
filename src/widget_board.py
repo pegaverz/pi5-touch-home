@@ -530,7 +530,7 @@ class Board(Gtk.Widget):
             for item in page:
                 card = self.cards[item.id]
                 x, y, w, h = self._grid.rect(item.x, item.y, item.w, item.h)
-                card.item, card.goal = item, (x + n * self.get_width(), y, w, h)
+                card.item, card.goal = item, (x + n * self._size[0], y, w, h)
                 if card.rect is None or not (self.animated() or self._switch):
                     card.rect = card.goal
                 card.set_size((item.w, item.h, w, h))
@@ -597,7 +597,8 @@ class Board(Gtk.Widget):
         if not ok or self._grid is None:
             return None
         below = dock.measure(Gtk.Orientation.VERTICAL, -1)[1] if dock.get_visible() else 0
-        return self.get_width(), max(1, round(box.get_height() - r.get_y() - below))
+        # Egy szélesebb oldal (a Beállítások nagy méretben) a rejtett Kezdőlapot is a képernyőnél szélesebbre húzhatja
+        return min(self.get_width(), self.app._current_monitor_size()[0]), max(1, round(box.get_height() - r.get_y() - below))
 
     def _on_screen(self, goal=False):
         """A kártyák, amelyek most látszanak, vagy (`goal`) amelyek a helyükre érve fognak."""
