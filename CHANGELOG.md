@@ -6,6 +6,9 @@
 - **Valódi teljes képernyő:** a fejléc teljes képernyő gombjával az Android saját felső és alsó sávja is eltűnik, az app az egész kijelzőt kitölti, az átmenet közben az app átrendeződése sem látszik. Az Android értesítési panelje és gyorsbeállítása többé nem húzható le.
 - **Kevesebb háttérmunka Android-app mellett:** a teljes képernyő figyelése csak érintés vagy appváltás után kérdez sűrűn, nyugalomban ritkán, és kevesebb folyamatot indít.
 
+### Böngésző
+- **Élesebb YouTube FullHD-s kijelzőn:** a Chromium videóinak korlátja a kijelző felbontását követi: 720p-s kijelzőn 720p, FullHD-n és afölött 1080p.
+
 ## v0.8.0 – 2027-01-01
 
 ### Otthon ablak (Home Assistant)

@@ -759,7 +759,7 @@ case "${XDG_CURRENT_DESKTOP:-}" in
 esac
 EOF
 
-# YouTube VP9 (AV1 tiltás) + max 720p bővítmény és munkamenet-visszaállítás tiltása deb Chromium policy-val
+# YouTube VP9 (AV1 tiltás) + a kijelző felbontásához kötött (720p / 1080p) bővítmény és munkamenet-visszaállítás tiltása deb Chromium policy-val
 if command -v chromium >/dev/null 2>&1 || [ -d /etc/chromium ]; then
     POL_OK=0
     POL_DIR=/etc/chromium/policies/managed
